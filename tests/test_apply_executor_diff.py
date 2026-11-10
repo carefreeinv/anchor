@@ -192,9 +192,50 @@ OVERLAP = (
 )
 
 
-def test_extract_patches_raises_on_overlap():
-    with pytest.raises(ApplyError, match="overlapping patches"):
-        extract_patches(OVERLAP)
+def test_extract_patches_merges_second_patch_same_path():
+    patches = extract_patches(OVERLAP)
+    assert len(patches) == 1
+    assert len(patches[0].hunks) == 2
+
+
+def test_apply_overlapping_unified_keeps_first_hunk(tmp_path: Path):
+    (tmp_path / "foo.py").write_text("a\n", encoding="utf-8")
+    apply_reply(OVERLAP, tmp_path)
+    assert (tmp_path / "foo.py").read_text(encoding="utf-8") == "b\n"
+
+
+def test_apply_fence_plus_unified_keeps_unified(tmp_path: Path):
+    (tmp_path / "CHANGELOG.md").write_text("old\n", encoding="utf-8")
+    reply = (
+        "```CHANGELOG.md\n"
+        "stub from fence\n"
+        "```\n"
+        "--- a/CHANGELOG.md\n"
+        "+++ b/CHANGELOG.md\n"
+        "@@ -1 +1 @@\n"
+        "-old\n"
+        "+new\n"
+    )
+    apply_reply(reply, tmp_path)
+    assert (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8") == "new\n"
+
+
+def test_apply_overlapping_hunks_in_one_file_keeps_first(tmp_path: Path):
+    (tmp_path / "x.py").write_text("a\nb\n", encoding="utf-8")
+    reply = (
+        "--- a/x.py\n"
+        "+++ b/x.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        "-a\n"
+        "-b\n"
+        "+A\n"
+        "+B\n"
+        "@@ -1,1 +1,1 @@\n"
+        "-a\n"
+        "+Z\n"
+    )
+    apply_reply(reply, tmp_path)
+    assert (tmp_path / "x.py").read_text(encoding="utf-8") == "A\nB\n"
 
 
 def test_reply_has_applyable_true_on_overlap():

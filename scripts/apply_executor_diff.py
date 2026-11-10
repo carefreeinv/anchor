@@ -89,11 +89,13 @@ def _norm_path(raw: str) -> str:
 
 
 def extract_patches(text: str) -> list[FilePatch]:
-    """Parse ``---``/``+++`` unified diffs. Overlapping files are an error."""
+    """Parse ``---``/``+++`` unified diffs. A second patch for the same path
+    appends hunks (``_apply_hunks`` keeps a non-overlapping prefix).
+    """
     body = _strip_fences(text)
     lines = body.splitlines()
     patches: list[FilePatch] = []
-    seen: set[str] = set()
+    by_path: dict[str, FilePatch] = {}
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -111,9 +113,6 @@ def extract_patches(text: str) -> list[FilePatch]:
         path = _norm_path(new_raw if not is_delete else old_raw)
         if not path or path == "dev/null":
             raise ApplyError("unified diff has empty path")
-        if path in seen:
-            raise ApplyError(f"overlapping patches for {path}")
-        seen.add(path)
         hunks: list[Hunk] = []
         while i < len(lines) and lines[i].startswith("@@ "):
             m = _HUNK_RE.match(lines[i])
@@ -143,7 +142,15 @@ def extract_patches(text: str) -> list[FilePatch]:
             )
         if not hunks and not is_new and not is_delete:
             raise ApplyError(f"no hunks for {path}")
-        patches.append(FilePatch(path, is_new, is_delete, hunks))
+        if path in by_path:
+            prev = by_path[path]
+            prev.hunks.extend(hunks)
+            prev.is_new = prev.is_new or is_new
+            prev.is_delete = prev.is_delete or is_delete
+        else:
+            fp = FilePatch(path, is_new, is_delete, hunks)
+            by_path[path] = fp
+            patches.append(fp)
     return patches
 
 
@@ -266,14 +273,17 @@ def _apply_hunks(
     ended_nl = (not lines and new_file) or (bool(lines) and lines[-1].endswith("\n"))
     body = [ln[:-1] if ln.endswith("\n") else ln for ln in lines]
 
-    ordered = sorted(hunks, key=lambda h: h.old_start, reverse=True)
-    starts: list[int] = []
+    kept: list[Hunk] = []
+    ranges: list[tuple[int, int]] = []
     for h in hunks:
         old_end = h.old_start + max(h.old_count, 0)
-        for s, e in starts:
-            if not (old_end <= s or h.old_start >= e):
-                raise ApplyError(f"overlapping hunks in {path}")
-        starts.append((h.old_start, old_end))
+        if any(not (old_end <= s or h.old_start >= e) for s, e in ranges):
+            continue
+        ranges.append((h.old_start, old_end))
+        kept.append(h)
+    if not kept and hunks:
+        raise ApplyError(f"overlapping hunks in {path}")
+    ordered = sorted(kept, key=lambda h: h.old_start, reverse=True)
 
     for h in ordered:
         start = h.old_start - 1  # 0-based; 0 means insert at top for new file
@@ -348,9 +358,8 @@ def apply_reply(
     blocks, residual = _extract_file_blocks(text)
     patches = extract_patches(residual)
     if patches and blocks:
-        overlap = {p.path for p in patches} & {b.path for b in blocks}
-        if overlap:
-            raise ApplyError(f"overlapping patches for {sorted(overlap)[0]}")
+        patch_paths = {p.path for p in patches}
+        blocks = [b for b in blocks if b.path not in patch_paths]
         patches = list(patches) + list(blocks)
     elif not patches:
         patches = blocks

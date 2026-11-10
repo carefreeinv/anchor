@@ -18,6 +18,8 @@ Newest first.
 
 ### Fixed
 
+- **Executor apply keeps one form on overlap.** A whole-file fence plus a unified diff for the same path applies the diff. Overlapping hunks in one file apply the first non-overlapping set instead of `ApplyError` / escalate.
+
 - **CLI critic instruct quotes pick-order only when VERIFICATION flagged it.** `critic_instruct` appends the `found = [fb, *found]` example only if `critic_pick_order_note` fired. Unflagged diffs still say a PICK-ORDER note in VERIFICATION fails Done when, without the hunk Lightning was copying into REVISE.
 
 - **Nested Anchor project B inside A binds B from cwd under B.** `discover_project_root` no longer walks past an inner `.plans/` (including a lane-only skeleton) to a parent that has plan files. Linked git worktrees of the same checkout still skip an empty worktree `.plans/` so gitignored plans on the primary stay visible. Planner/critic overlay uses that bound project, not a stray cwd.
