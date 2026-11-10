@@ -18,6 +18,8 @@ Newest first.
 
 ### Fixed
 
+- **`anchor work --run` skips chats when the feature branch already has the plan files.** If `integration...HEAD` already lists the Steps Touches paths and the worktree is clean, orchestrate records `already-present` instead of a 0-ok NVIDIA `--run`. `--force-run` still dispatches.
+
 - **Executor apply keeps one form on overlap.** A whole-file fence plus a unified diff for the same path applies the diff. Overlapping hunks in one file apply the first non-overlapping set instead of `ApplyError` / escalate.
 
 - **CLI critic instruct quotes pick-order only when VERIFICATION flagged it.** `critic_instruct` appends the `found = [fb, *found]` example only if `critic_pick_order_note` fired. Unflagged diffs still say a PICK-ORDER note in VERIFICATION fails Done when, without the hunk Lightning was copying into REVISE.

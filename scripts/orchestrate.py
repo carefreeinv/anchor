@@ -464,6 +464,51 @@ def parse_task_touches(task: str) -> list[str]:
     return _dedupe_paths(_paths_from_touches_segment(_touches_segment(task)))
 
 
+def _git_dirty(root: Path) -> bool:
+    p = subprocess.run(
+        ["git", "-C", str(root), "status", "--porcelain"],
+        capture_output=True, text=True, check=False,
+    )
+    return bool((p.stdout or "").strip())
+
+
+def already_implemented_paths(root: Path, plan: str) -> list[str]:
+    """Touches paths already in ``integration...HEAD`` when the tree is clean."""
+    if _git_dirty(root):
+        return []
+    try:
+        from plan_finish_gate import resolve_since
+
+        integ = resolve_since(root, None)
+    except Exception:
+        return []
+    if not integ:
+        return []
+    p = subprocess.run(
+        ["git", "-C", str(root), "diff", "--name-only", f"{integ}...HEAD"],
+        capture_output=True, text=True, check=False,
+    )
+    if p.returncode != 0:
+        return []
+    changed = {ln.strip() for ln in p.stdout.splitlines() if ln.strip()}
+    if not changed:
+        return []
+    try:
+        tasks = split_tasks(plan)
+    except ValueError:
+        return []
+    landed: list[str] = []
+    seen: set[str] = set()
+    for t in tasks:
+        for path in parse_task_touches(t):
+            if path in seen:
+                continue
+            seen.add(path)
+            if path in changed:
+                landed.append(path)
+    return landed
+
+
 def _touches_segment(task: str) -> str:
     m = _TOUCHES_HEADER_RE.search(task)
     if m:
@@ -1192,6 +1237,11 @@ def main() -> None:
     ap.add_argument("--insist", action="store_true",
                     help="override workers' SUGGEST-ESCALATE / SUGGEST-DOWNGRADE / "
                          "SUGGEST-REROUTE fit checks and make them proceed")
+    ap.add_argument(
+        "--force-run",
+        action="store_true",
+        help="run executor chats even if feature/<slug> already diffs this plan's Touches",
+    )
     ap.add_argument("--scope-spec",
                     help="task-spec markdown with '## Files in scope'; changes outside it "
                          "are rejected before --verify runs")
@@ -1308,6 +1358,34 @@ def main() -> None:
         tasks = split_tasks(plan)
     except ValueError as exc:
         sys.exit(str(exc))
+
+    landed = [] if args.force_run else already_implemented_paths(root, plan)
+    if landed:
+        print(
+            f"[work] already has {len(landed)} plan file(s) vs integration "
+            f"({', '.join(landed)}); skipping --run",
+            file=sys.stderr,
+        )
+        results = [
+            {"task": t, "status": "already-present", "attempts": 0} for t in tasks
+        ]
+        ok = len(results)
+        verdict = (
+            f"skipped --run: {len(landed)} plan path(s) already on the branch"
+        )
+        log_event(
+            events, "role-transition", role_from="executor", role_to="critic",
+            note="skipped; already implemented",
+        )
+        run = {
+            "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "goal": args.goal, "plan": plan,
+            "results": results, "review": verdict,
+            "events": events, "role_violations": violations,
+        }
+        Path(args.out).write_text(json.dumps(run, indent=2), encoding="utf-8")
+        print(f"\n{ok}/{len(results)} tasks ok → {args.out}\n\n{verdict}")
+        return
 
     scope = None
     spec_deny: tuple[str, ...] = ()

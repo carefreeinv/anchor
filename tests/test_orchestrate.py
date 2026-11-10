@@ -1,5 +1,6 @@
 import pytest
 from orchestrate import (
+    already_implemented_paths,
     parse_task_touches,
     split_tasks,
     task_touches_denied_plans,
@@ -27,6 +28,36 @@ def test_split_tasks_from_numbered_list():
 def test_split_tasks_empty_plan_raises_with_clear_message():
     with pytest.raises(ValueError, match="empty"):
         split_tasks("   \n\n")
+
+
+def test_already_implemented_paths_when_feature_differs(tmp_path):
+    import subprocess
+
+    root = tmp_path / "r"
+    root.mkdir()
+    def git(*a):
+        subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)
+
+    git("init", "-b", "dev")
+    git("config", "user.email", "t@t")
+    git("config", "user.name", "t")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "orchestrate.py").write_text("old\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-m", "base")
+    git("checkout", "-b", "feature/demo")
+    (root / "scripts" / "orchestrate.py").write_text("new\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-m", "land")
+    plan = (
+        "## Steps\n"
+        "| # | Task | Touches | Verify by | Route to |\n"
+        "|---|------|---------|-----------|----------|\n"
+        "| 1 | Split | `scripts/orchestrate.py` | pytest | mid |\n"
+    )
+    assert already_implemented_paths(root, plan) == ["scripts/orchestrate.py"]
+    git("checkout", "dev")
+    assert already_implemented_paths(root, plan) == []
 
 
 def test_split_tasks_unrecognized_format_raises_with_preview():
