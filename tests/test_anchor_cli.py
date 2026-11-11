@@ -705,13 +705,65 @@ def test_draft_local_and_duplicate(project):
     assert code == 2 and "already used" in doc["error"]
 
 
+def test_infer_ready_lane():
+    from anchor_ops import infer_ready_lane
+
+    bug = (
+        "# Plan: parser empty verdict\n\n"
+        "- **Priority:** P1\n\n"
+        "## Goal\nFix the critic parser crash.\n\n"
+        "## Steps\n| 1 | Restore parse | x | t | mid |\n"
+    )
+    feat = (
+        "# Plan: add fleet-watch\n\n"
+        "- **Value:** high\n\n"
+        "## Goal\nAdd a fleet-watch skill.\n"
+    )
+    skeleton = "# Plan: x\n\n## Goal\nTODO — the outcome, in one paragraph.\n"
+    assert infer_ready_lane(bug) == ("bugs", "Goal/title: fix")
+    assert infer_ready_lane(feat)[0] == "features"
+    assert infer_ready_lane(feat)[1].startswith("Value:")
+    assert infer_ready_lane(skeleton) is None
+    fix_with_value = "# Plan: fix the TUI\n\n- **Value:** medium\n\n## Goal\nFix the TUI.\n"
+    assert infer_ready_lane(fix_with_value)[0] == "features"
+
+
 def test_draft_promote(project):
     write(project, "drafts", "d1")
     code, doc = cli(["draft", "--promote", "d1", "--root", str(project)])
-    assert code == 3 and doc["pending"][0]["step"] == "promote-lane"
-    code, doc = cli(["draft", "--promote", "d1", "--to", "features", "--root", str(project)])
-    assert code == 0 and doc["result"]["plan"] == "features/d1.md"
+    assert code == 0, doc
+    assert doc["result"]["plan"] == "features/d1.md"
+    assert doc["result"]["lane"] == "features"
+    assert doc["result"]["lane_reason"].startswith("Value:")
     assert doc["pending"][0]["detail"] == "Run `anchor work d1` to work Plan: d1."
+
+
+def test_draft_promote_bug_without_to(project):
+    path = project / ".plans" / "drafts" / "parser.md"
+    path.write_text(
+        "# Plan: parser crash\n\n## Goal\nFix the empty-verdict parser.\n\n"
+        "## Steps\n1. restore parse\n\n## Done when\n- done\n",
+        encoding="utf-8",
+    )
+    code, doc = cli(["draft", "--promote", "parser", "--root", str(project)])
+    assert code == 0, doc
+    assert doc["result"]["plan"] == "bugs/parser.md"
+    assert doc["result"]["lane"] == "bugs"
+
+
+def test_draft_promote_to_overrides_value(project):
+    write(project, "drafts", "d1")
+    code, doc = cli(["draft", "--promote", "d1", "--to", "bugs", "--root", str(project)])
+    assert code == 0, doc
+    assert doc["result"]["plan"] == "bugs/d1.md"
+    assert doc["result"]["lane_reason"] == "--to"
+
+
+def test_draft_promote_ambiguous_asks(project):
+    path = project / ".plans" / "drafts" / "d1.md"
+    path.write_text("# Plan: d1\n\n## Goal\nTODO — the outcome, in one paragraph.\n", encoding="utf-8")
+    code, doc = cli(["draft", "--promote", "d1", "--root", str(project)])
+    assert code == 3 and doc["pending"][0]["step"] == "promote-lane"
 
 
 # --- delegation -------------------------------------------------------------------

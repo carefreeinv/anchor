@@ -166,8 +166,8 @@ without committing.
 | `--list` drafts | deterministic | directory read |
 | scaffold `drafts/<slug>` (`--local` for private) | deterministic | a header skeleton; refuses a slug already in use anywhere |
 | write the Goal, Steps and Done when | **model** | pending `plan-prose`; `--delegate` asks the planner endpoint, and the reply is written only if it has all three sections |
-| `--promote <slug> --to bugs\|features` | deterministic | `plan_store.move` |
-| which ready lane, when `--to` is omitted | **operator** | asked interactively; exit 3 headless |
+| `--promote <slug> --to bugs\|features` | deterministic | `plan_store.move`; `--to` wins |
+| which ready lane, when `--to` is omitted | **inferred** | `Value:` / Goal/title keywords (`infer_ready_lane`); ask (TTY) or exit 3 if ambiguous |
 
 The CLI edits no plan metadata. Priority, assignee and dependencies stay as
 their authors wrote them. `--goal` only seeds the skeleton of a new draft.

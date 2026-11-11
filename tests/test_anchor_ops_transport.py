@@ -139,19 +139,30 @@ def test_operator_ops_do_not_merge(project):
     assert res.exit_code == ops.EXIT_NEEDS_OPERATOR
     assert (project / ".plans" / "review-needed" / "r1.md").is_file()
     assert not (project / ".plans" / "completed" / "r1.md").exists()
-    # promote without --to also stops
+    # Value: medium fixture infers features without asking
+    res = ops.run(
+        "draft.promote",
+        ops.DraftPromoteParams(root=str(project), slug="d1"),
+        answers,
+        ctx,
+    )
+    assert res.exit_code == 0
+    assert (project / ".plans" / "features" / "d1.md").is_file()
+    # ambiguous skeleton still asks
+    skel = project / ".plans" / "drafts" / "amb.md"
+    skel.write_text("# Plan: amb\n\n## Goal\nTODO — the outcome, in one paragraph.\n", encoding="utf-8")
     try:
         ops.run(
             "draft.promote",
-            ops.DraftPromoteParams(root=str(project), slug="d1"),
+            ops.DraftPromoteParams(root=str(project), slug="amb"),
             answers,
             ctx,
         )
     except ops.NeedsOperator as exc:
         assert exc.step == "promote-lane"
     else:
-        raise AssertionError("promote without --to must ask")
-    assert (project / ".plans" / "drafts" / "d1.md").is_file()
+        raise AssertionError("ambiguous promote without --to must ask")
+    assert skel.is_file()
 
 
 def test_headless_refuses_injected_delegate(project):

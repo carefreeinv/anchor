@@ -309,7 +309,8 @@ def test_golden_draft_duplicate(project):
 
 
 def test_golden_draft_promote_needs_lane(project):
-    write(project, "drafts", "d1")
+    path = project / ".plans" / "drafts" / "d1.md"
+    path.write_text("# Plan: d1\n\n## Goal\nTODO — the outcome, in one paragraph.\n", encoding="utf-8")
     code, doc = cli(["draft", "--promote", "d1", "--root", str(project)])
     assert_golden("draft_promote_needs_lane", code, doc, project)
 

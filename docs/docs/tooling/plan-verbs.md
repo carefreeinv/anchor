@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ 50d5c1a40ed2582424dc8d30afe882d1d5a262b9 -->
+<!-- synced-from: anchor/cli.md @ 0c9aa5f8dad4746e7cca9ec6d4f8747ce70a9bf5 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -173,8 +173,8 @@ without committing.
 | `--list` drafts | deterministic | directory read |
 | scaffold `drafts/<slug>` (`--local` for private) | deterministic | a header skeleton; refuses a slug already in use anywhere |
 | write the Goal, Steps and Done when | **model** | pending `plan-prose`; `--delegate` asks the planner endpoint, and the reply is written only if it has all three sections |
-| `--promote <slug> --to bugs\|features` | deterministic | `plan_store.move` |
-| which ready lane, when `--to` is omitted | **operator** | asked interactively; exit 3 headless |
+| `--promote <slug> --to bugs\|features` | deterministic | `plan_store.move`; `--to` wins |
+| which ready lane, when `--to` is omitted | **inferred** | `Value:` / Goal/title keywords (`infer_ready_lane`); ask (TTY) or exit 3 if ambiguous |
 
 The CLI edits no plan metadata. Priority, assignee and dependencies stay as
 their authors wrote them. `--goal` only seeds the skeleton of a new draft.

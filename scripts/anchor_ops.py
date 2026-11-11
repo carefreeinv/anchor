@@ -1618,14 +1618,71 @@ def op_draft_create(params: DraftCreateParams, _answers: Answers, ctx: Ctx) -> R
     return res
 
 
-@_op("draft.promote", mutates=True, requires=NEEDS_OPERATOR)
+_VALUE_RE = re.compile(
+    r"^-\s*\*\*Value:\*\*\s*(high|medium|low)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_BUG_RE = re.compile(
+    r"\b(fix|fixes|fixed|bug|regression|crash|broken|incorrect|"
+    r"security\s+hole|restore|repair)\b",
+    re.IGNORECASE,
+)
+_FEAT_RE = re.compile(
+    r"\b(add|adds|adding|support|enable|new\s+capability|introduce)\b",
+    re.IGNORECASE,
+)
+
+
+def infer_ready_lane(markdown: str) -> tuple[str, str] | None:
+    """Return ``(bugs|features, reason)`` or None if the operator must choose.
+
+    A ``Value:`` header means features even if the title says “fix …”.
+    Bug keywords in title/Goal/first task apply only when Value is omitted.
+    """
+    text = markdown or ""
+    value = _VALUE_RE.search(text)
+    if value:
+        return "features", f"Value: {value.group(1).lower()}"
+    title = ""
+    m = re.search(r"^#\s+(?:Plan:\s*)?(.+)$", text, re.MULTILINE)
+    if m:
+        title = m.group(1).strip()
+    goal = ""
+    gm = re.search(r"^##\s+Goal\s*\n+(.+?)(?=\n##\s|\Z)", text, re.MULTILINE | re.DOTALL)
+    if gm:
+        goal = gm.group(1).strip().split("\n\n", 1)[0]
+    first_task = ""
+    sm = re.search(r"^\|\s*1\s*\|\s*([^|]+)\|", text, re.MULTILINE)
+    if sm:
+        first_task = sm.group(1).strip()
+    else:
+        nm = re.search(r"^\s*1\.\s+(.+)$", text, re.MULTILINE)
+        if nm:
+            first_task = nm.group(1).strip()
+    blob = f"{title}\n{goal}\n{first_task}"
+    if _BUG_RE.search(blob):
+        return "bugs", "Goal/title: fix"
+    if _FEAT_RE.search(blob):
+        return "features", "Goal: add"
+    return None
+
+
+@_op("draft.promote", mutates=True, requires=None)
 def op_draft_promote(params: DraftPromoteParams, answers: Answers, _ctx: Ctx) -> Result:
     plans = plans_root(params.root)
     ref = _one(plans, "drafts", params.slug)
-    lane = params.to or answers.choose("promote-lane", f"Promote {ref.rel} to", READY_LANES)
+    if params.to:
+        lane, reason = params.to, "--to"
+    else:
+        inferred = infer_ready_lane(ref.path.read_text(encoding="utf-8"))
+        if inferred:
+            lane, reason = inferred
+        else:
+            lane = answers.choose("promote-lane", f"Promote {ref.rel} to", READY_LANES)
+            reason = "operator"
     new = plan_store.move(plans, ref.rel, lane)
     res = Result("draft", "promote")
-    res.data.update(plan=new.rel)
+    res.data.update(plan=new.rel, lane=lane, lane_reason=reason)
     _record_lane_commit(res, params.root, ref.slug, lane, "anchor draft --promote")
     res.need(
         "execute",

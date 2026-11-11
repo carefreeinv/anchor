@@ -6,6 +6,10 @@ Newest first.
 
 ## [Unreleased]
 
+### Added
+
+- **`anchor draft --promote` infers `bugs/` vs `features/`.** When `--to` is omitted, `infer_ready_lane` reads `Value:` and Goal/title keywords. `--to` still wins. Ambiguous drafts still ask (TTY) or exit 3.
+
 ## [0.4.2] - 2026-11-10
 ### Added
 
