@@ -24,7 +24,7 @@ anchor work --no-run                 # claim only
 anchor work --finish <slug>          # in-progress → review-needed/ (or let execute exit 0 park it)
 anchor review --list
 anchor review                        # critic on the top review-needed/ plan
-anchor review --promote              # empty queue: integration → mainline (explicit)
+anchor review --promote              # empty queue: TTY promote FF-merges local main to dev (no push)
 anchor draft "fix leftover worktrees"
 anchor models list
 anchor fleet-watch --status

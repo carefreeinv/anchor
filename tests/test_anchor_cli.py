@@ -539,6 +539,63 @@ def test_review_promote_flag_needs_operator_when_ahead(git_repo):
     assert code == 3
     assert doc["action"] == "promote"
     assert any(p["step"] == "promote-decision" for p in doc["pending"])
+    main_sha = subprocess.check_output(
+        ["git", "rev-parse", "main"], cwd=root, text=True,
+    ).strip()
+    dev_sha = subprocess.check_output(
+        ["git", "rev-parse", "dev"], cwd=root, text=True,
+    ).strip()
+    assert main_sha != dev_sha
+
+
+def test_review_promote_tty_fast_forwards_main(git_repo):
+    root = git_repo
+    (root / ".plans" / "review-needed").mkdir(parents=True)
+    subprocess.run(["git", "checkout", "-b", "dev"], cwd=root, check=True, capture_output=True)
+    (root / "extra.txt").write_text("ahead\n", encoding="utf-8")
+    subprocess.run(["git", "add", "extra.txt"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "dev ahead"], cwd=root, check=True, capture_output=True)
+    dev_sha = subprocess.check_output(
+        ["git", "rev-parse", "dev"], cwd=root, text=True,
+    ).strip()
+
+    code, doc = cli(
+        ["review", "--promote", "--root", str(root), "--json"],
+        interactive=True, answers=["promote"],
+    )
+    assert code == 0, doc
+    assert doc["result"]["merged"] is True
+    assert doc["result"]["head"] == dev_sha
+    assert not doc.get("pending")
+    main_sha = subprocess.check_output(
+        ["git", "rev-parse", "main"], cwd=root, text=True,
+    ).strip()
+    assert main_sha == dev_sha
+    assert subprocess.check_output(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=root, text=True,
+    ).strip() == "dev"
+
+
+def test_review_promote_skip_leaves_main(git_repo):
+    root = git_repo
+    (root / ".plans" / "review-needed").mkdir(parents=True)
+    subprocess.run(["git", "checkout", "-b", "dev"], cwd=root, check=True, capture_output=True)
+    (root / "extra.txt").write_text("ahead\n", encoding="utf-8")
+    subprocess.run(["git", "add", "extra.txt"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "dev ahead"], cwd=root, check=True, capture_output=True)
+    before = subprocess.check_output(
+        ["git", "rev-parse", "main"], cwd=root, text=True,
+    ).strip()
+    code, doc = cli(
+        ["review", "--promote", "--root", str(root), "--json"],
+        interactive=True, answers=["skip"],
+    )
+    assert code == 0, doc
+    assert "not promoted" in " ".join(doc.get("notes") or [])
+    after = subprocess.check_output(
+        ["git", "rev-parse", "main"], cwd=root, text=True,
+    ).strip()
+    assert after == before
 
 
 def test_review_headless_stops_for_the_decision_with_the_package(project):

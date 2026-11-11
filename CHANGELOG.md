@@ -10,6 +10,10 @@ Newest first.
 
 - **`anchor draft --promote` infers `bugs/` vs `features/`.** When `--to` is omitted, `infer_ready_lane` reads `Value:` and Goal/title keywords. `--to` still wins. Ambiguous drafts still ask (TTY) or exit 3.
 
+### Fixed
+
+- **`anchor review --promote` fast-forwards mainline.** After the operator answers promote, local `main` is FF'd to `dev` (`update-ref` when HEAD is not `main`). Headless still stops at `promote-decision` and does not merge. No push.
+
 ## [0.4.2] - 2026-11-10
 ### Added
 

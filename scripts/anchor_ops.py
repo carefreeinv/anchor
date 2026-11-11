@@ -1012,9 +1012,43 @@ def op_review_list(params: ReviewListParams, _answers: Answers, _ctx: Ctx) -> Re
     return res
 
 
-@_op("review.promote", mutates=False, requires=NEEDS_OPERATOR)
+def _git_c(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True, text=True, check=False,
+    )
+
+
+def ff_mainline(root: Path, integ: str, main: str) -> str:
+    """Fast-forward ``refs/heads/<main>`` to ``<integ>``. Returns the new SHA.
+
+    Uses ``merge --ff-only`` when HEAD is already mainline; otherwise
+    ``update-ref`` so a feature worktree is not checked out.
+    """
+    anc = _git_c(root, "merge-base", "--is-ancestor", main, integ)
+    if anc.returncode != 0:
+        raise CliError(
+            f"{integ} is not a fast-forward of {main}; rebase or FF {integ} first"
+        )
+    sha = _git_c(root, "rev-parse", integ)
+    if sha.returncode != 0:
+        raise CliError((sha.stderr or sha.stdout or "rev-parse failed").strip())
+    head = sha.stdout.strip()
+    cur = _git_c(root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    if cur == main:
+        m = _git_c(root, "merge", "--ff-only", integ)
+        if m.returncode != 0:
+            raise CliError((m.stderr or m.stdout or "merge --ff-only failed").strip())
+    else:
+        u = _git_c(root, "update-ref", f"refs/heads/{main}", head)
+        if u.returncode != 0:
+            raise CliError((u.stderr or u.stdout or "update-ref failed").strip())
+    return head
+
+
+@_op("review.promote", mutates=True, requires=NEEDS_OPERATOR)
 def op_review_promote(params: ReviewPromoteParams, answers: Answers, _ctx: Ctx) -> Result:
-    """Empty-queue promotion: integration → mainline. Does not merge headless."""
+    """Empty-queue promotion: FF integration → mainline after a TTY promote."""
     res = Result("review", "promote")
     promo = _promote_hint(params.root)
     if not promo:
@@ -1037,12 +1071,10 @@ def op_review_promote(params: ReviewPromoteParams, answers: Answers, _ctx: Ctx) 
     if choice != "promote":
         res.notes.append("not promoted; branches unchanged")
         return res
-    res.need(
-        "promote-merge",
-        NEEDS_OPERATOR,
-        f"merge {integ} → {main} (fast-forward preferred); "
-        f"git checkout {main} && git merge --ff-only {integ}",
-    )
+    sha = ff_mainline(Path(params.root), integ, main)
+    res.data["merged"] = True
+    res.data["head"] = sha
+    res.notes.append(f"fast-forwarded {main} to {integ} ({sha[:12]})")
     return res
 
 

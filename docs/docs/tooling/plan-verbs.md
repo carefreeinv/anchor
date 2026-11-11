@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ 0c9aa5f8dad4746e7cca9ec6d4f8747ce70a9bf5 -->
+<!-- synced-from: anchor/cli.md @ 142829b504bc605a4ee24f3ca420724e16c791ff -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -31,7 +31,7 @@ anchor work --no-run                 # claim only
 anchor work --finish <slug>          # in-progress → review-needed/ (or let execute exit 0 park it)
 anchor review --list
 anchor review                        # critic on the top review-needed/ plan
-anchor review --promote              # empty queue: integration → mainline (explicit)
+anchor review --promote              # empty queue: TTY promote FF-merges local main to dev (no push)
 anchor draft "fix leftover worktrees"
 anchor models list
 anchor fleet-watch --status
