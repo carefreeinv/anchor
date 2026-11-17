@@ -40,7 +40,7 @@ Manual options (same script):
 
 ## Set defaults (optional)
 
-`./config.sh` (or `/config` in Claude Code / Grok Build) asks which platform(s), fleet tooling, default language/framework, **model priority**, and **preferred orchestrator** you want, and saves the answer to `~/.config/anchor/defaults` (override with `$ANCHOR_CONFIG_DIR`). With saved defaults, `anchor` (in the project folder) or `anchor <project-dir>` scaffolds without any flags. Re-run `./config.sh` any time to change your mind, or `./config.sh --show` to print what's saved.
+`./config.sh` (or `/config` in Claude Code / Grok Build) asks which platform(s), fleet tooling, default language/framework, **model priority**, and **preferred orchestrator** you want, and saves the answer to `~/.config/anchor/defaults` (override with `$ANCHOR_CONFIG_DIR`). With saved defaults, `anchor init` (in the project folder) or `anchor init <project-dir>` scaffolds without any flags. Re-run `./config.sh` any time to change your mind, or `./config.sh --show` to print what's saved.
 
 ```bash
 ./config.sh --platform claude,grok --fleet --language node \
@@ -55,11 +55,11 @@ Who should **plan multi-step work and coordinate** for this project (including c
 ```bash
 # Trivial: existing project (no full re-scaffold); omit the path to use cwd
 anchor --set-orchestrator claude:opus
-anchor <project-dir> --set-orchestrator claude:opus
+anchor init <project-dir> --set-orchestrator claude:opus
 
 # At scaffold time
 anchor --platform claude,local:qwen3 --orchestrator claude:opus
-anchor <project-dir> --platform claude,local:qwen3 --orchestrator claude:opus
+anchor init <project-dir> --platform claude,local:qwen3 --orchestrator claude:opus
 
 # Or hand-edit the bold line in .anchor/conventions.md:
 # **Preferred orchestrator:** `claude:opus`
@@ -87,15 +87,16 @@ flowchart TB
 ## Scaffold a project
 
 ```bash
-cd my-app && anchor                                      # scaffold the current directory
-anchor <project-dir>                                     # or pass an explicit path
-anchor <project-dir> --platform claude,grok               # platforms without survey
-anchor <project-dir> --platform local:qwen3,local:gemma3 --fleet
-anchor --framework rust                                    # skip framework detection/prompt (cwd)
-anchor --orchestrator claude:opus                          # preferred planner/coordinator (cwd)
-anchor --list                                               # show platform keys
-anchor --platform claude --dry-run                          # preview findings only
-anchor --platform claude --yes                              # write without confirmation prompt
+cd my-app && anchor init                                 # scaffold the current directory
+anchor init <project-dir>                                # or pass an explicit path
+anchor init <project-dir> --platform claude,grok         # platforms without survey
+anchor init <project-dir> --platform local:qwen3,local:gemma3 --fleet
+anchor init --framework rust                             # skip framework detection/prompt (cwd)
+anchor init --orchestrator claude:opus                   # preferred planner/coordinator (cwd)
+anchor init --list                                       # show platform keys
+anchor init --platform claude --dry-run                  # preview findings only
+anchor init --platform claude --yes                      # write without confirmation prompt
+anchor <project-dir>                                     # still works (compat)
 ```
 
 Platform keys: `claude`, `grok`, `nemotron`, `aider`, `local:<model>` (`qwen3`, `gemma3`, `mistral-small`, `deepseek-r1-distill`, `llama33`), `chat`. Add `--fleet` to also copy orchestrator/fleet tooling under **`.anchor/scripts/`** and **`.anchor/mcp/`** (never project-root `scripts/` or `mcp/`).

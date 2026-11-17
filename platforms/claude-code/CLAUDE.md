@@ -185,6 +185,6 @@ merge, and `main` only via `/review`'s promotion survey. Command:
 not scaffolded. It sets *your* operator defaults (platform(s)/fleet tooling, model
 priority, preferred orchestrator) by running `./config.sh`, and there is nothing for
 it to act on inside a scaffolded tree. Run it from the Anchor checkout
-(`.claude/commands/config.md` there), then scaffold with `anchor <project-dir>`.
+(`.claude/commands/config.md` there), then scaffold with `anchor init <project-dir>`.
 To change just this project's orchestrator: `anchor <dir> --set-orchestrator <token>`.
 Help: https://carefreeinv.com/anchor

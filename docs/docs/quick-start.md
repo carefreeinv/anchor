@@ -132,7 +132,7 @@ mkdir -p ~/.local/bin && ln -sfn "$(pwd)/bin/anchor" ~/.local/bin/anchor
 # or /config in Claude Code / Grok Build
 ```
 
-Picks default platform(s), fleet tooling, **model priority**, and **preferred orchestrator** (who coordinates multi-step work and cross-plan **Depends on** analysis). Saves under `~/.config/anchor/defaults` and prints the exact `anchor <project-dir>` command to scaffold with those defaults.
+Picks default platform(s), fleet tooling, **model priority**, and **preferred orchestrator** (who coordinates multi-step work and cross-plan **Depends on** analysis). Saves under `~/.config/anchor/defaults` and prints the exact `anchor init <project-dir>` command to scaffold with those defaults.
 
 Non-interactive example:
 
@@ -142,13 +142,13 @@ Non-interactive example:
   --orchestrator claude:opus
 ```
 
-Skipping this step is fine — `anchor --platform claude,grok` (etc.) or the interactive survey still works without saved defaults.
+Skipping this step is fine — `anchor init --platform claude,grok` (etc.) or the interactive survey still works without saved defaults.
 
 ### 4. Scaffold a project
 
 ```bash
-cd my-app && anchor                         # current dir + saved defaults
-anchor <project-dir> --platform claude,grok # explicit path / platforms
+cd my-app && anchor init                         # current dir + saved defaults
+anchor init <project-dir> --platform claude,grok # explicit path / platforms
 ```
 
 From the Anchor checkout, **`/anchor <project-path>`** (path required) runs the CLI with conflict-aware help when the target already has agent config. **Inside a scaffolded project**, `/anchor` (no path) locates the local Anchor checkout and conforms **this** project.

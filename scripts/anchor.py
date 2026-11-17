@@ -8,21 +8,26 @@ overwrite: any destination file that already exists is reported as a conflict
 and NOTHING is written, so the user can resolve it and re-run.
 
 Usage:
-  python scripts/anchor.py                                      # scaffold current directory
-  python scripts/anchor.py <project-dir>                        # interactive survey
-  python scripts/anchor.py <project-dir> --platform claude,grok  # non-interactive
-  python scripts/anchor.py <project-dir> --platform local:qwen3,local:gemma3 --fleet
-  python scripts/anchor.py <project-dir> --framework rust        # skip framework detection/prompt
-  python scripts/anchor.py --list                                # show platform keys
-  python scripts/anchor.py --check                               # drift summary (no writes)
-  python scripts/anchor.py --diff                                # status + unified diffs (no writes)
-  python scripts/anchor.py --upgrade                             # bring project up to current scaffold
-  python scripts/anchor.py --upgrade --yes                       # non-interactive safe upgrade
-  python scripts/anchor.py --upgrade --yes --force               # also take locally modified files
+  python scripts/anchor.py init                                 # scaffold current directory
+  python scripts/anchor.py init <project-dir>                   # interactive survey
+  python scripts/anchor.py init <project-dir> --platform claude,grok  # non-interactive
+  python scripts/anchor.py init <project-dir> --platform local:qwen3,local:gemma3 --fleet
+  python scripts/anchor.py init <project-dir> --framework rust  # skip framework detection/prompt
+  python scripts/anchor.py init --list                          # show platform keys
+  python scripts/anchor.py --check                              # drift summary (no writes)
+  python scripts/anchor.py --diff                               # status + unified diffs (no writes)
+  python scripts/anchor.py --upgrade                            # bring project up to current scaffold
+  python scripts/anchor.py --upgrade --yes                      # non-interactive safe upgrade
+  python scripts/anchor.py --upgrade --yes --force              # also take locally modified files
   python scripts/anchor.py --set-orchestrator claude:opus
   python scripts/anchor.py --set-review-batch off   # /review batch-by-default: on | off
   python scripts/anchor.py --show-review-batch
-  python scripts/anchor.py --yes                                 # scaffold without confirmation prompt
+  python scripts/anchor.py init --yes                           # scaffold without confirmation prompt
+  python scripts/anchor.py <project-dir>                        # still works (compat)
+  python scripts/anchor.py                                      # never writes; names `anchor init`
+
+A directory named ``init`` is ``anchor init ./init`` or ``anchor ./init``.
+Bare ``anchor init`` always scaffolds the current working directory.
 
 If no --platform is given and ../config.sh has saved defaults (~/.config/anchor/defaults
 by default, override with $ANCHOR_CONFIG_DIR), those defaults are used automatically.
@@ -39,7 +44,7 @@ asks — proposing the saved config.sh language default, if any.
 
 **Preferred orchestrator** (who should plan / coordinate long-horizon work for this
 project) is set via `./config.sh --orchestrator …`, scaffold `--orchestrator …`,
-`anchor <dir> --set-orchestrator …`, or by editing the bold line in
+`anchor init <dir> --set-orchestrator …`, or by editing the bold line in
 .anchor/conventions.md. Lesser models are instructed to recommend that orchestrator
 instead of attempting orchestration themselves.
 
@@ -1660,10 +1665,14 @@ def upgrade_project(
 
 
 def main(argv: list[str] | None = None) -> None:
-    """``anchor <verb> …`` runs the plan workflow; anything else scaffolds."""
+    """``anchor <verb> …`` runs the plan workflow; ``anchor init`` scaffolds."""
     import anchor_cli
 
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "init":
+        # Scaffolder selector, not an ops verb — init creates `.plans/`.
+        scaffold_main(argv[1:])
+        return
     if anchor_cli.is_verb_invocation(argv):
         try:
             import anchor_client
@@ -1673,6 +1682,7 @@ def main(argv: list[str] | None = None) -> None:
             pass
         raise SystemExit(anchor_cli.main(argv))
     _refuse_bare_scaffold_inside_plans_tree(argv)
+    _refuse_empty_argv(argv)
     scaffold_main(argv)
 
 
@@ -1701,10 +1711,23 @@ def _refuse_bare_scaffold_inside_plans_tree(argv: list[str]) -> None:
     raise SystemExit(2)
 
 
+def _refuse_empty_argv(argv: list[str]) -> None:
+    """Empty ``anchor`` never writes a scaffold; operators run ``anchor init``."""
+    if argv:
+        return
+    print(
+        "nothing to do: run `anchor init` to scaffold this directory "
+        "(or `anchor work` / `anchor plans` in a project that already has .plans/).",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+
 def scaffold_main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("project_dir", nargs="?",
-                    help="target project folder (default: current working directory)")
+                    help="target project folder (default: cwd). "
+                         "A directory named init: `anchor init ./init` or `anchor ./init`")
     ap.add_argument("--platform", help="comma-separated platform keys, e.g. claude,local:qwen3 "
                                         "(skips the interactive survey)")
     ap.add_argument("--fleet", action="store_true", help="also copy orchestrator/fleet tooling")

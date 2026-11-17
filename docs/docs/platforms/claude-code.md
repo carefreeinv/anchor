@@ -3,7 +3,7 @@ sidebar_position: 1
 sidebar_label: Claude Code
 ---
 
-<!-- synced-from: platforms/claude-code/CLAUDE.md @ 148c2ba813c189e318680527f7224106ff99220e -->
+<!-- synced-from: platforms/claude-code/CLAUDE.md @ c5cab268b46f26b40d9d98b948ccf45cf0455854 -->
 
 # Claude Code
 

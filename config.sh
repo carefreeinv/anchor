@@ -3,7 +3,7 @@
 #
 # Asks which platform(s), fleet tooling, default language/framework, and preferred
 # model priority you want, saves the answer under ~/.config/anchor/defaults, and
-# prints the exact `anchor` / `anchor <project-dir>` command to scaffold a project
+# prints the exact `anchor init` / `anchor init <project-dir>` command to scaffold a project
 # with those defaults. Safe to re-run any time to change your mind. The language default is
 # proposed (not forced) by anchor.py's framework survey when a project's framework
 # can't be detected — e.g. propose node if the project is blank and you've said so.
@@ -309,8 +309,8 @@ if [ -n "$orchestrator" ]; then
 fi
 echo
 echo "From now on, this scaffolds a project using those defaults automatically:"
-echo "  cd <project-dir> && $REPO_ROOT/bin/anchor"
-echo "  # or: $REPO_ROOT/bin/anchor <project-dir>"
+echo "  cd <project-dir> && $REPO_ROOT/bin/anchor init"
+echo "  # or: $REPO_ROOT/bin/anchor init <project-dir>"
 echo
 
 fleet_suffix=""
@@ -319,13 +319,13 @@ if [ "$fleet_flag" = "1" ]; then
 fi
 
 echo "Equivalent explicit command:"
-echo "  $REPO_ROOT/bin/anchor <project-dir> --platform $platforms_csv$fleet_suffix"
+echo "  $REPO_ROOT/bin/anchor init <project-dir> --platform $platforms_csv$fleet_suffix"
 if [ -n "$language" ]; then
   echo "(anchor.py will still detect a project's real framework first and only fall back to"
   echo " '$language' when it can't — pass --framework $language yourself to force it instead.)"
 fi
 echo
-echo "Tip: symlink bin/anchor onto your PATH (see README) so you can run 'anchor' in a project"
-echo "folder (defaults to cwd) or 'anchor <project-dir>' from anywhere."
+echo "Tip: symlink bin/anchor onto your PATH (see README) so you can run 'anchor init' in a project"
+echo "folder (defaults to cwd) or 'anchor init <project-dir>' from anywhere."
 echo
 echo "Need help? $HELP_URL"

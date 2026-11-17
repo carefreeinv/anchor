@@ -134,9 +134,9 @@ types `/config`:
    ```
    ./config.sh --platform <keys> [--fleet] [--model-priority <ordered,list>] [--orchestrator <token>]
    ```
-   Per-project later: `anchor <project-dir> --set-orchestrator <token>`.
+   Per-project later: `anchor init <project-dir> --set-orchestrator <token>`.
 3. Tell them what it will do: save those defaults (default location
-   `~/.config/anchor/defaults`) and print the `anchor <project-dir>` command to
+   `~/.config/anchor/defaults`) and print the `anchor init <project-dir>` command to
    scaffold a project with them.
 4. Point them to https://carefreeinv.com/anchor for further help.
 

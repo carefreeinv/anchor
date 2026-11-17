@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ eecf836045a6b031f700896e96d963eac53a7769 -->
+<!-- synced-from: anchor/cli.md @ 777783de2a8ee763b9c85aa1e7838a82168b0d44 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -46,10 +46,14 @@ these verbs when `anchor` answered once this session.
 Implementation: verb logic lives in `scripts/anchor_ops.py` (a typed operations
 registry). `scripts/anchor_cli.py` is the terminal adapter — parser, prompts,
 text/JSON rendering — reached through `scripts/anchor.py` (`bin/anchor`) when
-the first argument is a verb. Every other invocation is the scaffolder,
-unchanged. A project directory that happens to be named `plans`, `work`,
-`review` or `draft` is scaffolded as `./work`. `anchor --help` is the
-scaffolder; verb help is `anchor work --help` (etc.). A verb plus a
+the first argument is a verb. `anchor init` (and `anchor init <dir>`) is the
+scaffolder selector — not a plan verb, and not listed in `anchor_ops.VERBS`.
+Every other non-verb invocation is the scaffolder, including `anchor <dir>`
+(compat). A project directory that happens to be named `plans`, `work`,
+`review`, `draft`, or `init` is scaffolded as `./work` / `./init`. `anchor --help`
+is the scaffolder; verb help is `anchor work --help` (etc.). Empty `anchor`
+never writes: it names `anchor init`, or `anchor work` / `anchor plans` when
+`.plans/` already exists. A verb plus a
 scaffolder-only flag (`--platform`, `--fleet`, …) still exits 2 and prints
 ``did you mean `anchor ./work …` to scaffold the directory?``.
 

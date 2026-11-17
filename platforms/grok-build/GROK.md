@@ -251,7 +251,7 @@ merge to `dev`/`main`). Skill: `.grok/skills/commit-prep/SKILL.md`.
 not scaffolded. It sets *your* operator defaults (platform(s)/fleet tooling, model
 priority, preferred orchestrator) by running `./config.sh`, and there is nothing for
 it to act on inside a scaffolded tree. Run it from the Anchor checkout
-(`.grok/skills/config/SKILL.md` there), then scaffold with `anchor <project-dir>`.
+(`.grok/skills/config/SKILL.md` there), then scaffold with `anchor init <project-dir>`.
 To change just this project's orchestrator: `anchor <dir> --set-orchestrator <token>`.
 Wiring depends on whether your Grok Build environment supports file-based skills
 — `(unverified)`, see the caveat in that file. Help:

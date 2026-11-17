@@ -32,7 +32,7 @@ Anchor-shaped, the brief points them back to a queen-bee session instead.
 ## Config: always load the brief
 
 ```bash
-anchor <project-dir> --platform aider
+anchor init <project-dir> --platform aider
 ```
 
 writes `AIDER.md` and `platforms/aider/skills-index.md` to the project root

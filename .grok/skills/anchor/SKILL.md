@@ -131,7 +131,7 @@ Classify presence of:
 Use saved defaults or args:
 
 ```bash
-"$ANCHOR_ROOT/bin/anchor" "$PROJECT" --dry-run \
+"$ANCHOR_ROOT/bin/anchor" init "$PROJECT" --dry-run \
   [--platform …] [--fleet] [--framework …] [--orchestrator …]
 ```
 
@@ -170,7 +170,7 @@ When the user wants Claude/Grok **and** already has `CLAUDE.md` / `GROK.md`:
 ```bash
 cp -a CLAUDE.md "CLAUDE.md.bak-anchor-$(date +%Y%m%d)"
 # resolve other conflicts similarly, then:
-anchor "$PROJECT" --platform claude --yes
+anchor init "$PROJECT" --platform claude --yes
 # re-apply user-specific sections from the backup into CLAUDE.md
 ```
 
@@ -251,7 +251,7 @@ ANCHOR_ROOT=…   # this repo
 PROJECT=…       # target project
 
 "$ANCHOR_ROOT/bin/anchor" --list
-"$ANCHOR_ROOT/bin/anchor" "$PROJECT" --dry-run
+"$ANCHOR_ROOT/bin/anchor" init "$PROJECT" --dry-run
 "$ANCHOR_ROOT/bin/anchor" "$PROJECT" --check
 "$ANCHOR_ROOT/bin/anchor" "$PROJECT" --upgrade --dry-run
 ```

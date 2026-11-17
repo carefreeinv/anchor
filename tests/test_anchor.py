@@ -19,6 +19,24 @@ def test_bare_anchor_inside_plans_tree_hints_work(tmp_path, monkeypatch, capsys)
     assert "anchor work" in err
 
 
+def test_bare_anchor_outside_plans_tree_names_init(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 2
+    err = capsys.readouterr().err
+    assert "anchor init" in err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_init_is_not_an_ops_verb():
+    import anchor_cli
+    import anchor_ops
+
+    assert "init" not in anchor_ops.VERBS
+    assert not anchor_cli.is_verb_invocation(["init"])
+
+
 def test_resolve_selection_returns_platform_files():
     pairs = anchor.resolve_selection(["claude"])
     assert pairs == anchor.PLATFORMS["claude"]["files"]
@@ -831,7 +849,6 @@ ANCHOR_PY = Path(anchor.__file__).resolve()
 @pytest.mark.parametrize(
     "argv",
     [
-        [],
         ["proj"],
         ["proj", "--platform", "claude", "--dry-run"],
         ["./work", "--platform", "claude"],
@@ -840,6 +857,7 @@ ANCHOR_PY = Path(anchor.__file__).resolve()
         ["--check"],
         ["--upgrade", "--yes"],
         ["proj", "--set-orchestrator", "claude:opus"],
+        ["./init", "--platform", "claude", "--dry-run"],
     ],
 )
 def test_non_verb_argv_goes_to_the_scaffolder_unchanged(monkeypatch, argv, tmp_path):
@@ -848,6 +866,32 @@ def test_non_verb_argv_goes_to_the_scaffolder_unchanged(monkeypatch, argv, tmp_p
     monkeypatch.setattr(anchor, "scaffold_main", lambda a: seen.append(a))
     anchor.main(argv)
     assert seen == [argv]
+
+
+@pytest.mark.parametrize(
+    "argv, forwarded",
+    [
+        (["init"], []),
+        (["init", "proj", "--dry-run"], ["proj", "--dry-run"]),
+        (["init", "--list"], ["--list"]),
+        (["init", "--platform", "claude", "--yes"], ["--platform", "claude", "--yes"]),
+    ],
+)
+def test_init_strips_selector_then_scaffolds(monkeypatch, argv, forwarded, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    seen = []
+    monkeypatch.setattr(anchor, "scaffold_main", lambda a: seen.append(a))
+    anchor.main(argv)
+    assert seen == [forwarded]
+
+
+def test_init_inside_plans_tree_does_not_take_the_refuse_path(monkeypatch, tmp_path):
+    (tmp_path / ".plans" / "features").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    seen = []
+    monkeypatch.setattr(anchor, "scaffold_main", lambda a: seen.append(a))
+    anchor.main(["init", "--list"])
+    assert seen == [["--list"]]
 
 
 @pytest.mark.parametrize("verb", ["plans", "work", "review", "draft"])
@@ -876,6 +920,29 @@ def test_scaffold_dry_run_still_works_end_to_end(tmp_path):
     assert p.returncode == 0, p.stderr
     assert "(dry run — nothing written)" in p.stdout
     assert not (tmp_path / "proj" / ".anchor-manifest.json").exists()
+
+
+def test_init_path_matches_historical_path_dry_run(tmp_path):
+    (tmp_path / "proj").mkdir()
+    via_init = _run_anchor(tmp_path, "init", "proj", "--platform", "claude", "--dry-run")
+    via_path = _run_anchor(tmp_path, "proj", "--platform", "claude", "--dry-run")
+    assert via_init.returncode == 0, via_init.stderr
+    assert via_path.returncode == 0, via_path.stderr
+    assert via_init.stdout == via_path.stdout
+
+
+def test_init_cwd_dry_run(tmp_path):
+    p = _run_anchor(tmp_path, "init", "--platform", "claude", "--dry-run")
+    assert p.returncode == 0, p.stderr
+    assert "(dry run — nothing written)" in p.stdout
+    assert not (tmp_path / ".anchor-manifest.json").exists()
+
+
+def test_dir_named_init_is_scaffolded_via_dot_slash(tmp_path):
+    (tmp_path / "init").mkdir()
+    p = _run_anchor(tmp_path, "./init", "--platform", "claude", "--dry-run")
+    assert p.returncode == 0, p.stderr
+    assert "(dry run — nothing written)" in p.stdout
 
 
 def test_dir_named_like_a_verb_is_scaffolded_via_dot_slash(tmp_path):

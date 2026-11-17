@@ -8,6 +8,8 @@ Newest first.
 
 ### Added
 
+- **`anchor init` scaffolds a project.** Named selector for the historical no-arg `anchor` write: `anchor init` (cwd) or `anchor init <dir>`, with the same flags, confirm, and `--yes`. Empty `anchor` never writes; it names `anchor init` (or `anchor work` / `anchor plans` when `.plans/` already exists). `init` is not a plan verb. `anchor <dir>` still works.
+
 - **`anchor draft --promote` infers `bugs/` vs `features/`.** When `--to` is omitted, `infer_ready_lane` reads `Value:` and Goal/title keywords. `--to` still wins. Ambiguous drafts still ask (TTY) or exit 3.
 
 ### Fixed

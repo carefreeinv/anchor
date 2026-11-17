@@ -24,7 +24,7 @@ inside a project that has the scaffolded skill.
 3. Inventory target: manifest, `.anchor/`, `CLAUDE.md` / `.claude/`, `GROK.md` /
    `.grok/`, `.plans/`, legacy layout.
 4. If **manifest** exists → prefer `anchor --check` / `--diff` / `--upgrade`.
-5. Else **dry-run** scaffold (`bin/anchor "$PROJECT" --dry-run …`).
+5. Else **dry-run** scaffold (`bin/anchor init "$PROJECT" --dry-run …`).
 6. On **conflicts**: classify each path (identical / user agent config / tooling
    dir / legacy Anchor). Propose **merge, backup+replace, or skip** — never only
    “resolve and re-run”. Show a conflict table; get confirmation before writes.
