@@ -182,7 +182,7 @@ anchor models list
 anchor fleet-watch --status
 ```
 
-`anchor --help` is the scaffolder. Verb help is `anchor work --help` (etc.). Headless or `--json` prints schema-v1 JSON. `--run` is the default for `anchor work` (interactive **and** headless). Empty `review-needed/` with integration ahead of mainline: `anchor review` exits 2 and names `anchor review --promote`. The CLI claims, heartbeats, finishes, and (after an in-terminal Approve) fast-forward merges to `dev`; `--no-finish` keeps the lease after a successful execute. Unattended `python scripts/work_once.py --once --run --ensure-worktree --endpoint …` is the no-TTY fallback if headless `anchor work` is refused.
+`anchor --help` is the scaffolder. Verb help is `anchor work --help` (etc.). Headless or `--json` prints schema-v1 JSON. `--run` is the default for `anchor work` (interactive **and** headless). Empty `review-needed/` with integration ahead of mainline: `anchor review` exits 2 and names `anchor review --promote`. The CLI claims, heartbeats, finishes, and (after an in-terminal Approve) fast-forward merges to `dev`; `--no-finish` keeps the lease after a successful execute. Unattended `python scripts/work_once.py --once --run --ensure-worktree --endpoint …` is the fallback when `anchor` is missing.
 
 Architecture for always-on workers: [Fleet workers](/tooling/fleet-workers). Skills map: [Skills overview](/skills/overview).
 

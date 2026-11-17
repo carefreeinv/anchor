@@ -26,6 +26,7 @@
       "head": "<SHA>",
       "plan": "review-needed/r1.md",
       "remote_only": [],
+      "slug": "r1",
       "target": "dev",
       "title": "Plan: r1"
     },

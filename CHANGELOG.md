@@ -12,6 +12,10 @@ Newest first.
 
 - **`anchor draft --promote` infers `bugs/` vs `features/`.** When `--to` is omitted, `infer_ready_lane` reads `Value:` and Goal/title keywords. `--to` still wins. Ambiguous drafts still ask (TTY) or exit 3.
 
+### Changed
+
+- **Headless `--run` / `--delegate` start a model.** `anchor work --run` and `anchor review --delegate` run orchestrate / the critic with JSON or `--non-interactive`. Missing registry on `--run` is exit 2 (no silent ignore). `--no-run` still claims without a model. Approve remains operator (exit 3 without a decision flag). `work_once.py --run` is the fallback when `anchor` is missing.
+
 ### Fixed
 
 - **Nested Anchor project B inside A binds B from cwd under B.** `discover_project_root` no longer walks past an inner `.plans/` (including a lane-only skeleton) to a parent that has plan files. Linked git worktrees of the same checkout still skip an empty worktree `.plans/` so gitignored plans on the primary stay visible. Planner/critic overlay uses that bound project, not a stray cwd.

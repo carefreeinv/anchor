@@ -85,7 +85,7 @@ def test_commit_lane_move_refuses_foreign_staged(git_repo: Path):
 
 def test_work_claim_commits_on_tracked_plans(git_repo: Path):
     root = _tracked_plans(git_repo)
-    code, doc = cli(["work", "f1", "--root", str(root), "--agent-id", "a1", "--no-fit-check"])
+    code, doc = cli(["work", "f1", "--no-run", "--root", str(root), "--agent-id", "a1", "--no-fit-check"])
     assert code == 0, doc
     assert doc["result"]["lane_commit"]["outcome"] == "committed"
     assert doc["result"]["lane_commit"]["message"] == (
@@ -105,14 +105,14 @@ def test_work_finish_then_review_approve_on_tracked_plans(git_repo: Path):
     (root / "thing.txt").write_text("x\n", encoding="utf-8")
     _git(root, "add", "thing.txt")
     _git(root, "commit", "-m", "f1 work")
-    code, doc = cli(["work", "f1", "--root", str(root), "--agent-id", "a1", "--no-fit-check"])
+    code, doc = cli(["work", "f1", "--no-run", "--root", str(root), "--agent-id", "a1", "--no-fit-check"])
     assert code == 0, doc
     code, doc = cli(["work", "--finish", "f1", "--root", str(root), "--agent-id", "a1"])
     assert code == 0, doc
     assert doc["result"]["lane_commit"]["outcome"] == "committed"
     assert _git(root, "status", "--porcelain") == ""
     code, doc = cli(
-        ["review", "f1", "--root", str(root), "--json"],
+        ["review", "f1", "--no-delegate", "--root", str(root), "--json"],
         interactive=True, answers=["approve"],
     )
     assert code == 0, doc

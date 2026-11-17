@@ -167,8 +167,8 @@ def test_operator_ops_do_not_merge(project):
     assert skel.is_file()
 
 
-def test_headless_refuses_injected_delegate(project):
-    """M2: core refuses delegate even when the adapter injected the capability."""
+def test_headless_runs_injected_delegate(project):
+    """Headless `--delegate` runs critic/planner when the adapter injected the hook."""
     calls: list[str] = []
 
     def injected(endpoint, role, registry, user):
@@ -190,7 +190,7 @@ def test_headless_refuses_injected_delegate(project):
     assert ops.NEEDS_OPERATOR in [p["needs"] for p in res.pending]
 
 
-def test_headless_refuses_injected_run(project):
+def test_headless_runs_injected_orchestrate(project):
     ran = []
 
     def orch(_dest, _argv):

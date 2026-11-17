@@ -6,7 +6,8 @@ rules stay in ``plan_store`` / ``plan_select`` / ``plan_lease`` / ``work_once`` 
 ``merge_feature``; handlers call those modules and never re-derive them.
 
 Adapters supply an ``Answers`` port and a ``Ctx``. Headless and MCP adapters
-pass an ``Answers`` that never answers and omit ``ctx.delegate``.
+pass an ``Answers`` that never answers. The CLI binds ``ctx.delegate`` and
+``ctx.run_orchestrate`` on every run; ``--run`` / ``--delegate`` start a model.
 """
 from __future__ import annotations
 
@@ -457,10 +458,13 @@ def _worker(params: WorkListParams | WorkClaimParams):
 
     from work_once import resolve_worker
 
-    return resolve_worker(SimpleNamespace(
-        effort=params.effort, endpoint=params.endpoint, registry=params.registry,
-        model=params.model, tier=params.tier, root=params.root,
-    ))
+    try:
+        return resolve_worker(SimpleNamespace(
+            effort=params.effort, endpoint=params.endpoint, registry=params.registry,
+            model=params.model, tier=params.tier, root=params.root,
+        ))
+    except SystemExit as exc:
+        raise CliError(str(exc) or "registry not found") from exc
 
 
 def _try_delegate(ctx: Ctx, *, endpoint: str, role: str, registry: str | None, user: str) -> tuple[str, str]:
@@ -718,6 +722,10 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
         allow_assigned=False, agent_id=ctx.agent_id,
         lease_ttl=plan_lease.DEFAULT_TTL_SECONDS,
     )
+    if params.run and params.registry:
+        reg = Path(params.registry)
+        if not reg.is_file():
+            raise CliError(f"registry not found: {reg}")
     try:
         dest = pick_claim_one(plans, _worker(params), ns)
     except ValueError as exc:

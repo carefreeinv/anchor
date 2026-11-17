@@ -1,9 +1,9 @@
 """`anchor plans|work|review|draft` — the dual-mode contract, proven rather than asserted.
 
 Headless runs (the default whenever stdio is not a terminal) must never block on
-input, never merge, never start a model, and always emit parseable JSON. Only an
-interactive run with an operator's answer may merge, and only through
-merge_feature's gate onto the integration branch.
+input and always emit parseable JSON. `--run` / `--delegate` start a model when
+asked; `--list` / `--no-run` do not. Merge still needs an operator decision
+(`--approve` or a TTY), through merge_feature's gate onto the integration branch.
 """
 from __future__ import annotations
 
@@ -360,6 +360,30 @@ def test_work_run_headless_starts_orchestrate(project, monkeypatch):
     assert doc["result"]["plan"] == "review-needed/f1.md"
 
 
+def test_work_run_missing_registry_errors(project, tmp_path, monkeypatch):
+    import work_once
+
+    ran: list = []
+    monkeypatch.setattr(
+        work_once, "run_orchestrate", lambda *a, **k: ran.append(True) or 0,
+    )
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    write(project, "features", "f1")
+    missing = tmp_path / "missing.yaml"
+    code, doc = cli(
+        [
+            "work", "--root", str(project), "--agent-id", "a1", "--run",
+            "--endpoint", "h100-executor", "--registry", str(missing),
+            "--no-fit-check",
+        ],
+    )
+    assert code == 2
+    assert "registry not found" in (doc.get("error") or "")
+    assert not ran
+    assert (project / ".plans" / "features" / "f1.md").is_file()
+    assert not (project / ".plans" / "in-progress" / "f1.md").exists()
+
+
 def test_work_run_forwards_endpoint_interactive(project, monkeypatch, tmp_path):
     import work_once
 
@@ -631,9 +655,14 @@ def test_review_promote_skip_leaves_main(git_repo):
     assert after == before
 
 
-def test_review_headless_stops_for_the_decision_with_the_package(project):
+def test_review_headless_stops_for_the_decision_with_the_package(project, tmp_path):
     write(project, "review-needed", "r1")
-    code, doc = cli(["review", "r1", "--root", str(project)])
+    code, doc = cli(
+        [
+            "review", "r1", "--root", str(project),
+            "--registry", str(tmp_path / "missing.yaml"),
+        ],
+    )
     assert code == anchor_cli.EXIT_NEEDS_OPERATOR
     assert doc["result"]["plan"] == "review-needed/r1.md"
     steps = {(p["step"], p["needs"]) for p in doc["pending"]}
@@ -641,9 +670,27 @@ def test_review_headless_stops_for_the_decision_with_the_package(project):
     assert (project / ".plans" / "review-needed" / "r1.md").is_file()
 
 
+def test_review_delegate_headless_records_verdict(project, critic_fleet):
+    write(project, "review-needed", "r1")
+    code, doc = cli(
+        [
+            "review", "r1", "--delegate", "--root", str(project),
+            "--registry", str(critic_fleet),
+        ],
+    )
+    assert code == anchor_cli.EXIT_NEEDS_OPERATOR
+    assert doc["result"]["critic"]["verdict"] == "REVISE"
+    steps = {(p["step"], p["needs"]) for p in doc["pending"]}
+    assert ("review-decision", "operator") in steps
+    assert ("critic", "model") not in steps
+    notes = " ".join(doc.get("notes") or [])
+    assert "critic not delegated" not in notes
+    assert (project / ".plans" / "review-needed" / "r1.md").is_file()
+
+
 def test_review_interactive_skip_changes_nothing(project):
     write(project, "review-needed", "r1")
-    code, doc = cli(["review", "r1", "--root", str(project), "--json"],
+    code, doc = cli(["review", "r1", "--no-delegate", "--root", str(project), "--json"],
                     interactive=True, answers=["skip"])
     assert code == 0 and doc["result"]["decision"] == "skip"
     assert (project / ".plans" / "review-needed" / "r1.md").is_file()
@@ -651,12 +698,12 @@ def test_review_interactive_skip_changes_nothing(project):
 
 def test_review_needs_work_requires_notes_and_moves(project):
     write(project, "review-needed", "r1")
-    code, doc = cli(["review", "r1", "--root", str(project), "--json"],
+    code, doc = cli(["review", "r1", "--no-delegate", "--root", str(project), "--json"],
                     interactive=True, answers=["needs-work", "bugs", ""])
     assert code == 3 and doc["pending"][-1]["step"] == "needs-work-notes"
     assert (project / ".plans" / "review-needed" / "r1.md").is_file()
 
-    code, doc = cli(["review", "r1", "--root", str(project), "--json"],
+    code, doc = cli(["review", "r1", "--no-delegate", "--root", str(project), "--json"],
                     interactive=True, answers=["needs-work", "bugs", "Done when #1 fails"])
     assert code == 0 and doc["result"]["moved_to"] == "bugs/r1.md"
     body = (project / ".plans" / "bugs" / "r1.md").read_text(encoding="utf-8")
@@ -665,14 +712,14 @@ def test_review_needs_work_requires_notes_and_moves(project):
 
 def test_review_defer_moves_to_blocked(project):
     write(project, "review-needed", "r1")
-    code, doc = cli(["review", "r1", "--root", str(project), "--json"],
+    code, doc = cli(["review", "r1", "--no-delegate", "--root", str(project), "--json"],
                     interactive=True, answers=["defer", "waiting on staging"])
     assert code == 0 and doc["result"]["moved_to"] == "blocked/r1.md"
 
 
 def test_review_approve_without_branch_archives(project):
     write(project, "review-needed", "r1")
-    code, doc = cli(["review", "r1", "--root", str(project), "--json"],
+    code, doc = cli(["review", "r1", "--no-delegate", "--root", str(project), "--json"],
                     interactive=True, answers=["approve"])
     assert code == 0 and doc["result"]["moved_to"] == "completed/r1.md"
     assert "merge" not in doc["result"]
@@ -701,7 +748,7 @@ def repo_project(git_repo: Path) -> Path:
 
 def test_review_approve_fast_forwards_through_the_gate(repo_project):
     head = _git(repo_project, "rev-parse", "feature/r1")
-    code, doc = cli(["review", "r1", "--root", str(repo_project), "--json"],
+    code, doc = cli(["review", "r1", "--no-delegate", "--root", str(repo_project), "--json"],
                     interactive=True, answers=["approve"])
     assert code == 0, doc
     assert doc["result"]["target"] == "dev" and doc["result"]["fast_forward"] is True
@@ -716,7 +763,7 @@ def test_review_approve_never_makes_a_merge_commit(repo_project):
     _git(repo_project, "add", "other.txt")
     _git(repo_project, "commit", "-m", "dev moved on")
     dev_before = _git(repo_project, "rev-parse", "dev")
-    code, doc = cli(["review", "r1", "--root", str(repo_project), "--json"],
+    code, doc = cli(["review", "r1", "--no-delegate", "--root", str(repo_project), "--json"],
                     interactive=True, answers=["approve"])
     assert code == 3
     assert doc["pending"][-1]["step"] == "merge-commit"
@@ -727,7 +774,7 @@ def test_review_approve_never_makes_a_merge_commit(repo_project):
 
 def test_review_headless_never_merges(repo_project):
     dev_before = _git(repo_project, "rev-parse", "dev")
-    code, _doc = cli(["review", "r1", "--root", str(repo_project)])
+    code, _doc = cli(["review", "r1", "--no-delegate", "--root", str(repo_project)])
     assert code == 3
     assert _git(repo_project, "rev-parse", "dev") == dev_before
 
@@ -1189,7 +1236,7 @@ def test_review_approve_race_never_leaves_a_staged_merge(repo_project):
         return "approve"
 
     out, stdin = TTY(), TTY()
-    code = anchor_cli.main(["review", "r1", "--root", str(repo_project), "--json"],
+    code = anchor_cli.main(["review", "r1", "--no-delegate", "--root", str(repo_project), "--json"],
                            stdin=stdin, stdout=out, env={}, read=answer_after_dev_moves)
     doc = json.loads(out.getvalue())
     assert code == anchor_cli.EXIT_NEEDS_OPERATOR, doc
@@ -1208,7 +1255,7 @@ def test_review_approve_with_remote_only_branch_does_not_archive(repo_project, t
     _git(repo_project, "push", "-q", "origin", "feature/r1")
     _git(repo_project, "fetch", "-q", "origin")
     _git(repo_project, "branch", "-D", "feature/r1")
-    code, doc = cli(["review", "r1", "--root", str(repo_project), "--json"],
+    code, doc = cli(["review", "r1", "--no-delegate", "--root", str(repo_project), "--json"],
                     interactive=True, answers=["approve"])
     assert code == 3
     assert doc["result"]["remote_only"] == ["origin/feature/r1"]

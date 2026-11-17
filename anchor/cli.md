@@ -205,13 +205,13 @@ their authors wrote them. `--goal` only seeds the skeleton of a new draft.
 | Prompts | yes, through one prompter | **never**: the prompter raises instead of reading |
 | Output | text (or `--json`) | always JSON |
 | A step that needs an operator | asks it | exit **3**, naming the answer in `pending` |
-| A step that needs a model | runs it with `--delegate`, else lists it in `pending` | lists it in `pending`; `--delegate` and `--run` are ignored with a note |
-| Merge | only after Approve, through the gate | **never** (Approve cannot be answered) |
+| A step that needs a model | `--run` starts orchestrate; `--delegate` runs critic/planner; `--no-run` / `--no-delegate` lists it in `pending` | same: `--run` and `--delegate` start a model; missing registry on `--run` is exit 2 |
+| Merge | only after Approve, through the gate | **never** unless `--approve` (or sibling flags); no decision flag is exit 3 |
 
-Any doubt about the environment resolves to non-interactive. That direction can
-only stop and hand back; it cannot ask or act on a guess. When an agent runs the
-CLI, the agent is already the model. So a headless run does not start another
-one; it reports the step and the calling agent does it.
+Any doubt about the environment resolves to non-interactive. That direction cannot
+ask or merge on a guess. `--run` and `--delegate` still start a model (orchestrate /
+critic / planner). `--no-run` claims only. Headless Approve stays exit 3 unless a
+decision flag is supplied.
 
 ## Output contract
 

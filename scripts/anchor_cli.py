@@ -187,7 +187,7 @@ def _cell(value: Any) -> str:
     return str(value)
 
 
-# --- delegation (injected into Ctx; never called headless) ---------------------
+# --- delegation (injected into Ctx; critic/planner also run headless) ----------
 
 
 def delegate(
