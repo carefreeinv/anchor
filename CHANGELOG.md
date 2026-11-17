@@ -18,6 +18,8 @@ Newest first.
 
 ### Fixed
 
+- **CLI critic instruct quotes pick-order only when VERIFICATION flagged it.** `critic_instruct` appends the `found = [fb, *found]` example only if `critic_pick_order_note` fired. Unflagged diffs still say a PICK-ORDER note in VERIFICATION fails Done when, without the hunk Lightning was copying into REVISE.
+
 - **Nested Anchor project B inside A binds B from cwd under B.** `discover_project_root` no longer walks past an inner `.plans/` (including a lane-only skeleton) to a parent that has plan files. Linked git worktrees of the same checkout still skip an empty worktree `.plans/` so gitignored plans on the primary stay visible. Planner/critic overlay uses that bound project, not a stray cwd.
 
 - **`anchor draft` accepts a fenced or variant-heading planner reply.** One retry, then the skeleton is kept and the note includes a short snippet of the rejected body.

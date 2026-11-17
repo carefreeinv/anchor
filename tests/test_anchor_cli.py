@@ -1453,7 +1453,7 @@ def test_critic_instruct_last_slice_forbids_chunk_false_revise():
 
     mid = critic_instruct(1, 3, last=False)
     assert "do not emit a Verdict" in mid.lower() or "Do not emit a Verdict" in mid
-    assert "Pick-order" in mid
+    assert "found = [fb, *found]" not in mid
     last = critic_instruct(3, 3, last=True)
     assert "WHOLE plan" in last
     assert "exactly one word" in last
@@ -1465,7 +1465,20 @@ def test_critic_instruct_last_slice_forbids_chunk_false_revise():
     assert "docs-sync OK" in last
     assert "docs-sync OK (or skipped) and earlier slices" not in last
     assert "PICK-ORDER" in last
+    assert "found = [fb, *found]" not in last
+    assert last.count("REVISE") <= 2
+
+
+def test_critic_instruct_quotes_prepend_hunk_only_when_flagged():
+    from anchor_ops import critic_instruct
+
+    mid = critic_instruct(1, 3, last=False, pick_order=True)
+    last = critic_instruct(3, 3, last=True, pick_order=True)
+    assert "found = [fb, *found]" in mid
+    assert "Pick-order" in mid
+    assert "found = [fb, *found]" in last
     assert "Pick-order" in last
+    assert "PICK-ORDER" in last
     assert last.count("REVISE") <= 2
 
 
@@ -1518,12 +1531,16 @@ diff --git a/CHANGELOG.md b/CHANGELOG.md
 
 
 def test_critic_pick_order_note_flags_prepend_not_append():
-    from anchor_ops import critic_pick_order_note, critic_verification_block
+    from anchor_ops import critic_instruct, critic_pick_order_note, critic_verification_block
 
     bad = critic_pick_order_note(PREPEND_BUILD_HUNK)
     assert bad is not None and "REVISE" in bad
     assert critic_pick_order_note(APPEND_BUILD_HUNK) is None
     assert critic_pick_order_note(PACKAGING_QUOTE_HUNK) is None
+    flagged = critic_instruct(1, 1, last=True, pick_order=True)
+    assert "found = [fb, *found]" in flagged
+    clean_instruct = critic_instruct(1, 1, last=True, pick_order=False)
+    assert "found = [fb, *found]" not in clean_instruct
     block = critic_verification_block(
         __import__("pathlib").Path("/tmp"), {}, PREPEND_BUILD_HUNK,
     )

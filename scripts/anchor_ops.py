@@ -1410,11 +1410,15 @@ CRITIC_PICK_ORDER = (
 )
 
 
-def critic_instruct(index: int, total: int, *, last: bool) -> str:
+def critic_instruct(
+    index: int, total: int, *, last: bool, pick_order: bool = False,
+) -> str:
     base = (
         "You are the critic. Review only; do not fix. Judge whether the "
-        "Done when items hold. " + CRITIC_PICK_ORDER
+        "Done when items hold. "
     )
+    if pick_order:
+        base += CRITIC_PICK_ORDER + " "
     if not last:
         return (
             f"{base} This is diff chunk {index}/{total}. List defects in THIS "
@@ -1471,6 +1475,7 @@ def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -
         template = ""
     plan_body = (text or "")[:8000]
     verification = critic_verification_block(root, pkg, diff)
+    pick_order = critic_pick_order_note(diff) is not None
     chunks = diff_chunks(diff)
     pieces: list[str] = []
     name = params.delegate or "auto"
@@ -1492,7 +1497,9 @@ def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -
                         "slices only):\n" + joined
                     )
                 user = build_critic_user(
-                    instruct=critic_instruct(i, len(chunks), last=last),
+                    instruct=critic_instruct(
+                        i, len(chunks), last=last, pick_order=pick_order,
+                    ),
                     template=template,
                     plan_body=plan_body,
                     verification=verification,
