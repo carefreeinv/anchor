@@ -197,6 +197,7 @@ def delegate(
     role: str,
     registry: str | None,
     user: str,
+    overlay_root: str | Path | None = None,
 ) -> tuple[str, str]:
     """Send one judgment step to a configured endpoint. Returns ``(endpoint, text)``."""
     if not mode.interactive and role not in ("critic", "planner"):
@@ -210,8 +211,12 @@ def delegate(
     reg = Path(registry) if registry else anchor_client.DEFAULT_REGISTRY
     if not reg.is_file():
         raise NotDelegated(f"no endpoint registry at {reg}")
+    if overlay_root is not None:
+        bound = Path(overlay_root)
+    else:
+        bound = plan_store.discover_project_root(Path.cwd()) or Path.cwd()
     try:
-        fleet = anchor_client.Fleet(reg, overlay_root=Path.cwd())
+        fleet = anchor_client.Fleet(reg, overlay_root=bound)
     except Exception as exc:
         raise NotDelegated(f"cannot load {reg}: {exc}") from exc
     if not fleet.endpoints:
@@ -654,6 +659,7 @@ def main(
     ctx = Ctx(mode=mode, agent_id=agent_id)
     ctx.delegate = lambda endpoint, role, registry, user: delegate(
         mode, endpoint=endpoint, role=role, registry=registry, user=user,
+        overlay_root=getattr(args, "root", None),
     )
     from work_once import run_orchestrate
 

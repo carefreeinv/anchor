@@ -932,11 +932,139 @@ def test_draft_brief_kebabs_and_writes_planner_plan(project, stub_fleet):
     assert "## Goal" in text and "## Steps" in text and "## Done when" in text
 
 
+def test_draft_list_from_inner_skeleton_cwd(tmp_path, monkeypatch):
+    outer = tmp_path / "A"
+    inner = outer / "B"
+    src = inner / "src"
+    (outer / ".plans" / "drafts").mkdir(parents=True)
+    (inner / ".plans" / "drafts").mkdir(parents=True)
+    src.mkdir()
+    write(outer, "drafts", "outer-plan")
+    (inner / ".plans" / "drafts" / ".gitkeep").write_text("", encoding="utf-8")
+    monkeypatch.chdir(inner)
+    code, doc = cli(["draft", "--list"])
+    assert code == 1, doc
+    assert doc["result"]["plans"] == []
+    monkeypatch.chdir(src)
+    code, doc = cli(["draft", "foo", "--no-delegate"])
+    assert code == 0, doc
+    assert doc["result"]["plan"] == "drafts/foo.local.md"
+    assert (inner / ".plans" / "drafts" / "foo.local.md").is_file()
+    assert not (outer / ".plans" / "drafts" / "foo.local.md").exists()
+
+
+def test_draft_from_outer_gap_binds_outer(tmp_path, monkeypatch):
+    outer = tmp_path / "A"
+    inner = outer / "B"
+    gap = outer / "gap"
+    (outer / ".plans" / "drafts").mkdir(parents=True)
+    (inner / ".plans" / "drafts").mkdir(parents=True)
+    gap.mkdir()
+    write(outer, "drafts", "outer-plan")
+    write(inner, "drafts", "inner-plan")
+    monkeypatch.chdir(gap)
+    code, doc = cli(["draft", "--list"])
+    assert code == 0, doc
+    slugs = {p["slug"] for p in doc["result"]["plans"]}
+    assert slugs == {"outer-plan"}
+
+
 def test_headless_planner_delegates(project, stub_fleet):
     ep, reg = stub_fleet
     code, doc = cli(["draft", "d3", "--root", str(project), "--delegate", "--registry", str(reg)])
     assert code == 0 and ep.calls == 1
     assert doc["result"].get("delegated_to") == "stub"
+
+
+def test_draft_planner_accepts_fenced_plan(project, stub_fleet):
+    ep, reg = stub_fleet
+    inner = PLAN.format(slug="fenced", priority="P2")
+    ep.replies = [f"Sure.\n```markdown\n{inner}\n```\n"]
+    code, doc = cli(["draft", "fenced", "--root", str(project), "--registry", str(reg)])
+    assert code == 0 and ep.calls == 1, doc
+    assert doc["result"].get("delegated_to") == "stub"
+    assert not any(p["step"] == "plan-prose" for p in doc["pending"])
+    text = (project / ".plans" / "drafts" / "fenced.local.md").read_text(encoding="utf-8")
+    assert text.startswith("# Plan: fenced")
+    assert "## Goal" in text
+
+
+def test_draft_planner_accepts_heading_spacing(project, stub_fleet):
+    ep, reg = stub_fleet
+    ep.replies = ["""# Plan: spaced
+
+##  Goal
+Ship it.
+
+## STEPS
+| # | Task | Touches | Verify by | Route to |
+|---|------|---------|-----------|----------|
+| 1 | TODO | | | |
+
+## Done When
+- shipped
+"""]
+    code, doc = cli(["draft", "spaced", "--root", str(project), "--registry", str(reg)])
+    assert code == 0 and ep.calls == 1, doc
+    assert doc["result"].get("delegated_to") == "stub"
+    assert not any(p["step"] == "plan-prose" for p in doc["pending"])
+
+
+def test_draft_planner_retries_then_keeps_skeleton_with_snippet(project, stub_fleet):
+    ep, reg = stub_fleet
+    ep.replies = ["sorry, here is commentary without headings", "still no headings at all"]
+    code, doc = cli(["draft", "reject-me", "--root", str(project), "--registry", str(reg)])
+    assert code == 0 and ep.calls == 2, doc
+    assert any(p["step"] == "plan-prose" for p in doc["pending"])
+    notes = " ".join(doc["notes"])
+    assert "draft rejected" in notes and "kept skeleton" in notes
+    assert "still no headings" in notes
+    text = (project / ".plans" / "drafts" / "reject-me.local.md").read_text(encoding="utf-8")
+    assert "| 1 | TODO |" in text
+
+
+def test_draft_planner_retry_writes_second_reply(project, stub_fleet):
+    ep, reg = stub_fleet
+    ep.replies = ["nope", PLAN.format(slug="recovered", priority="P2")]
+    code, doc = cli(["draft", "recovered", "--root", str(project), "--registry", str(reg)])
+    assert code == 0 and ep.calls == 2, doc
+    assert doc["result"].get("delegated_to") == "stub"
+    assert not any(p["step"] == "plan-prose" for p in doc["pending"])
+    text = (project / ".plans" / "drafts" / "recovered.local.md").read_text(encoding="utf-8")
+    assert text.startswith("# Plan: recovered")
+
+
+def test_delegate_overlay_root_is_bound_project(tmp_path, monkeypatch):
+    anchor_client = pytest.importorskip("anchor_client")
+    inner = tmp_path / "A" / "B"
+    (inner / ".plans" / "drafts").mkdir(parents=True)
+    (inner / "src").mkdir()
+    (tmp_path / "A" / ".plans" / "drafts").mkdir(parents=True)
+    write(tmp_path / "A", "drafts", "outer-plan")
+    seen: list[Path] = []
+    ep = _StubEndpoint(PLAN.format(slug="nick", priority="P2"))
+
+    class StubFleet:
+        def __init__(self, _path, **kw):
+            overlay = kw.get("overlay_root")
+            if overlay is not None:
+                seen.append(Path(overlay).resolve())
+            self.endpoints = [ep]
+
+        def pick(self, _role):
+            return ep
+
+        def lookup(self, _name):
+            return ep
+
+    reg = tmp_path / "endpoints.yaml"
+    reg.write_text("endpoints: []\n", encoding="utf-8")
+    monkeypatch.setattr(anchor_client, "Fleet", StubFleet)
+    monkeypatch.chdir(inner / "src")
+    code, doc = cli(["draft", "nick", "--registry", str(reg)])
+    assert code == 0, doc
+    assert seen and seen[0] == inner.resolve()
+    assert (inner / ".plans" / "drafts" / "nick.local.md").is_file()
 
 
 def test_delegation_without_an_endpoint_names_the_step(project, tmp_path):

@@ -14,7 +14,7 @@ verdict. `--critic-passes 1` skips the confirmation. **`anchor draft "a short br
 planner for a full plan under `drafts/` (default `*.local.md`; `--no-delegate`
 keeps the skeleton). No decision flag still needs a TTY (or those flags).
 
-**Operator loop** (any directory inside a tree that has `.plans/`; `anchor` on PATH is the install wrapper; `--root` is optional — parents are walked; an empty scaffold `.plans/` with no plan files is skipped so a git worktree does not hide gitignored plans on the primary checkout; `anchor --help` is still the scaffolder):
+**Operator loop** (any directory inside a tree that has `.plans/`; `anchor` on PATH is the install wrapper; `--root` is optional — parents are walked; nested project B inside A binds B from cwd under B, even when B's `.plans/` is still a lane-only skeleton; a linked git worktree of the same checkout still skips an empty worktree `.plans/` so gitignored plans on the primary stay visible; `anchor --help` is still the scaffolder):
 
 ```bash
 anchor plans                         # every lane
@@ -169,7 +169,7 @@ without committing.
 |------|------|-----|
 | `--list` drafts | deterministic | directory read |
 | scaffold `drafts/<slug>` (`--local` for private) | deterministic | a header skeleton; refuses a slug already in use anywhere |
-| write the Goal, Steps and Done when | **model** | pending `plan-prose`; `--delegate` asks the planner endpoint, and the reply is written only if it has all three sections |
+| write the Goal, Steps and Done when | **model** | pending `plan-prose`; `--delegate` asks the planner endpoint; a fenced or variant ATX `## Goal` / `## Steps` / `## Done when` is accepted, with one retry, then the skeleton is kept |
 | `--promote <slug> --to bugs\|features` | deterministic | `plan_store.move`; `--to` wins |
 | which ready lane, when `--to` is omitted | **inferred** | `Value:` / Goal/title keywords (`infer_ready_lane`); ask (TTY) or exit 3 if ambiguous |
 

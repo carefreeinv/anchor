@@ -14,6 +14,10 @@ Newest first.
 
 ### Fixed
 
+- **Nested Anchor project B inside A binds B from cwd under B.** `discover_project_root` no longer walks past an inner `.plans/` (including a lane-only skeleton) to a parent that has plan files. Linked git worktrees of the same checkout still skip an empty worktree `.plans/` so gitignored plans on the primary stay visible. Planner/critic overlay uses that bound project, not a stray cwd.
+
+- **`anchor draft` accepts a fenced or variant-heading planner reply.** One retry, then the skeleton is kept and the note includes a short snippet of the rejected body.
+
 - **CLI worktrees see primary `.plans/` and overlay nicks.** `discover_project_root` skips an empty scaffold `.plans/` (lane gitkeeps, no plan files) so a linked worktree does not hide gitignored `*.local.md` on the primary checkout. `overlay_paths` loads the primary `var/endpoints.local.yaml` when orchestrate `--worktree` has none, so `anchor work --endpoint lightning` resolves the project nick.
 
 - **`anchor review --promote` fast-forwards mainline.** After the operator answers promote, local `main` is FF'd to `dev` (`update-ref` when HEAD is not `main`). Headless still stops at `promote-decision` and does not merge. No push.

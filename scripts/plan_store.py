@@ -297,13 +297,24 @@ def _git_primary_checkout(start: Path) -> Path | None:
     return common.parent
 
 
-def discover_project_root(start: Path) -> Path | None:
-    """Nearest ancestor of ``start`` (inclusive) with a usable ``.plans/`` tree.
+def _is_linked_worktree_of(candidate: Path, primary: Path) -> bool:
+    """True when *candidate* is a linked worktree of *primary* (same git dir)."""
+    try:
+        cand = candidate.resolve()
+        prim = primary.resolve()
+    except OSError:
+        return False
+    return cand != prim
 
-    Lane-only skeletons (gitkeeps, README) are skipped while a parent still
-    has plan files — a linked git worktree must not hide gitignored
-    ``*.local.md`` on the primary checkout. If nothing usable is found,
-    the nearest skeleton is returned so an empty project still binds.
+
+def discover_project_root(start: Path) -> Path | None:
+    """Nearest ancestor of ``start`` (inclusive) that is an Anchor project.
+
+    A directory with a ``.plans/`` that looks like a plans tree is a project.
+    Nested project B inside project A binds **B** from cwd under B, including
+    when B is still a lane-only skeleton. A linked git worktree of the same
+    checkout (empty worktree ``.plans/``, primary has plan files) still
+    resolves to the primary so gitignored ``*.local.md`` stay visible.
     """
     cur = start.expanduser()
     try:
@@ -319,8 +330,16 @@ def discover_project_root(start: Path) -> Path | None:
             continue
         if _plans_tree_has_plan_files(plans):
             return candidate
-        if nearest_skeleton is None:
-            nearest_skeleton = candidate
+        primary = _git_primary_checkout(candidate)
+        if (
+            primary is not None
+            and _is_linked_worktree_of(candidate, primary)
+            and _plans_tree_has_plan_files(primary / PLANS_DIRNAME)
+        ):
+            if nearest_skeleton is None:
+                nearest_skeleton = candidate
+            continue
+        return candidate
     extra = _git_primary_checkout(cur)
     if extra is not None:
         plans = extra / PLANS_DIRNAME

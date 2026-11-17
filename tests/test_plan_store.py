@@ -228,6 +228,43 @@ def test_discover_skips_empty_worktree_skeleton(git_repo: Path, tmp_path: Path):
     assert plan_store.discover_project_root(wt) == git_repo.resolve()
 
 
+def _nested_anchor_projects(tmp_path: Path, *, inner_has_plan: bool):
+    outer = tmp_path / "A"
+    inner = outer / "B"
+    gap = outer / "gap"
+    (outer / ".plans" / "drafts").mkdir(parents=True)
+    (inner / ".plans" / "drafts").mkdir(parents=True)
+    gap.mkdir()
+    (outer / ".plans" / "drafts" / "outer.local.md").write_text(PLAN.format(
+        slug="outer", value="medium", priority="P2", deps="none", extra="",
+    ), encoding="utf-8")
+    if inner_has_plan:
+        (inner / ".plans" / "drafts" / "inner.local.md").write_text(PLAN.format(
+            slug="inner", value="medium", priority="P2", deps="none", extra="",
+        ), encoding="utf-8")
+    else:
+        (inner / ".plans" / "drafts" / ".gitkeep").write_text("", encoding="utf-8")
+    src = inner / "src"
+    src.mkdir()
+    return outer, inner, gap, src
+
+
+def test_discover_nested_inner_project_wins(tmp_path: Path):
+    outer, inner, gap, src = _nested_anchor_projects(tmp_path, inner_has_plan=True)
+    assert plan_store.discover_project_root(inner) == inner.resolve()
+    assert plan_store.discover_project_root(src) == inner.resolve()
+    assert plan_store.discover_project_root(outer) == outer.resolve()
+    assert plan_store.discover_project_root(gap) == outer.resolve()
+
+
+def test_discover_nested_inner_skeleton_not_stolen_by_outer(tmp_path: Path):
+    outer, inner, gap, src = _nested_anchor_projects(tmp_path, inner_has_plan=False)
+    assert plan_store.discover_project_root(inner) == inner.resolve()
+    assert plan_store.discover_project_root(src) == inner.resolve()
+    assert plan_store.discover_project_root(outer) == outer.resolve()
+    assert plan_store.discover_project_root(gap) == outer.resolve()
+
+
 def test_misfiled_nested_plan(plans: Path, layout):
     _write(plans, "features", "ok")
     nested = plans / "features" / "sub" / "x.md"

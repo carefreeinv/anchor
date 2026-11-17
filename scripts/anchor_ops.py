@@ -1605,6 +1605,44 @@ DRAFT_SKELETON = """# Plan: {title}
 """
 
 REQUIRED_SECTIONS = ("## Goal", "## Steps", "## Done when")
+_PLANNER_RETRY = (
+    "The previous reply was not a complete plan file (missing {missing}). "
+    "Output ONLY the markdown plan. Include these ATX headings as their own "
+    "lines: ## Goal, ## Steps, ## Done when.\n\nPREVIOUS:\n{previous}"
+)
+_FENCE_RE = re.compile(
+    r"```(?:markdown|md)?[ \t]*\n(.*?)```",
+    re.DOTALL | re.IGNORECASE,
+)
+_ATX_REQUIRED: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("## Goal", re.compile(r"(?m)^#{2,6}[ \t]+Goal[ \t]*$", re.IGNORECASE)),
+    ("## Steps", re.compile(r"(?m)^#{2,6}[ \t]+Steps[ \t]*$", re.IGNORECASE)),
+    ("## Done when", re.compile(r"(?m)^#{2,6}[ \t]+Done[ \t]+when[ \t]*$", re.IGNORECASE)),
+)
+
+
+def _draft_missing_sections(text: str) -> list[str]:
+    """ATX headings only (not inline mentions of Goal/Steps/Done when)."""
+    return [name for name, rx in _ATX_REQUIRED if not rx.search(text or "")]
+
+
+def _unwrap_one_plan_fence(text: str) -> str:
+    """If a single markdown fence holds the three required ATX headings, use it."""
+    raw = (text or "").strip()
+    match = _FENCE_RE.search(raw)
+    if not match:
+        return raw
+    inner = match.group(1).strip()
+    if not _draft_missing_sections(inner):
+        return inner
+    return raw
+
+
+def _rejected_snippet(text: str, *, limit: int = 180) -> str:
+    blob = re.sub(r"\s+", " ", (text or "").strip())
+    if len(blob) <= limit:
+        return blob
+    return blob[: limit - 1] + "…"
 
 
 @_op("draft.list", mutates=False, requires=None)
@@ -1742,13 +1780,36 @@ def _delegated_draft(params: DraftCreateParams, ctx: Ctx, skeleton: str, res: Re
         res.notes.append(f"plan prose not delegated: {exc}")
         res.need("plan-prose", NEEDS_MODEL, "write the plan's Goal, Steps and Done when")
         return None
-    missing = [s for s in REQUIRED_SECTIONS if s not in out]
+    body = _unwrap_one_plan_fence(out)
+    missing = _draft_missing_sections(body)
     if missing:
-        res.notes.append(f"{name} draft rejected (missing {', '.join(missing)}); kept skeleton")
+        retry_user = _PLANNER_RETRY.format(
+            missing=", ".join(missing),
+            previous=(out or "")[:2000],
+        )
+        try:
+            name, out = _try_delegate(
+                ctx, endpoint=params.delegate or "auto", role="planner",
+                registry=params.registry, user=retry_user,
+            )
+        except NotDelegated as exc:
+            res.notes.append(f"plan prose not delegated: {exc}")
+            res.need("plan-prose", NEEDS_MODEL, "write the plan's Goal, Steps and Done when")
+            return None
+        body = _unwrap_one_plan_fence(out)
+        missing = _draft_missing_sections(body)
+    if missing:
+        snippet = _rejected_snippet(out)
+        note = (
+            f"{name} draft rejected (missing {', '.join(missing)}); kept skeleton"
+        )
+        if snippet:
+            note += f" — {snippet}"
+        res.notes.append(note)
         res.need("plan-prose", NEEDS_MODEL, "write the plan's Goal, Steps and Done when")
         return None
     res.data["delegated_to"] = name
-    return out.strip() + "\n"
+    return body.strip() + "\n"
 
 
 # --- fleet-watch ---------------------------------------------------------------
