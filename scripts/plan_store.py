@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+import subprocess
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -253,8 +254,57 @@ def looks_like_plans_tree(plans_dir: Path) -> bool:
     return (plans_dir / "README.md").is_file()
 
 
+def _plans_tree_has_plan_files(plans_dir: Path) -> bool:
+    """True when a lane holds a plan markdown file (not only gitkeeps / README)."""
+    try:
+        entries = list(plans_dir.iterdir())
+    except OSError:
+        return False
+    for lane_dir in entries:
+        if not lane_dir.is_dir() or lane_dir.name.startswith("."):
+            continue
+        try:
+            files = list(lane_dir.iterdir())
+        except OSError:
+            continue
+        for path in files:
+            if path.is_file() and path.suffix == ".md" and path.name != "README.md":
+                return True
+    return False
+
+
+def _git_primary_checkout(start: Path) -> Path | None:
+    """Primary worktree directory for *start*, via ``git-common-dir``."""
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(start), "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    raw = r.stdout.strip()
+    if not raw:
+        return None
+    common = Path(raw)
+    if not common.is_absolute():
+        common = (start / common).resolve()
+    else:
+        common = common.resolve()
+    if common.name != ".git":
+        return None
+    return common.parent
+
+
 def discover_project_root(start: Path) -> Path | None:
-    """Nearest ancestor of ``start`` (inclusive) that contains a ``.plans/`` tree."""
+    """Nearest ancestor of ``start`` (inclusive) with a usable ``.plans/`` tree.
+
+    Lane-only skeletons (gitkeeps, README) are skipped while a parent still
+    has plan files — a linked git worktree must not hide gitignored
+    ``*.local.md`` on the primary checkout. If nothing usable is found,
+    the nearest skeleton is returned so an empty project still binds.
+    """
     cur = start.expanduser()
     try:
         cur = cur.resolve()
@@ -262,10 +312,21 @@ def discover_project_root(start: Path) -> Path | None:
         return None
     if cur.is_file():
         cur = cur.parent
+    nearest_skeleton: Path | None = None
     for candidate in (cur, *cur.parents):
-        if looks_like_plans_tree(candidate / PLANS_DIRNAME):
+        plans = candidate / PLANS_DIRNAME
+        if not looks_like_plans_tree(plans):
+            continue
+        if _plans_tree_has_plan_files(plans):
             return candidate
-    return None
+        if nearest_skeleton is None:
+            nearest_skeleton = candidate
+    extra = _git_primary_checkout(cur)
+    if extra is not None:
+        plans = extra / PLANS_DIRNAME
+        if _plans_tree_has_plan_files(plans):
+            return extra
+    return nearest_skeleton
 
 
 def lane_names(plans_root: Path) -> list[str]:

@@ -13,6 +13,7 @@ from anchor_client import (
     Fleet,
     RegistryConflict,
     load_prompt,
+    overlay_paths,
     project_root_from,
     resolve_doctrine_path,
     write_endpoint_nick,
@@ -694,6 +695,53 @@ def test_endpoint_explicit_local_flag_wins():
                     model="m", local=True).is_local
     assert not Endpoint(name="n", tier="executor", base_url="http://10.0.1.10:8000/v1",
                         model="m", local=False).is_local
+
+
+def test_overlay_paths_loads_primary_var_from_worktree(tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setenv("ANCHOR_CONFIG_DIR", str(tmp_path / "noconfig"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.email", "t@example.com"], cwd=repo, check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "t"], cwd=repo, check=True, capture_output=True,
+    )
+    (repo / "README").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True,
+    )
+    registry = repo / "endpoints.yaml"
+    registry.write_text(
+        "endpoints:\n"
+        "  - name: nemotron-build\n    tier: executor\n"
+        "    base_url: https://integrate.api.nvidia.com/v1\n"
+        "    model: nvidia/nemotron-3.5-lightning-30b-a3b\n"
+        "roles:\n  executor: [executor]\n",
+        encoding="utf-8",
+    )
+    overlay = repo / "var" / "endpoints.local.yaml"
+    overlay.parent.mkdir()
+    overlay.write_text(
+        "endpoints:\n"
+        "  - name: nemotron-build\n    aliases: [lightning]\n",
+        encoding="utf-8",
+    )
+    wt = tmp_path / "wt"
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "feat-overlay", str(wt)],
+        cwd=repo, check=True, capture_output=True,
+    )
+    assert not (wt / "var" / "endpoints.local.yaml").exists()
+    paths = overlay_paths(wt)
+    assert overlay.resolve() in {p.resolve() for p in paths}
+    fleet = Fleet(registry, overlay_root=wt, probe_health=False)
+    assert fleet.lookup("lightning").name == "nemotron-build"
 
 
 def test_overlay_aliases_load_and_lookup(tmp_path):

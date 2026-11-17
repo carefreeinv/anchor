@@ -12,6 +12,8 @@ Newest first.
 
 ### Fixed
 
+- **CLI worktrees see primary `.plans/` and overlay nicks.** `discover_project_root` skips an empty scaffold `.plans/` (lane gitkeeps, no plan files) so a linked worktree does not hide gitignored `*.local.md` on the primary checkout. `overlay_paths` loads the primary `var/endpoints.local.yaml` when orchestrate `--worktree` has none, so `anchor work --endpoint lightning` resolves the project nick.
+
 - **`anchor review --promote` fast-forwards mainline.** After the operator answers promote, local `main` is FF'd to `dev` (`update-ref` when HEAD is not `main`). Headless still stops at `promote-decision` and does not merge. No push.
 
 ## [0.4.2] - 2026-11-10

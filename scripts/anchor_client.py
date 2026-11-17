@@ -211,12 +211,12 @@ def append_reasoning_log(record: str, *, log_dir: Path | None = None) -> Path | 
 API_KEY_ENV = ("ANCHOR_API_KEY", "NVIDIA_API_KEY", "NGC_API_KEY")
 
 
-def primary_checkout_env(start: Path) -> Path | None:
-    """``.env`` next to the primary git worktree for *start*.
+def primary_checkout_root(start: Path) -> Path | None:
+    """Primary git worktree directory for *start*.
 
     Linked worktrees do not copy gitignored files. ``git rev-parse
     --git-common-dir`` is the shared ``.git``; its parent is the checkout
-    that usually holds ``NVIDIA_API_KEY``.
+    that holds ``.env`` and ``var/endpoints.local.yaml``.
     """
     try:
         r = subprocess.run(
@@ -237,7 +237,15 @@ def primary_checkout_env(start: Path) -> Path | None:
         common = common.resolve()
     if common.name != ".git":
         return None
-    env = common.parent / ".env"
+    return common.parent
+
+
+def primary_checkout_env(start: Path) -> Path | None:
+    """``.env`` next to the primary git worktree for *start*."""
+    root = primary_checkout_root(start)
+    if root is None:
+        return None
+    env = root / ".env"
     return env if env.is_file() else None
 
 
@@ -322,16 +330,33 @@ class RegistryConflict(ValueError):
 
 
 def overlay_paths(project_root: Path | None = None) -> list[Path]:
-    """Machine-local overlay files (home config, then project ``var/``)."""
+    """Machine-local overlay files (home, primary checkout ``var/``, then *root*).
+
+    A linked git worktree used as ``overlay_root`` (orchestrate ``--worktree``)
+    usually has no ``var/endpoints.local.yaml``. Load the primary checkout's
+    overlay as well so nicks like ``lightning`` still resolve. A worktree-local
+    overlay, when present, is last and wins the merge.
+    """
     found: list[Path] = []
+    seen: set[Path] = set()
+
+    def _add(path: Path) -> None:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return
+        if resolved in seen or not path.is_file():
+            return
+        seen.add(resolved)
+        found.append(path)
+
     cfg = Path(os.environ.get("ANCHOR_CONFIG_DIR") or (Path.home() / ".config/anchor"))
-    home = cfg / "endpoints.local.yaml"
-    if home.is_file():
-        found.append(home)
+    _add(cfg / "endpoints.local.yaml")
     root = Path(project_root) if project_root is not None else Path.cwd()
-    var = root / "var" / "endpoints.local.yaml"
-    if var.is_file() and var.resolve() not in {p.resolve() for p in found}:
-        found.append(var)
+    primary = primary_checkout_root(root)
+    if primary is not None:
+        _add(primary / "var" / "endpoints.local.yaml")
+    _add(root / "var" / "endpoints.local.yaml")
     return found
 
 

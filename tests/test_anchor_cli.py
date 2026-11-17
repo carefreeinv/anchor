@@ -270,6 +270,39 @@ def test_work_list_from_nested_cwd_without_root(project, monkeypatch):
     assert row["rel"] == "features/f1.md"
 
 
+def test_work_list_from_worktree_sees_primary_local_plans(git_repo, monkeypatch):
+    features = git_repo / ".plans" / "features"
+    features.mkdir(parents=True)
+    (features / ".gitkeep").write_text("", encoding="utf-8")
+    (git_repo / ".gitignore").write_text("*.local.md\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "add", ".plans", ".gitignore"],
+        cwd=git_repo, check=True, capture_output=True,
+    )
+    subprocess.run(
+        ["git", "commit", "-m", "plans skeleton"],
+        cwd=git_repo, check=True, capture_output=True,
+    )
+    write(git_repo, "features", "init-me")
+    (features / "init-me.md").rename(features / "init-me.local.md")
+    wt = git_repo / "var" / "worktrees" / "agent"
+    wt.parent.mkdir(parents=True)
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "feat-work-list", str(wt)],
+        cwd=git_repo, check=True, capture_output=True,
+    )
+    monkeypatch.chdir(wt)
+    code, doc = cli(["work", "--list", "--tier", "mid"])
+    assert code == 0
+    (row,) = doc["result"]["plans"]
+    assert row["slug"] == "init-me"
+    code, doc = cli(
+        ["work", "--no-run", "init-me", "--tier", "mid", "--agent-id", "wt-agent"],
+    )
+    assert code == 0
+    assert doc["result"]["plan"] == "in-progress/init-me.local.md"
+
+
 def test_work_list_no_ancestor_plans_is_hard_error(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     code, doc = cli(["work", "--list"])

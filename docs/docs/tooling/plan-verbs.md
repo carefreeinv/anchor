@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ 142829b504bc605a4ee24f3ca420724e16c791ff -->
+<!-- synced-from: anchor/cli.md @ eecf836045a6b031f700896e96d963eac53a7769 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -21,7 +21,7 @@ verdict. `--critic-passes 1` skips the confirmation. **`anchor draft "a short br
 planner for a full plan under `drafts/` (default `*.local.md`; `--no-delegate`
 keeps the skeleton). No decision flag still needs a TTY (or those flags).
 
-**Operator loop** (any directory inside a tree that has `.plans/`; `anchor` on PATH is the install wrapper; `--root` is optional — parents are walked; `anchor --help` is still the scaffolder):
+**Operator loop** (any directory inside a tree that has `.plans/`; `anchor` on PATH is the install wrapper; `--root` is optional — parents are walked; an empty scaffold `.plans/` with no plan files is skipped so a git worktree does not hide gitignored plans on the primary checkout; `anchor --help` is still the scaffolder):
 
 ```bash
 anchor plans                         # every lane
@@ -40,7 +40,7 @@ anchor release --dry-run
 
 Each `work` / `review` / `draft` run prints one next command: `Run \`anchor …\` to …` (same sentence in JSON `pending[].detail`). Claim-only work names `anchor work --finish <slug>`; a finish or `--run` that parks names `anchor review <slug>`; a failed `--run` names `anchor work <slug>` to resume; draft create names `anchor draft --promote <slug>`; promote names `anchor work <slug>`.
 
-`--run` is the default for `anchor work` (interactive **and** headless). Exit 0 **commit-preps** (tests + optional CHANGELOG nudge) and, on green, makes one product commit on `feature/<slug>` before parking in `review-needed/` unless `--no-finish`. Prep red leaves the plan in `in-progress/` (no commit, non-zero exit). `--no-commit` keeps apply-only. Empty `review-needed/` with integration ahead of mainline: `anchor review` exits 2 and names `anchor review --promote`. `--root` if cwd has no `.plans/`. Skills (`/work`, `/review`, `/draft`) prefer
+`--run` is the default for `anchor work` (interactive **and** headless). Exit 0 **commit-preps** (tests + optional CHANGELOG nudge) and, on green, makes one product commit on `feature/<slug>` before parking in `review-needed/` unless `--no-finish`. Prep red leaves the plan in `in-progress/` (no commit, non-zero exit). `--no-commit` keeps apply-only. Empty `review-needed/` with integration ahead of mainline: `anchor review` exits 2 and names `anchor review --promote`. `--root` if cwd has no `.plans/`. Overlay nicks in the primary checkout `var/endpoints.local.yaml` apply when orchestrate `--worktree` is a linked worktree (home overlay, then primary `var/`, then worktree `var/` last). Skills (`/work`, `/review`, `/draft`) prefer
 these verbs when `anchor` answered once this session.
 
 Implementation: verb logic lives in `scripts/anchor_ops.py` (a typed operations

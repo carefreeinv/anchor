@@ -199,6 +199,35 @@ def test_discover_project_root_walks_to_plans(tmp_path: Path):
     assert plan_store.discover_project_root(tmp_path) is None
 
 
+def test_discover_skips_empty_worktree_skeleton(git_repo: Path, tmp_path: Path):
+    import subprocess
+
+    features = git_repo / ".plans" / "features"
+    features.mkdir(parents=True)
+    (features / ".gitkeep").write_text("", encoding="utf-8")
+    (git_repo / ".gitignore").write_text("*.local.md\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "add", ".plans", ".gitignore"],
+        cwd=git_repo, check=True, capture_output=True,
+    )
+    subprocess.run(
+        ["git", "commit", "-m", "plans skeleton"],
+        cwd=git_repo, check=True, capture_output=True,
+    )
+    (features / "real.local.md").write_text(PLAN.format(
+        slug="real", value="medium", priority="P2", deps="none", extra="",
+    ), encoding="utf-8")
+    wt = git_repo / "var" / "worktrees" / "agent"
+    wt.parent.mkdir(parents=True)
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "feat-plans", str(wt)],
+        cwd=git_repo, check=True, capture_output=True,
+    )
+    assert not (wt / ".plans" / "features" / "real.local.md").exists()
+    assert plan_store.looks_like_plans_tree(wt / ".plans")
+    assert plan_store.discover_project_root(wt) == git_repo.resolve()
+
+
 def test_misfiled_nested_plan(plans: Path, layout):
     _write(plans, "features", "ok")
     nested = plans / "features" / "sub" / "x.md"
