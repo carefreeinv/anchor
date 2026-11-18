@@ -150,7 +150,9 @@ class QueueWatch:
             self._cv.notify_all()
 
 
-def _try_inotify(plans_root: Path) -> InotifyWatch | None:
+def _try_inotify(
+    plans_root: Path, lanes: tuple[str, ...] = WATCH_LANES,
+) -> InotifyWatch | None:
     libc_name = ctypes.util.find_library("c")
     if not libc_name:
         return None
@@ -164,7 +166,7 @@ def _try_inotify(plans_root: Path) -> InotifyWatch | None:
     libc.inotify_add_watch.restype = ctypes.c_int
     fds: list[int] = []
     try:
-        for lane in WATCH_LANES:
+        for lane in lanes:
             path = plans_root / lane
             path.mkdir(parents=True, exist_ok=True)
             fd = libc.inotify_init1(_IN_CLOEXEC | _IN_NONBLOCK)
@@ -321,10 +323,16 @@ def publish_mqtt_poke(env: dict[str, str] | None = None) -> bool:
         return False
 
 
-def open_watch(plans_root: Path, *, env: dict[str, str] | None = None) -> Watch:
+def open_watch(
+    plans_root: Path,
+    *,
+    env: dict[str, str] | None = None,
+    extra_lanes: tuple[str, ...] = (),
+) -> Watch:
     """Inotify when it works, else poll. MQTT subscriber stacked when configured."""
     children: list[Watch] = []
-    inotify = _try_inotify(plans_root)
+    lanes = WATCH_LANES + extra_lanes
+    inotify = _try_inotify(plans_root, lanes)
     if inotify is not None:
         children.append(inotify)
     else:

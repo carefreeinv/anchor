@@ -1,6 +1,6 @@
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
-`anchor plans | work | review | draft | fleet-watch | models | release` runs the `.plans/` workflow from a
+`anchor plans | work | review | draft | fleet-watch | models | release | watch` runs the `.plans/` workflow from a
 terminal, with no chat harness. It is a small, deterministic program: every
 decision it makes comes from a fixed set of outcomes with a rule you can name,
 and it runs no model on list/heartbeat/finish/return. **`anchor work`** picks
@@ -13,6 +13,10 @@ mythos-core). Default two independent passes; disagreement is the more cautious
 verdict. `--critic-passes 1` skips the confirmation. **`anchor draft "a short brief"`** asks the
 planner for a full plan under `drafts/` (default `*.local.md`; `--no-delegate`
 keeps the skeleton). No decision flag still needs a TTY (or those flags).
+**`anchor watch`** (alias **`anchor --watch`**) is the harness-free lifecycle
+daemon: ff-only git pull, work one ready plan, critic one `review-needed/`
+plan, every 10 minutes and on `.plans/` inotify. It does not merge unless
+`--land` is on the argv.
 
 **Operator loop** (any directory inside a tree that has `.plans/`; `anchor` on PATH is the install wrapper; `--root` is optional — parents are walked; nested project B inside A binds B from cwd under B, even when B's `.plans/` is still a lane-only skeleton; a linked git worktree of the same checkout still skips an empty worktree `.plans/` so gitignored plans on the primary stay visible; `anchor --help` is still the scaffolder):
 
@@ -29,6 +33,8 @@ anchor draft "fix leftover worktrees"
 anchor models list
 anchor fleet-watch --status
 anchor release --dry-run
+anchor watch --once --endpoint <nick>   # one tick; no merge
+anchor --watch --endpoint <nick>        # same verb; 10m loop
 ```
 
 Each `work` / `review` / `draft` run prints one next command: `Run \`anchor …\` to …` (same sentence in JSON `pending[].detail`). Claim-only work names `anchor work --finish <slug>`; a finish or `--run` that parks names `anchor review <slug>`; a failed `--run` names `anchor work <slug>` to resume; draft create names `anchor draft --promote <slug>`; promote names `anchor work <slug>`.
@@ -186,7 +192,7 @@ their authors wrote them. `--goal` only seeds the skeleton of a new draft.
 | `--write-dir` | **operator** | writes unit files into a directory; headless exits 3 and writes nothing |
 | `--install-user` | **operator** | writes `~/.config/systemd/user`; headless (including `--yes` without a TTY) exits 3 and writes nothing |
 
-`--worker tier=…,agent=…,interval=5m` defaults to event-driven units (`work_once --watch`, `Type=simple`) plus a oneshot poll timer as heartbeat. `watch=0` restores interval-only oneshot timers.
+`--worker tier=…,agent=…,interval=5m` defaults to event-driven units (`work_once --watch`, `Type=simple`) plus a oneshot poll timer as heartbeat. `watch=0` restores interval-only oneshot timers. `loop=watch` emits `anchor watch` instead (lifecycle daemon: pull + work + critic). Add `land=1` / `promote=1` / `release=1` / `push=1` on that spec only when those standing flags should be on the unit argv.
 
 ### `anchor models`
 
@@ -196,6 +202,21 @@ their authors wrote them. `--goal` only seeds the skeleton of a new draft.
 | `nick ALIAS --endpoint NAME [--machine …] [--effort …]` | deterministic | writes `endpoints.local.yaml`; refuses the shared registry |
 
 `anchor work --endpoint lightning --list` is a good-fit list for that row’s tier once the nickname exists.
+
+### `anchor watch`
+
+| Part | Kind | Why |
+|------|------|-----|
+| `git fetch` + `merge --ff-only` of integration upstream | deterministic | skip (do not abort the tick) when not git, not mainline, tracked-dirty, no upstream, or non-ff; never `--force` |
+| work one ready plan | **model** | `work.claim` with `--run` unless `--no-run` |
+| critic one `review-needed/` plan | **model** | prefer the slug this tick parked; else existing pick order |
+| REVISE with actionable bullets | deterministic | Needs Work → `bugs/` (notes + light-path commit if tracked) |
+| ACCEPT without `--land` | deterministic | leave in `review-needed/` |
+| `--land` | standing auth | FF-merge ACCEPT only; never `--force-approve` |
+| `--promote` | standing auth | empty queue + ahead → same FF as `review --promote`, no TTY |
+| `--release` / `--push` | standing auth | `release.ship` gates unchanged; never `--force` push |
+
+Default argv is pull + work + critic. `--land` / `--promote` / `--release` / `--push` are opt-in and documented as standing authorization on that argv (a systemd unit with those flags *is* the human decision). `--once` is one tick. The loop heartbeats every `--interval` seconds (default **600**) and also wakes on inotify of ready lanes plus `review-needed/`. `anchor --watch …` rewrites to this verb before the scaffolder runs. MCP does not expose watch land/promote/release.
 
 ## Two modes, one code path
 

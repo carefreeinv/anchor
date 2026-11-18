@@ -107,3 +107,25 @@ def test_help_names_flags():
     text = out.getvalue() + err.getvalue()
     for token in ("--project", "--emit", "--worker", "--install-user", "--triage"):
         assert token in text
+
+
+def test_emit_loop_watch_uses_anchor_watch(tmp_path: Path):
+    root = tmp_path / "app"
+    _plans(root)
+    worker = "tier=mid,agent=w1,interval=10m,loop=watch"
+    script = _script_emit(root, worker, "systemd")
+    assert "anchor.py" in script
+    assert " watch " in script
+    assert "--interval" in script
+    assert "work_once.py" not in script
+    assert "-poll.service" not in script
+
+
+def test_emit_default_worker_stays_work_once(tmp_path: Path):
+    root = tmp_path / "app"
+    _plans(root)
+    worker = "tier=small,agent=s1,interval=10m"
+    script = _script_emit(root, worker, "systemd")
+    assert "work_once.py" in script
+    assert "loop=watch" not in script
+    assert "anchor.py watch" not in script

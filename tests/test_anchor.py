@@ -35,6 +35,8 @@ def test_init_is_not_an_ops_verb():
 
     assert "init" not in anchor_ops.VERBS
     assert not anchor_cli.is_verb_invocation(["init"])
+    assert anchor_cli.is_verb_invocation(["--watch"])
+    assert anchor_cli.rewrite_watch_argv(["--watch", "--once"]) == ["watch", "--once"]
 
 
 def test_resolve_selection_returns_platform_files():

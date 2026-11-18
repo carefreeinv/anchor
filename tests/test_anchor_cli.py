@@ -1797,3 +1797,222 @@ def test_release_yes_tty_tags(git_repo):
     assert "v0.2.0" in tags
     cl = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## [0.2.0]" in cl
+
+
+def test_watch_once_help_is_the_verb(tmp_path):
+    help_watch = subprocess.run(
+        [sys.executable, str(SCRIPTS / "anchor.py"), "watch", "--help"],
+        capture_output=True, text=True, check=True,
+        env={"COLUMNS": "80", "PATH": "/usr/bin:/bin"},
+        cwd=tmp_path,
+    ).stdout
+    help_flag = subprocess.run(
+        [sys.executable, str(SCRIPTS / "anchor.py"), "--watch", "--help"],
+        capture_output=True, text=True, check=True,
+        env={"COLUMNS": "80", "PATH": "/usr/bin:/bin"},
+        cwd=tmp_path,
+    ).stdout
+    assert help_watch == help_flag
+    assert "default 600" in help_watch
+    scaffold = subprocess.run(
+        [sys.executable, str(SCRIPTS / "anchor.py"), "--help"],
+        capture_output=True, text=True, check=True,
+        env={"COLUMNS": "80", "PATH": "/usr/bin:/bin"},
+        cwd=tmp_path,
+    ).stdout
+    assert "scaffold a project" in scaffold.lower() or "Anchor doctrine" in scaffold
+
+
+def test_git_ff_pull_clean_dev_and_skips(tmp_path):
+    import anchor_ops as ops
+
+    origin = tmp_path / "origin.git"
+    origin.mkdir()
+    subprocess.run(["git", "init", "--bare"], cwd=origin, check=True, capture_output=True)
+    work = tmp_path / "work"
+    subprocess.run(
+        ["git", "clone", str(origin), str(work)], check=True, capture_output=True,
+    )
+    subprocess.run(["git", "-C", str(work), "config", "user.email", "t@t"], check=True)
+    subprocess.run(["git", "-C", str(work), "config", "user.name", "t"], check=True)
+    subprocess.run(["git", "-C", str(work), "checkout", "-b", "dev"], check=True, capture_output=True)
+    (work / "f").write_text("a\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(work), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(work), "commit", "-m", "a"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(work), "push", "-u", "origin", "dev"],
+        check=True, capture_output=True,
+    )
+    pulled = ops.git_ff_pull(work)
+    assert pulled["ok"] is True
+    (work / "f").write_text("dirty\n", encoding="utf-8")
+    skipped = ops.git_ff_pull(work)
+    assert skipped["skipped"] == "dirty"
+    subprocess.run(["git", "-C", str(work), "checkout", "--", "f"], check=True)
+    subprocess.run(
+        ["git", "-C", str(work), "checkout", "-b", "feature/x"],
+        check=True, capture_output=True,
+    )
+    feat = ops.git_ff_pull(work)
+    assert feat["skipped"] == "not-mainline"
+
+
+def test_watch_once_idle_empty_backlog(project):
+    code, doc = cli(
+        ["watch", "--once", "--no-run", "--json", "--root", str(project)],
+    )
+    assert code == 1, doc
+    assert doc["result"]["work"]["skipped"] == "no-run"
+    assert doc["result"]["review"]["idle"] is True
+    assert doc["result"]["interval"] == 600
+
+
+def test_watch_revise_returns_to_bugs(project, monkeypatch):
+    import anchor_ops as ops
+
+    write(project, "review-needed", "r1")
+
+    def fake_critic(params, ctx, ref, pkg, root, res):
+        res.data["critic"] = {
+            "endpoint": "x",
+            "verdict": "REVISE",
+            "text": "## Verdict\nREVISE\n\n## Notes\n- overlapping hunks still raise\n",
+            "chunks": 1,
+            "passes": ["REVISE"],
+        }
+
+    monkeypatch.setattr(ops, "_critic", fake_critic)
+    code, doc = cli(
+        ["watch", "--once", "--no-run", "--json", "--root", str(project)],
+    )
+    assert code == 0, doc
+    assert doc["result"]["review"]["verdict"] == "REVISE"
+    assert doc["result"]["review"]["moved_to"] == "bugs/r1.md"
+    assert (project / ".plans" / "bugs" / "r1.md").is_file()
+
+
+def test_watch_accept_without_land_stays(project, monkeypatch):
+    import anchor_ops as ops
+
+    write(project, "review-needed", "r1")
+
+    def fake_critic(params, ctx, ref, pkg, root, res):
+        res.data["critic"] = {
+            "endpoint": "x", "verdict": "ACCEPT",
+            "text": "## Verdict\nACCEPT\n", "chunks": 1, "passes": ["ACCEPT"],
+        }
+
+    monkeypatch.setattr(ops, "_critic", fake_critic)
+    code, doc = cli(
+        ["watch", "--once", "--no-run", "--json", "--root", str(project)],
+    )
+    assert code == 0, doc
+    assert doc["result"]["review"]["decision"] == "skip"
+    assert (project / ".plans" / "review-needed" / "r1.md").is_file()
+
+
+def test_watch_land_accept_fast_forwards(repo_project, monkeypatch):
+    import anchor_ops as ops
+
+    def fake_critic(params, ctx, ref, pkg, root, res):
+        res.data["critic"] = {
+            "endpoint": "x", "verdict": "ACCEPT",
+            "text": "## Verdict\nACCEPT\n", "chunks": 1, "passes": ["ACCEPT"],
+        }
+
+    monkeypatch.setattr(ops, "_critic", fake_critic)
+    head = _git(repo_project, "rev-parse", "feature/r1")
+    code, doc = cli(
+        ["watch", "--once", "--no-run", "--land", "--json", "--root", str(repo_project)],
+    )
+    assert code == 0, doc
+    assert doc["result"]["review"]["decision"] == "approve"
+    assert _git(repo_project, "rev-parse", "dev") == head
+    assert (repo_project / ".plans" / "completed" / "r1.md").is_file()
+
+
+def test_watch_land_does_not_force_revise(project, monkeypatch):
+    import anchor_ops as ops
+
+    write(project, "review-needed", "r1")
+
+    def fake_critic(params, ctx, ref, pkg, root, res):
+        res.data["critic"] = {
+            "endpoint": "x", "verdict": "REVISE",
+            "text": "## Verdict\nREVISE\n\n- still broken\n",
+            "chunks": 1, "passes": ["REVISE"],
+        }
+
+    monkeypatch.setattr(ops, "_critic", fake_critic)
+    code, doc = cli(
+        ["watch", "--once", "--no-run", "--land", "--json", "--root", str(project)],
+    )
+    assert code == 0, doc
+    assert doc["result"]["review"]["decision"] == "needs-work"
+    assert (project / ".plans" / "bugs" / "r1.md").is_file()
+    assert not (project / ".plans" / "completed" / "r1.md").exists()
+
+
+def test_watch_work_then_critic_same_tick(project, monkeypatch):
+    import anchor_ops as ops
+
+    write(project, "features", "f1")
+
+    def fake_claim(params, answers, ctx):
+        (project / ".plans" / "features" / "f1.md").unlink()
+        write(project, "review-needed", "f1")
+        r = ops.Result("work", "claim")
+        r.data["plan"] = "review-needed/f1.md"
+        r.data["orchestrate_exit"] = 0
+        return r
+
+    def fake_critic(params, ctx, ref, pkg, root, res):
+        res.data["critic"] = {
+            "endpoint": "x", "verdict": "ACCEPT",
+            "text": "## Verdict\nACCEPT\n", "chunks": 1, "passes": ["ACCEPT"],
+        }
+
+    monkeypatch.setattr(ops, "op_work_claim", fake_claim)
+    monkeypatch.setattr(ops, "_critic", fake_critic)
+    code, doc = cli(["watch", "--once", "--json", "--root", str(project)])
+    assert code == 0, doc
+    assert doc["result"]["work"]["plan"] == "review-needed/f1.md"
+    assert doc["result"]["review"]["slug"] == "f1"
+    assert doc["result"]["review"]["decision"] == "skip"
+    assert (project / ".plans" / "review-needed" / "f1.md").is_file()
+
+
+def test_watch_cycles_one_returns(project):
+    code, doc = cli(
+        ["watch", "--watch-cycles", "1", "--no-run", "--json", "--root", str(project)],
+    )
+    assert code == 1, doc
+    assert doc["action"] == "loop"
+    assert doc["result"]["ticks"] == 1
+
+
+def test_git_ff_pull_ignores_untracked_plans(tmp_path):
+    import anchor_ops as ops
+
+    origin = tmp_path / "origin.git"
+    origin.mkdir()
+    subprocess.run(["git", "init", "--bare"], cwd=origin, check=True, capture_output=True)
+    work = tmp_path / "work"
+    subprocess.run(
+        ["git", "clone", str(origin), str(work)], check=True, capture_output=True,
+    )
+    subprocess.run(["git", "-C", str(work), "config", "user.email", "t@t"], check=True)
+    subprocess.run(["git", "-C", str(work), "config", "user.name", "t"], check=True)
+    subprocess.run(["git", "-C", str(work), "checkout", "-b", "dev"], check=True, capture_output=True)
+    (work / "f").write_text("a\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(work), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(work), "commit", "-m", "a"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(work), "push", "-u", "origin", "dev"],
+        check=True, capture_output=True,
+    )
+    (work / ".plans" / "features").mkdir(parents=True)
+    (work / ".plans" / "features" / "x.md").write_text("plan\n", encoding="utf-8")
+    (work / "scratch.local.md").write_text("local\n", encoding="utf-8")
+    pulled = ops.git_ff_pull(work)
+    assert pulled["ok"] is True

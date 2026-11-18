@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""``anchor plans | work | review | draft | fleet-watch | models`` — CLI adapter over ``anchor_ops``.
+"""``anchor plans | work | review | draft | fleet-watch | models | release | watch`` — CLI adapter over ``anchor_ops``.
 
 Parser, mode detection, interactive prompting, text rendering, exit-code
 mapping. Workflow lives in ``anchor_ops``; this file does not list lanes,
@@ -36,15 +36,16 @@ from anchor_ops import (
     ModelsListParams,
     ModelsNickParams,
     NeedsOperator,
-    ReleaseParams,
     NotDelegated,
     Passthrough,
     PlansBoardParams,
     PlansListParams,
+    ReleaseParams,
     Result,
     ReviewListParams,
     ReviewParams,
     ReviewPromoteParams,
+    WatchParams,
     WorkClaimParams,
     WorkListParams,
     WorkSlugParams,
@@ -61,7 +62,7 @@ __all__ = [
     "EXIT_ERROR", "EXIT_NEEDS_OPERATOR", "EXIT_NOTHING", "EXIT_OK",
     "Mode", "NeedsOperator", "Prompter", "Result", "SCHEMA_VERSION", "VERBS",
     "critic_verdict", "detect_mode", "is_verb_invocation", "main",
-    "scaffold_collision_hint",
+    "rewrite_watch_argv", "scaffold_collision_hint",
 ]
 
 # Scaffolder-only flags. A verb plus one of these is almost always
@@ -74,8 +75,23 @@ _SCAFFOLD_ONLY_FLAGS = frozenset({
 })
 
 
+def rewrite_watch_argv(argv: list[str]) -> list[str]:
+    """``anchor --watch …`` is the ``watch`` verb, not a scaffolder flag."""
+    if not argv:
+        return argv
+    first = argv[0]
+    if first == "--watch":
+        return ["watch", *argv[1:]]
+    if first.startswith("--watch="):
+        val = first.split("=", 1)[1]
+        extra = [val] if val else []
+        return ["watch", *extra, *argv[1:]]
+    return argv
+
+
 def is_verb_invocation(argv: list[str]) -> bool:
     """True when ``argv`` names a verb. A project dir called ``work`` is ``./work``."""
+    argv = rewrite_watch_argv(argv)
     return bool(argv) and argv[0] in VERBS
 
 
@@ -287,7 +303,7 @@ def build_parser() -> argparse.ArgumentParser:
                "3 an operator answer (or harness step) is required",
     )
     sub = ap.add_subparsers(
-        dest="verb", required=True, metavar="{plans,work,review,draft,fleet-watch,models,release}",
+        dest="verb", required=True, metavar="{plans,work,review,draft,fleet-watch,models,release,watch}",
     )
 
     p = sub.add_parser("plans", help="list plans in every lane")
@@ -372,7 +388,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true",
                    help="with --install-user, skip the confirm (still requires a TTY)")
     p.add_argument("--worker", action="append", default=[], metavar="SPEC",
-                   help="tier=mid,agent=id,interval=5m[,watch=0] (repeatable)")
+                   help="tier=mid,agent=id,interval=5m[,watch=0][,loop=watch] (repeatable)")
     p.add_argument("--tier", help="for --list/--once/--triage")
     p.add_argument("--agent-id", help="for --list/--once/--triage")
     p.add_argument("--endpoint", help="registry endpoint for --list/--once")
@@ -425,6 +441,37 @@ def build_parser() -> argparse.ArgumentParser:
                    help="semver bump when --tag is omitted")
     p.add_argument("--tag", help="exact tag name (must match the repo scheme)")
     _delegation(p, "critic", opt_out=True)
+
+    p = sub.add_parser(
+        "watch",
+        help="pull, work one, critic one; opt-in --land/--promote/--release",
+        epilog="critic only; pass --land to FF-merge ACCEPT. "
+               "`anchor --watch` is this verb. Default interval 600s.",
+    )
+    _common(p)
+    p.add_argument("--interval", type=int, default=600, metavar="SEC",
+                   help="heartbeat seconds (default 600)")
+    p.add_argument("--once", action="store_true",
+                   help="one tick then exit (no loop)")
+    p.add_argument("--endpoint", help="registry endpoint for work/critic")
+    p.add_argument("--registry", help="endpoints.yaml (default: scripts/endpoints.yaml)")
+    p.add_argument("--agent-id", help="lease identity (default: anchor-$USER)")
+    p.add_argument("--land", action="store_true",
+                   help="FF-merge critic ACCEPT to local integration")
+    p.add_argument("--promote", action="store_true",
+                   help="empty review-needed/ + ahead: FF integration → mainline")
+    p.add_argument("--release", action="store_true",
+                   help="standing auth for release.ship (existing gates still apply)")
+    p.add_argument("--push", action="store_true",
+                   help="with --release: push the tag (never --force)")
+    p.add_argument("--no-run", action="store_true",
+                   help="skip work; pull + critic only")
+    p.add_argument("--watch-cycles", type=int, metavar="N",
+                   help="stop after N loop ticks (tests)")
+    p.add_argument("--delegate", nargs="?", const="auto", metavar="ENDPOINT",
+                   help="critic endpoint (default: --endpoint or auto)")
+    p.add_argument("--critic-passes", type=int, default=2, metavar="N",
+                   help="independent critic chats (default 2)")
     return ap
 
 
@@ -459,6 +506,8 @@ def _cli_action(args: argparse.Namespace) -> str:
         if getattr(args, "yes", False) or getattr(args, "push", False):
             return "ship"
         return "report"
+    if verb == "watch":
+        return "tick" if getattr(args, "once", False) else "loop"
     return verb
 
 
@@ -618,6 +667,26 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
         if args.yes or args.push:
             return run("release.ship", rp, answers, ctx)
         return run("release.report", rp, answers, ctx)
+    if verb == "watch":
+        wp = WatchParams(
+            root=args.root,
+            interval=max(1, int(args.interval or 600)),
+            once=bool(args.once),
+            endpoint=args.endpoint,
+            registry=args.registry,
+            agent_id=args.agent_id,
+            land=bool(args.land),
+            promote=bool(args.promote),
+            release=bool(args.release),
+            push=bool(args.push),
+            no_run=bool(args.no_run),
+            watch_cycles=args.watch_cycles,
+            delegate=args.delegate,
+            critic_passes=max(1, int(getattr(args, "critic_passes", 2) or 2)),
+        )
+        if args.once:
+            return run("watch.tick", wp, answers, ctx)
+        return run("watch.loop", wp, answers, ctx)
     if args.promote:
         return run("draft.promote", DraftPromoteParams(root=args.root, slug=args.promote, to=args.to), answers, ctx)
     words = tuple(getattr(args, "words", ()) or ())
@@ -643,6 +712,7 @@ def main(
     env: dict[str, str] | None = None,
     read: Callable[[str], str] = input,
 ) -> int:
+    argv = rewrite_watch_argv(list(argv))
     try:
         args = build_parser().parse_args(argv)
     except SystemExit as exc:

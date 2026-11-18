@@ -61,6 +61,8 @@ def _params(name: str, root: Path):
         ),
         "release.report": ops.ReleaseParams(root=r, dry_run=True, skip_review=True),
         "release.ship": ops.ReleaseParams(root=r, yes=True, skip_review=True),
+        "watch.tick": ops.WatchParams(root=r, once=True, no_run=True),
+        "watch.loop": ops.WatchParams(root=r, no_run=True, watch_cycles=1),
     }[name]
 
 

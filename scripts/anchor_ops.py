@@ -25,7 +25,7 @@ import plan_lease
 import plan_store
 
 SCHEMA_VERSION = 1
-VERBS = ("plans", "work", "review", "draft", "fleet-watch", "models", "release")
+VERBS = ("plans", "work", "review", "draft", "fleet-watch", "models", "release", "watch")
 
 EXIT_OK = 0
 EXIT_NOTHING = 1
@@ -337,6 +337,7 @@ class ReleaseParams:
     delegate: str | None = None
     registry: str | None = None
     no_delegate: bool = False
+    standing_auth: bool = False
 
 
 @dataclass(frozen=True)
@@ -363,6 +364,26 @@ class FleetWatchParams:
     python: str | None = None
     write_dir: str | None = None
     load_watcher: bool = False
+
+
+@dataclass(frozen=True)
+class WatchParams:
+    """One lifecycle tick or the 10-minute pull → work → critic loop."""
+
+    root: str
+    interval: int = 600
+    once: bool = False
+    endpoint: str | None = None
+    registry: str | None = None
+    agent_id: str | None = None
+    land: bool = False
+    promote: bool = False
+    release: bool = False
+    push: bool = False
+    no_run: bool = False
+    watch_cycles: int | None = None
+    delegate: str | None = None
+    critic_passes: int = 2
 
 
 # --- shared helpers ------------------------------------------------------------
@@ -1979,6 +2000,276 @@ def _redirect_stdout(buf):
     return contextlib.redirect_stdout(buf)
 
 
+WATCH_MAINLINE = frozenset({"main", "master", "dev", "develop"})
+
+
+def git_ff_pull(root: Path) -> dict[str, Any]:
+    """Fetch + ff-only merge of HEAD's upstream. Never force; skip on refuse."""
+    root = Path(root)
+    out: dict[str, Any] = {"ok": False, "skipped": None}
+    inside = _git_c(root, "rev-parse", "--is-inside-work-tree")
+    if inside.returncode != 0 or (inside.stdout or "").strip() != "true":
+        out["skipped"] = "not-git"
+        return out
+    head = (_git_c(root, "rev-parse", "--abbrev-ref", "HEAD").stdout or "").strip()
+    if head not in WATCH_MAINLINE:
+        out["skipped"] = "not-mainline"
+        return out
+    dirty: list[str] = []
+    for line in (_git_c(root, "status", "--porcelain").stdout or "").splitlines():
+        status = line[:2] if len(line) >= 2 else ""
+        if status == "??":
+            continue
+        path = line[3:] if len(line) >= 4 else line.strip()
+        if path.startswith(plan_store.PLANS_DIRNAME + "/") or plan_store.layout().is_local(
+            Path(path).name
+        ):
+            continue
+        if path:
+            dirty.append(path)
+    if dirty:
+        out["skipped"] = "dirty"
+        out["paths"] = dirty
+        return out
+    fetched = _git_c(root, "fetch")
+    if fetched.returncode != 0:
+        out["skipped"] = "fetch-failed"
+        out["error"] = (fetched.stderr or fetched.stdout or "").strip()
+        return out
+    up = _git_c(root, "rev-parse", "--abbrev-ref", "@{u}")
+    if up.returncode != 0:
+        out["skipped"] = "no-upstream"
+        return out
+    upstream = (up.stdout or "").strip()
+    if _git_c(root, "merge-base", "--is-ancestor", "HEAD", upstream).returncode != 0:
+        out["skipped"] = "non-ff"
+        return out
+    merged = _git_c(root, "merge", "--ff-only", upstream)
+    if merged.returncode != 0:
+        out["skipped"] = "non-ff"
+        out["error"] = (merged.stderr or merged.stdout or "").strip()
+        return out
+    out["ok"] = True
+    out["upstream"] = upstream
+    out["head"] = (_git_c(root, "rev-parse", "HEAD").stdout or "").strip()
+    return out
+
+
+def _watch_actionable(text: str) -> bool:
+    body = re.sub(r"(?im)^#{1,6}\s*verdict\b.*", "", text or "")
+    return bool(re.search(r"(?m)^\s*[-*]\s+\S", body))
+
+
+def _watch_review(
+    params: WatchParams, ctx: Ctx, answers: Answers, parked: str | None,
+) -> dict[str, Any]:
+    plans = plans_root(params.root)
+    slug = parked or pick_review_slug(plans)
+    if not slug:
+        return {"idle": True}
+    root = Path(params.root)
+    ref = _one(plans, "review-needed", slug)
+    pkg = _review_package(root, ref.slug)
+    rp = ReviewParams(
+        root=params.root,
+        slug=slug,
+        delegate=params.delegate or params.endpoint or "auto",
+        registry=params.registry,
+        critic_passes=max(1, int(params.critic_passes or 2)),
+    )
+    res = Result("watch", "review")
+    res.data.update(plan=ref.rel, **pkg)
+    _critic(rp, ctx, ref, pkg, root, res)
+    critic = res.data.get("critic") or {}
+    verdict = critic.get("verdict")
+    payload: dict[str, Any] = {
+        "slug": slug,
+        "verdict": verdict,
+        "idle": False,
+    }
+    if verdict == "REVISE" and _watch_actionable(str(critic.get("text") or "")):
+        rp = ReviewParams(
+            root=params.root, slug=slug, decision="needs-work",
+            notes="critic REVISE (anchor watch auto-return)", to="bugs",
+            no_delegate=True,
+        )
+        decided = _decide(res, answers, root, plans, ref, pkg, rp)
+        payload["decision"] = decided.data.get("decision")
+        payload["moved_to"] = decided.data.get("moved_to")
+        payload["notes"] = decided.notes
+        return payload
+    if verdict == "ACCEPT" and params.land:
+        rp = ReviewParams(
+            root=params.root, slug=slug, decision="approve",
+            no_delegate=True, force_approve=False,
+        )
+        decided = _decide(res, answers, root, plans, ref, pkg, rp)
+        payload["decision"] = decided.data.get("decision")
+        payload["moved_to"] = decided.data.get("moved_to")
+        payload["merge"] = decided.data.get("merge")
+        payload["notes"] = decided.notes
+        if decided.exit_code:
+            payload["exit_code"] = decided.exit_code
+            payload["error"] = decided.error
+        return payload
+    payload["decision"] = "skip"
+    payload["notes"] = [
+        "critic only; pass --land to FF-merge ACCEPT",
+    ]
+    if verdict in ("ESCALATE", "UNKNOWN", None):
+        payload["notes"].append("left in review-needed/ (not ACCEPT)")
+    return payload
+
+
+@_op("watch.tick", mutates=True, requires=NEEDS_MODEL)
+def op_watch_tick(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
+    root = Path(params.root)
+    res = Result("watch", "tick")
+    res.data["interval"] = params.interval
+    res.notes.append("critic only; pass --land to FF-merge ACCEPT.")
+    pull = git_ff_pull(root)
+    res.data["pull"] = pull
+    parked: str | None = None
+    work_payload: dict[str, Any]
+    if params.no_run:
+        work_payload = {"skipped": "no-run"}
+    else:
+        claim = WorkClaimParams(
+            root=params.root,
+            run=True,
+            endpoint=params.endpoint,
+            registry=params.registry,
+        )
+        if params.agent_id:
+            ctx = Ctx(
+                mode=ctx.mode, agent_id=params.agent_id,
+                delegate=ctx.delegate, run_orchestrate=ctx.run_orchestrate,
+                display=ctx.display,
+            )
+        work_res = op_work_claim(claim, answers, ctx)
+        work_payload = {
+            "exit_code": work_res.exit_code,
+            "plan": work_res.data.get("plan"),
+            "orchestrate_exit": work_res.data.get("orchestrate_exit"),
+            "error": work_res.error,
+            "notes": work_res.notes,
+        }
+        rel = str(work_res.data.get("plan") or "")
+        lane_name = rel.split("/", 1)
+        if len(lane_name) == 2 and lane_name[0] == "review-needed":
+            parked = plan_store.layout().slug_of(lane_name[1])
+        elif work_res.exit_code == EXIT_OK and work_res.data.get("plan"):
+            # still in-progress; critic uses pick_review_slug
+            parked = None
+    res.data["work"] = work_payload
+    review = _watch_review(params, ctx, answers, parked)
+    res.data["review"] = review
+    if params.promote:
+        plans = plans_root(params.root)
+        if not plan_store.list_lane(plans, "review-needed"):
+            promo = _promote_hint(params.root)
+            if promo:
+                integ, main, n = promo
+                try:
+                    sha = ff_mainline(root, integ, main)
+                except CliError as exc:
+                    res.data["promote"] = {
+                        "ok": False, "skipped": "non-ff", "error": str(exc),
+                    }
+                else:
+                    res.data["promote"] = {
+                        "ok": True, "integration": integ, "mainline": main,
+                        "ahead": n, "head": sha,
+                    }
+            else:
+                res.data["promote"] = {"ok": False, "skipped": "not-ahead"}
+        else:
+            res.data["promote"] = {"ok": False, "skipped": "queue-not-empty"}
+    if params.release:
+        ship = op_release_ship(
+            ReleaseParams(
+                root=params.root, yes=True, push=params.push,
+                standing_auth=True, skip_review=True,
+            ),
+            answers,
+            ctx,
+        )
+        res.data["release"] = {
+            "exit_code": ship.exit_code,
+            "error": ship.error,
+            "tag": (ship.data or {}).get("tag") or (ship.data or {}).get("suggested_tag"),
+            "notes": ship.notes,
+            "pending": ship.pending,
+        }
+        if ship.exit_code not in (EXIT_OK,):
+            res.exit_code = ship.exit_code
+            res.error = res.error or ship.error
+    idle_work = (
+        params.no_run
+        or work_payload.get("skipped") == "no-run"
+        or work_payload.get("exit_code") == EXIT_NOTHING
+    )
+    idle_review = bool(review.get("idle"))
+    if idle_work and idle_review and res.exit_code == EXIT_OK:
+        res.exit_code = EXIT_NOTHING
+        res.notes.append("idle: no ready plan and nothing in review-needed/")
+    return res
+
+
+@_op("watch.loop", mutates=True, requires=NEEDS_MODEL)
+def op_watch_loop(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
+    import signal as sig
+
+    import plan_watch
+
+    res = Result("watch", "loop")
+    res.data["interval"] = params.interval
+    stop = {"flag": False}
+
+    def _stop(_signum: int, _frame: object) -> None:
+        stop["flag"] = True
+
+    prev_int = sig.signal(sig.SIGINT, _stop)
+    prev_term = sig.signal(sig.SIGTERM, _stop)
+    last: Result | None = None
+    n = 0
+    try:
+        last = op_watch_tick(params, answers, ctx)
+        n = 1
+        remain = (
+            None if params.watch_cycles is None
+            else max(0, params.watch_cycles - n)
+        )
+        if not stop["flag"] and remain != 0:
+            plans = plans_root(params.root)
+            watch = plan_watch.open_watch(plans, extra_lanes=("review-needed",))
+            for _reason in plan_watch.run_loop(
+                watch,
+                heartbeat_s=float(params.interval),
+                cycles=remain,
+            ):
+                last = op_watch_tick(params, answers, ctx)
+                n += 1
+                if stop["flag"]:
+                    break
+                if params.watch_cycles is not None and n >= params.watch_cycles:
+                    break
+    finally:
+        sig.signal(sig.SIGINT, prev_int)
+        sig.signal(sig.SIGTERM, prev_term)
+    res.data["ticks"] = n
+    if last is not None:
+        res.data.update(
+            pull=last.data.get("pull"),
+            work=last.data.get("work"),
+            review=last.data.get("review"),
+        )
+        res.exit_code = last.exit_code
+        res.notes.extend(last.notes)
+        res.error = last.error
+    return res
+
+
 _SEMVER_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 
 
@@ -2218,7 +2509,7 @@ def op_release_report(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Res
 @_op("release.ship", mutates=True, requires=NEEDS_OPERATOR)
 def op_release_ship(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Result:
     res = Result("release", "ship")
-    if not ctx.mode.interactive:
+    if not ctx.mode.interactive and not params.standing_auth:
         res.exit_code = EXIT_NEEDS_OPERATOR
         res.need(
             "ship",

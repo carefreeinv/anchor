@@ -64,6 +64,12 @@ class WorkerSpec:
     # Event-driven long-running unit (work_once --watch). Default on; watch=0
     # restores oneshot + timer polling only.
     watch: bool = True
+    # loop=watch emits `anchor watch` instead of work_once --watch.
+    loop: str | None = None
+    land: bool = False
+    promote: bool = False
+    release: bool = False
+    push: bool = False
 
     def unit_stem(self, project_slug: str) -> str:
         safe_agent = re.sub(r"[^a-zA-Z0-9_.@-]+", "-", self.agent_id)
@@ -139,6 +145,17 @@ def parse_worker(spec: str) -> WorkerSpec:
     endpoint = parts.get("endpoint")
     if not tier and not endpoint:
         raise SystemExit(f"worker spec requires tier=… or endpoint=… : {spec!r}")
+    loop_raw = (parts.get("loop") or "").strip().lower()
+    if loop_raw in ("", "work"):
+        loop: str | None = None
+    elif loop_raw == "watch":
+        loop = "watch"
+    else:
+        raise SystemExit(f"worker spec loop= must be watch or work, got {loop_raw!r}")
+    if "run" in parts:
+        run = _flag(parts.get("run"), default=False)
+    else:
+        run = loop == "watch"
     return WorkerSpec(
         tier=tier,
         agent_id=agent,
@@ -146,9 +163,14 @@ def parse_worker(spec: str) -> WorkerSpec:
         endpoint=endpoint,
         model=parts.get("model"),
         registry=parts.get("registry"),
-        run=parts.get("run", "").lower() in {"1", "true", "yes", "on"},
+        run=run,
         local=parts.get("local", "").lower() in {"1", "true", "yes", "on"},
         watch=_flag(parts.get("watch"), default=True),
+        loop=loop,
+        land=_flag(parts.get("land"), default=False),
+        promote=_flag(parts.get("promote"), default=False),
+        release=_flag(parts.get("release"), default=False),
+        push=_flag(parts.get("push"), default=False),
     )
 
 
@@ -213,6 +235,48 @@ def work_once_cmd(
             cmd.extend(["--watch-heartbeat", str(hb)])
     if extra:
         cmd.extend(extra)
+    return cmd
+
+
+def watch_cmd(
+    scripts: Path,
+    project: Path,
+    worker: WorkerSpec,
+    *,
+    python: str,
+) -> list[str]:
+    interval = parse_interval_to_seconds(worker.interval) or 600
+    cmd = [
+        python,
+        str(scripts / "anchor.py"),
+        "watch",
+        "--root",
+        str(project.resolve()),
+        "--interval",
+        str(interval),
+        "--agent-id",
+        worker.agent_id,
+    ]
+    if worker.endpoint:
+        cmd.extend(["--endpoint", worker.endpoint])
+    if worker.registry:
+        cmd.extend(["--registry", worker.registry])
+    elif worker.endpoint:
+        reg = scripts / "endpoints.yaml"
+        if reg.is_file():
+            cmd.extend(["--registry", str(reg)])
+    if not worker.run:
+        cmd.append("--no-run")
+    if not worker.watch:
+        cmd.append("--once")
+    if worker.land:
+        cmd.append("--land")
+    if worker.promote:
+        cmd.append("--promote")
+    if worker.release:
+        cmd.append("--release")
+    if worker.push:
+        cmd.append("--push")
     return cmd
 
 
@@ -425,7 +489,10 @@ def render_service_unit(
     python: str,
     env: dict | None = None,
 ) -> str:
-    cmd = work_once_cmd(scripts, project, worker, python=python)
+    if worker.loop == "watch":
+        cmd = watch_cmd(scripts, project, worker, python=python)
+    else:
+        cmd = work_once_cmd(scripts, project, worker, python=python)
     # systemd ExecStart wants argv-style; quote paths with spaces
     exec_start = " ".join(_shell_quote(c) for c in cmd)
     desc = f"Anchor plan watcher {worker.agent_id} ({worker.tier or worker.endpoint})"
@@ -537,9 +604,13 @@ def emit_systemd(
         svc = f"{stem}.service"
         tmr = f"{stem}.timer"
         files.append((svc, render_service_unit(project, scripts, w, python=python, env=env)))
-        # Heartbeat timer: for event-driven units it starts a oneshot poll
-        # companion so OnUnitActiveSec does not restart the long-running watch.
-        if w.watch:
+        # Heartbeat timer: for event-driven work_once units it starts a oneshot
+        # poll companion so OnUnitActiveSec does not restart the long-running
+        # watch. `loop=watch` already heartbeats inside `anchor watch`.
+        if w.loop == "watch":
+            if not w.watch:
+                files.append((tmr, render_timer_unit(w, svc)))
+        elif w.watch:
             poll = replace(w, watch=False)
             poll_svc = f"{stem}-poll.service"
             files.append((poll_svc, render_service_unit(
@@ -602,7 +673,12 @@ def emit_cron_lines(
     for w in workers:
         mins = parse_interval_to_cron_step_minutes(w.interval)
         schedule = f"*/{mins} * * * *" if mins else "*/5 * * * *"
-        cmd = work_once_cmd(scripts, project, w, python=python)
+        if w.loop == "watch":
+            cmd = watch_cmd(
+                scripts, project, replace(w, watch=False), python=python,
+            )
+        else:
+            cmd = work_once_cmd(scripts, project, w, python=python)
         # log to project-local file
         log = project / ".plans" / f"watch-{w.agent_id}.log"
         line = (

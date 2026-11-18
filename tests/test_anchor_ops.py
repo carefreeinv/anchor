@@ -12,6 +12,8 @@ EXPECTED = {
     "fleet-watch.status", "fleet-watch.list", "fleet-watch.once",
     "fleet-watch.emit", "fleet-watch.write", "fleet-watch.install",
     "models.list", "models.nick",
+    "release.report", "release.ship",
+    "watch.tick", "watch.loop",
 }
 
 
@@ -28,8 +30,10 @@ def test_every_verb_action_registered_exactly_once():
 def test_safety_flags_on_mutating_ops():
     by_name = {op.name: op for op in ops.operations()}
     assert by_name["review.review"].mutates and by_name["review.review"].requires == ops.NEEDS_OPERATOR
-    assert by_name["draft.promote"].mutates and by_name["draft.promote"].requires == ops.NEEDS_OPERATOR
+    assert by_name["draft.promote"].mutates and by_name["draft.promote"].requires is None
     assert by_name["work.claim"].mutates and by_name["work.claim"].requires == ops.NEEDS_MODEL
+    assert by_name["watch.tick"].mutates and by_name["watch.tick"].requires == ops.NEEDS_MODEL
+    assert by_name["watch.loop"].mutates and by_name["watch.loop"].requires == ops.NEEDS_MODEL
     assert not by_name["plans.list"].mutates
     assert not by_name["review.list"].mutates
     assert by_name["fleet-watch.install"].mutates

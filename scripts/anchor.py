@@ -1673,6 +1673,7 @@ def main(argv: list[str] | None = None) -> None:
         # Scaffolder selector, not an ops verb — init creates `.plans/`.
         scaffold_main(argv[1:])
         return
+    argv = anchor_cli.rewrite_watch_argv(argv)
     if anchor_cli.is_verb_invocation(argv):
         try:
             import anchor_client

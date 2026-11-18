@@ -26,6 +26,7 @@ answers; ``--delegate`` is not exposed):
 | draft.create | exposed ``draft_create`` | scaffold only; no auto-promote |
 | draft.promote | not exposed | operator |
 | fleet-watch.* | not exposed | host/systemd |
+| watch.* | not exposed | land/promote/release standing flags |
 
 
 Toolsets are role-scoped (``scripts/roles.py``): a session opened as ``--role

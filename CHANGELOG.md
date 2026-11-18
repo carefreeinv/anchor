@@ -8,6 +8,8 @@ Newest first.
 
 ### Added
 
+- **`anchor watch` lifecycle daemon.** `anchor watch` (alias `anchor --watch`) ff-pulls integration, works one ready plan, and critics one `review-needed/` plan every 10 minutes and on `.plans/` inotify. Default argv does not merge. `--land` FF-merges critic ACCEPT; `--promote` / `--release` / `--push` are standing flags with existing gates. `fleet-watch` `loop=watch` emits this verb; default emit stays `work_once --watch`. MCP does not expose watch land/promote/release.
+
 - **`anchor init` scaffolds a project.** Named selector for the historical no-arg `anchor` write: `anchor init` (cwd) or `anchor init <dir>`, with the same flags, confirm, and `--yes`. Empty `anchor` never writes; it names `anchor init` (or `anchor work` / `anchor plans` when `.plans/` already exists). `init` is not a plan verb. `anchor <dir>` still works.
 
 - **`anchor draft --promote` infers `bugs/` vs `features/`.** When `--to` is omitted, `infer_ready_lane` reads `Value:` and Goal/title keywords. `--to` still wins. Ambiguous drafts still ask (TTY) or exit 3.

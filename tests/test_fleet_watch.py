@@ -25,6 +25,10 @@ def test_parse_worker():
     w2 = fw.parse_worker("endpoint=h100-executor,agent=a,run=1")
     assert w2.endpoint == "h100-executor"
     assert w2.run is True
+    ww = fw.parse_worker("tier=mid,agent=w1,interval=10m,loop=watch")
+    assert ww.loop == "watch"
+    assert ww.run is True
+    assert ww.land is False
 
 
 def test_emit_systemd_contains_work_once_and_success_exit(tmp_path):
@@ -50,6 +54,25 @@ def test_emit_systemd_contains_work_once_and_success_exit(tmp_path):
     assert "OnUnitActiveSec=5min" in timer
     assert "Persistent=true" in timer
     assert "-poll.service" in timer
+
+
+def test_emit_loop_watch_uses_anchor_watch(tmp_path):
+    project = tmp_path / "app"
+    project.mkdir()
+    (project / ".plans").mkdir()
+    scripts = Path(fw.SCRIPTS_DIR)
+    workers = [fw.parse_worker("tier=mid,agent=w1,interval=10m,loop=watch")]
+    files = fw.emit_systemd(project, scripts, workers, python="/usr/bin/python3")
+    names = [n for n, _ in files]
+    assert any(n.endswith(".service") for n in names)
+    assert not any("-poll." in n for n in names)
+    assert not any(n.endswith(".timer") for n in names)
+    svc = next(c for n, c in files if n.endswith(".service"))
+    assert "anchor.py" in svc
+    assert " watch " in svc
+    assert "--interval" in svc
+    assert "work_once.py" not in svc
+    assert "Type=simple" in svc
 
 
 def test_emit_cron_line(tmp_path):
