@@ -172,6 +172,7 @@ FLEET_FILES: list[str] = [
     "scripts/fleet_watch.py",
     "scripts/plan_watch.py",
     "scripts/inference_load.py",
+    "scripts/incident_plan.py",
     "scripts/mqtt_load_publish.py",
     "scripts/prompt_tuner.py",
     "scripts/router.py",

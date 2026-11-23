@@ -506,6 +506,12 @@ def test_work_run_interactive_exit_2_stays_in_progress(project, monkeypatch):
     assert (project / ".plans" / "in-progress" / "f1.md").is_file()
     assert not (project / ".plans" / "review-needed" / "f1.md").is_file()
     assert "Run `anchor work f1` to resume Plan: f1." in doc
+    incident = project / ".plans" / "bugs" / "cli-fail-work-f1.local.md"
+    assert incident.is_file()
+    body = incident.read_text(encoding="utf-8")
+    assert "in-progress/f1.md" in body
+    assert "orchestrate.py exited 2" in body
+    assert "bugs/cli-fail-work-f1.local.md" in doc
 
 
 def test_work_run_format_noop_resumes_until_ok(project, monkeypatch, tmp_path):
@@ -600,6 +606,37 @@ def test_work_run_headless_forwards_endpoint(project, monkeypatch):
     )
     assert code == 0
     assert seen and "--endpoint" in seen[0] and "h100-executor" in seen[0]
+
+
+def test_work_finish_missing_plan_does_not_file_incident(project):
+    code, doc = cli(
+        ["work", "--finish", "foo", "--root", str(project), "--agent-id", "a1"],
+    )
+    assert code == 2
+    assert "no plan" in (doc.get("error") or "")
+    assert not list((project / ".plans" / "bugs").glob("cli-fail*"))
+    assert "incident_plan" not in (doc.get("result") or {})
+
+
+def test_uncaught_work_exception_files_incident_with_traceback(project, monkeypatch):
+    import work_once
+
+    def boom(*_a, **_k):
+        raise RuntimeError("synthetic crash")
+
+    monkeypatch.setattr(work_once, "pick_claim_one", boom)
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--no-run", "--root", str(project), "--agent-id", "a1"],
+    )
+    assert code == 2
+    assert "RuntimeError" in (doc.get("error") or "")
+    incident = project / ".plans" / "bugs" / "cli-fail-work-claim.local.md"
+    assert incident.is_file()
+    text = incident.read_text(encoding="utf-8")
+    assert "synthetic crash" in text
+    assert "Traceback" in text
+    assert doc["result"]["incident_plan"] == "bugs/cli-fail-work-claim.local.md"
 
 
 def test_work_heartbeat_finish_return(project):

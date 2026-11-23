@@ -463,6 +463,37 @@ def run_orchestrate_with_resume(
     return last_code
 
 
+def _plan_rel(plans_root: Path, plan_path: Path | str) -> str:
+    try:
+        return str(
+            Path(plan_path).resolve().relative_to(plans_root.resolve())
+        ).replace("\\", "/")
+    except ValueError:
+        return str(plan_path)
+
+
+def _file_run_incident(
+    plans_root: Path,
+    plan_rel: str,
+    plan_path: Path | str,
+    *,
+    error: str,
+    extra: str | None = None,
+) -> None:
+    try:
+        from incident_plan import file_incident
+
+        info = file_incident(
+            plans_root, verb="work", action="claim",
+            plan_rel=plan_rel, plan_path=str(plan_path),
+            error=error, extra=extra,
+        )
+        if info:
+            print(f"[work_once] filed {info['rel']}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[work_once] could not file incident plan: {exc}", file=sys.stderr)
+
+
 def _in_progress_rel(
     plans_root: Path, root: Path, path: str | None, slug: str | None
 ) -> str | None:
@@ -1042,10 +1073,8 @@ def _one_claim(root: Path, plans_root: Path, worker, args) -> tuple[int, int]:
                 extra = ["--worktree", str(rec.path), *extra]
         except WorktreeError as exc:
             print(f"[work_once] worktree ensure failed: {exc}", file=sys.stderr)
+            rel = _plan_rel(plans_root, plan_path)
             try:
-                rel = str(
-                    Path(plan_path).resolve().relative_to(plans_root.resolve())
-                ).replace("\\", "/")
                 dest = return_to_ready(
                     plans_root, rel, agent_id=args.agent_id
                 )
@@ -1058,9 +1087,17 @@ def _one_claim(root: Path, plans_root: Path, worker, args) -> tuple[int, int]:
                     f"[work_once] could not release claim: {rel_exc}",
                     file=sys.stderr,
                 )
+            _file_run_incident(
+                plans_root, rel, plan_path,
+                error=f"worktree ensure failed: {exc}",
+            )
             return 2, 0
         except Exception as exc:  # noqa: BLE001
             print(f"[work_once] worktree ensure failed: {exc}", file=sys.stderr)
+            _file_run_incident(
+                plans_root, _plan_rel(plans_root, plan_path), plan_path,
+                error=f"worktree ensure failed: {exc}",
+            )
             return 2, 0
     if not args.no_run:
         if not args.no_fit_check:
@@ -1109,6 +1146,12 @@ def _one_claim(root: Path, plans_root: Path, worker, args) -> tuple[int, int]:
             if i + 1 < len(extra):
                 wt = Path(extra[i + 1])
         if code != 0:
+            if code != PARTIAL_RUN_EXIT:  # a partial run is resumable, not a failure
+                _file_run_incident(
+                    plans_root, _plan_rel(plans_root, plan_path), plan_path,
+                    error=f"orchestrate.py exited {code}; plan stays in in-progress/",
+                    extra=f"orchestrate_exit={code}",
+                )
             if code == PARTIAL_RUN_EXIT:
                 kept = after_partial_run(
                     wt,
@@ -1133,6 +1176,11 @@ def _one_claim(root: Path, plans_root: Path, worker, args) -> tuple[int, int]:
             print(
                 f"[work_once] commit-prep red: {prep.error}; plan stays in-progress/",
                 file=sys.stderr,
+            )
+            _file_run_incident(
+                plans_root, _plan_rel(plans_root, plan_path), plan_path,
+                error=f"commit-prep red: {prep.error}; plan stays in in-progress/",
+                extra="commit-prep red",
             )
             return 2, 1
         if prep.sha:

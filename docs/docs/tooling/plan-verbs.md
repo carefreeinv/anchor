@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ 798ab3a0300195984ad21ae8c52315d4077ac77e -->
+<!-- synced-from: anchor/cli.md @ 8001c9b96cee05bb65a4c7ff5d4fae55a4a5ba1d -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -48,6 +48,8 @@ anchor --watch --endpoint <nick>        # same verb; 10m loop
 ```
 
 Each `work` / `review` / `draft` run prints one next command: `Run \`anchor …\` to …` (same sentence in JSON `pending[].detail`). Claim-only work names `anchor work --finish &lt;slug&gt;`; a finish or `--run` that parks names `anchor review &lt;slug&gt;`; a failed `--run` names `anchor work &lt;slug&gt;` to resume; draft create names `anchor draft --promote &lt;slug&gt;`; promote names `anchor work &lt;slug&gt;`.
+
+When `work` / `review` cannot complete (failed `--run`, commit-prep red, empty-finish gate, or an uncaught exception), the CLI also files a private bug plan under `.plans/bugs/cli-fail-<verb>-<slug>.local.md` in that project. The file names the in-flight plan path, the command, the error, and a traceback when one exists. JSON includes `result.incident_plan`. Duplicate failures append an `## Incident` section. Empty queues, missing slugs, and holder mismatches do not file. Set `ANCHOR_NO_INCIDENT_PLANS=1` to disable.
 
 `--run` is the default for `anchor work` (interactive **and** headless). Exit 0 **commit-preps** (tests + optional CHANGELOG nudge) and, on green, makes one product commit on `feature/<slug>` before parking in `review-needed/` unless `--no-finish`. Prep red leaves the plan in `in-progress/` (no commit, non-zero exit). `--no-commit` keeps apply-only. A run finishes only when every task is `ok`. A partial run (`orchestrate.py` exit 5) is commit-prepped and committed on `feature/<slug>` as `Partial run: …`, then stays in `in-progress/` with a non-zero exit, and a resume executes the tasks again instead of skipping them as already present; red prep leaves those edits uncommitted in the worktree. A FORMAT/NOOP 0-ok pass or a missing executor (timeout / unreachable) **auto-resumes** the same claimed plan up to 5 `orchestrate.py` invocations; `failed-scope` / role / fit stop immediately. After a run in which every task ended on an explore-only reply (no patch), each later resume passes `orchestrate.py --no-tools-retry`, which tells the executor it has no tools and must answer with a patch or name the missing file. `--no-resume` or `ANCHOR_WORK_RESUME=0` restores a single attempt. `--run` refuses to check out a different `feature/<slug>` in a per-agent worktree that still has uncommitted or untracked files (it names the dirty paths and leaves them intact); commit or discard them, then re-run. Empty `review-needed/` with integration ahead of mainline: `anchor review` exits 2 and names `anchor review --promote`. `--root` if cwd has no `.plans/`. Overlay nicks in the primary checkout `var/endpoints.local.yaml` apply when orchestrate `--worktree` is a linked worktree (home overlay, then primary `var/`, then worktree `var/` last). Skills (`/work`, `/review`, `/draft`) prefer
 these verbs when `anchor` answered once this session.

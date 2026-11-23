@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import threading
+import traceback as traceback_mod
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
@@ -582,6 +583,34 @@ def _cli_action(args: argparse.Namespace) -> str:
     return verb
 
 
+def _maybe_file_incident(
+    args: argparse.Namespace,
+    res: Result,
+    argv: list[str],
+    traceback_text: str | None,
+) -> None:
+    """File a bugs/*.local.md when work/review could not complete. Never raises."""
+    try:
+        from incident_plan import attach_to_result
+
+        root = getattr(args, "root", None) or getattr(args, "project", None)
+        rel = (res.data or {}).get("plan")
+        if not rel:
+            slug = (
+                getattr(args, "finish", None)
+                or getattr(args, "return_ready", None)
+                or getattr(args, "slug", None)
+            )
+            if slug:
+                rel = str(slug)
+        attach_to_result(
+            res, root, argv=["anchor", *argv],
+            traceback_text=traceback_text, plan_rel=rel,
+        )
+    except Exception:  # noqa: BLE001
+        return
+
+
 def _bind_project_root(args: argparse.Namespace) -> None:
     """Walk up from ``--root`` (default cwd) to the nearest ``.plans/`` tree."""
     raw = getattr(args, "root", None)
@@ -862,6 +891,7 @@ def main(
         # Same stream as Prompter.choose / input() so the critic (or skip
         # reason) is visible above "Decision for …", not only on stderr.
         ctx.display = lambda msg: print(msg, file=out, flush=True)
+    crash_tb: str | None = None
     try:
         res = _dispatch(args, Prompter(mode, read), ctx)
     except Passthrough as p:
@@ -871,6 +901,14 @@ def main(
         res.need(exc.step, "operator", exc.detail)
     except (CliError, plan_store.PlanMoveError, plan_lease.ClaimError, FileExistsError) as exc:
         res = Result(args.verb, action, exit_code=EXIT_ERROR, error=str(exc))
+    except Exception as exc:  # noqa: BLE001 — file a bug plan, then the usual envelope
+        crash_tb = traceback_mod.format_exc()
+        res = Result(
+            args.verb, action, exit_code=EXIT_ERROR,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        res.data["traceback"] = crash_tb
+    _maybe_file_incident(args, res, argv, crash_tb)
     if as_json:
         print(json.dumps(res.to_json(mode), indent=2, default=str), file=out)
     else:

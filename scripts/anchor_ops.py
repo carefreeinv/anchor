@@ -154,6 +154,16 @@ def next_command(argv: str, purpose: str) -> str:
     return f"Run `{argv.strip()}` to {purpose.rstrip('.')}."
 
 
+def _file_work_incident(res: Result, root: str, *, extra: str | None = None) -> None:
+    """Best-effort bug plan for a failed work --run. Never raises."""
+    try:
+        from incident_plan import attach_to_result
+
+        attach_to_result(res, root, extra=extra)
+    except Exception:  # noqa: BLE001
+        return
+
+
 class Answers(Protocol):
     """The only way an operation may ask anything. Headless implementations raise."""
 
@@ -840,6 +850,9 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
                 NEEDS_MODEL,
                 next_command(f"anchor work {slug}", f"resume {title}"),
             )
+            _file_work_incident(
+                res, params.root, extra=f"orchestrate_exit={code}",
+            )
             return res
         prep = after_run_success(
             wt,
@@ -855,6 +868,7 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
                 NEEDS_MODEL,
                 next_command(f"anchor work {slug}", f"resume {title}"),
             )
+            _file_work_incident(res, params.root, extra="commit-prep red")
             return res
         if prep.sha:
             res.data["commit"] = prep.sha
