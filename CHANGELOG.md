@@ -20,7 +20,9 @@ Newest first.
 
 ### Fixed
 
-- **`anchor work --run` skips chats when the feature branch already has the plan files.** If `integration...HEAD` already lists the Steps Touches paths and the worktree is clean, orchestrate records `already-present` instead of a 0-ok NVIDIA `--run`. `--force-run` still dispatches.
+- **`anchor work --run` skips chats only when every Steps Touches path is already on the branch.** Partial overlap still dispatches remaining tasks. Empty Touches never skip. `--force-run` still dispatches.
+
+- **`anchor watch --release` does not tag on an idle tick.** Ship runs only when HEAD is not already the last semver tag and Unreleased has a bullet. A second tick after a tag is a no-op.
 
 - **Executor apply keeps one form on overlap.** A whole-file fence plus a unified diff for the same path applies the diff. Overlapping hunks in one file apply the first non-overlapping set instead of `ApplyError` / escalate.
 

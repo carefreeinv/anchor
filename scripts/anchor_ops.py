@@ -2186,23 +2186,27 @@ def op_watch_tick(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
         else:
             res.data["promote"] = {"ok": False, "skipped": "queue-not-empty"}
     if params.release:
-        ship = op_release_ship(
-            ReleaseParams(
-                root=params.root, yes=True, push=params.push,
-                standing_auth=True, skip_review=True,
-            ),
-            answers,
-            ctx,
-        )
-        res.data["release"] = {
-            "exit_code": ship.exit_code,
-            "error": ship.error,
-            "tag": (ship.data or {}).get("tag") or (ship.data or {}).get("suggested_tag"),
-            "notes": ship.notes,
-            "pending": ship.pending,
-        }
-        if ship.exit_code not in (EXIT_OK,):
-            res.exit_code = ship.exit_code
+        idle = watch_release_idle_reason(root)
+        if idle:
+            res.data["release"] = {"ok": False, "skipped": idle}
+        else:
+            ship = op_release_ship(
+                ReleaseParams(
+                    root=params.root, yes=True, push=params.push,
+                    standing_auth=True, skip_review=True,
+                ),
+                answers,
+                ctx,
+            )
+            res.data["release"] = {
+                "exit_code": ship.exit_code,
+                "error": ship.error,
+                "tag": (ship.data or {}).get("tag") or (ship.data or {}).get("suggested_tag"),
+                "notes": ship.notes,
+                "pending": ship.pending,
+            }
+            if ship.exit_code not in (EXIT_OK,):
+                res.exit_code = ship.exit_code
             res.error = res.error or ship.error
     idle_work = (
         params.no_run
@@ -2294,6 +2298,38 @@ def _release_base(root: Path, override: str | None) -> str:
         or pm._first_existing(pm.MAINLINE_ORDER, branches)
         or "HEAD"
     )
+
+
+def _unreleased_has_bullets(root: Path) -> bool:
+    path = root / "CHANGELOG.md"
+    if not path.is_file():
+        return False
+    text = path.read_text(encoding="utf-8")
+    m = re.search(r"^## \[Unreleased\]\s*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+    if not m:
+        return False
+    return bool(re.search(r"^[-*] ", m.group(1), re.M))
+
+
+def _head_is_last_semver(root: Path) -> bool:
+    last = _last_semver_tag(root)
+    if not last:
+        return False
+    try:
+        head = _git_out(root, "rev-parse", "HEAD")
+        tagged = _git_out(root, "rev-parse", f"{last}^{{commit}}")
+    except CliError:
+        return False
+    return head == tagged
+
+
+def watch_release_idle_reason(root: Path) -> str | None:
+    """Why ``watch --release`` must not ship, or None when a tag is warranted."""
+    if _head_is_last_semver(root):
+        return "head-already-tagged"
+    if not _unreleased_has_bullets(root):
+        return "unreleased-empty"
+    return None
 
 
 def _last_semver_tag(root: Path) -> str | None:

@@ -60,6 +60,51 @@ def test_already_implemented_paths_when_feature_differs(tmp_path):
     assert already_implemented_paths(root, plan) == []
 
 
+def test_already_implemented_paths_requires_every_touches_path(tmp_path):
+    import subprocess
+
+    root = tmp_path / "r"
+    root.mkdir()
+
+    def git(*a):
+        subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)
+
+    git("init", "-b", "dev")
+    git("config", "user.email", "t@t")
+    git("config", "user.name", "t")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "orchestrate.py").write_text("old\n", encoding="utf-8")
+    (root / "CHANGELOG.md").write_text("old\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-m", "base")
+    git("checkout", "-b", "feature/demo")
+    (root / "scripts" / "orchestrate.py").write_text("new\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-m", "land one")
+    plan = (
+        "## Steps\n"
+        "| # | Task | Touches | Verify by | Route to |\n"
+        "|---|------|---------|-----------|----------|\n"
+        "| 1 | Split | `scripts/orchestrate.py` | pytest | mid |\n"
+        "| 2 | Notes | `CHANGELOG.md` | read | mid |\n"
+    )
+    assert already_implemented_paths(root, plan) == []
+    (root / "CHANGELOG.md").write_text("new\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-m", "land two")
+    assert already_implemented_paths(root, plan) == [
+        "scripts/orchestrate.py",
+        "CHANGELOG.md",
+    ]
+    empty = (
+        "## Steps\n"
+        "| # | Task | Touches | Verify by | Route to |\n"
+        "|---|------|---------|-----------|----------|\n"
+        "| 1 | Think | | pytest | mid |\n"
+    )
+    assert already_implemented_paths(root, empty) == []
+
+
 def test_split_tasks_unrecognized_format_raises_with_preview():
     plan = "Sure! Here's what I'd do: first, refactor things; then ship it."
     with pytest.raises(ValueError, match="No tasks found") as exc_info:

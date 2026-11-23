@@ -497,16 +497,19 @@ def already_implemented_paths(root: Path, plan: str) -> list[str]:
         tasks = split_tasks(plan)
     except ValueError:
         return []
-    landed: list[str] = []
+    required: list[str] = []
     seen: set[str] = set()
     for t in tasks:
         for path in parse_task_touches(t):
             if path in seen:
                 continue
             seen.add(path)
-            if path in changed:
-                landed.append(path)
-    return landed
+            required.append(path)
+    if not required:
+        return []
+    if not all(path in changed for path in required):
+        return []
+    return required
 
 
 def _touches_segment(task: str) -> str:
