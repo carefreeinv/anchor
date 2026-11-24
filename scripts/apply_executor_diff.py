@@ -29,7 +29,8 @@ EDIT_FORMAT = (
     "New files use --- /dev/null or a fence for a path that does not exist. "
     "If a FILES block is present, those bodies are the current on-disk text — "
     "emit a unified diff or whole-file fence against them; do not ask to cat "
-    "or examine the files. "
+    "or examine the files. A fenced bash/cat/ls block is not an edit and will "
+    "not be executed. "
     "Still end with ## Result / ## How to verify / ## Deferred / concerns."
 )
 
@@ -266,20 +267,23 @@ def _extract_file_blocks(text: str) -> tuple[list[FilePatch], str]:
                 break
             body_lines.append(lines[i])
             i += 1
-        if not closed or path is None:
+        if not closed:
             continue
-        if not path or path == "dev/null":
-            raise ApplyError("file block has empty path")
-        if path in by_path:
-            raise ApplyError(f"overlapping patches for {path}")
         body = "\n".join(body_lines)
-        if not body.strip():
-            # consume the empty fence so it is not scanned as a diff
+        if not body.strip() or _is_path_only_body(body):
+            # Empty fence, or a body that is only an existing-repo path
+            # (```python / mcp/foo.py ```) — not a whole-file edit.
             for j in range(
                 header_i if header_i is not None else fence_open, i
             ):
                 keep[j] = False
             continue
+        if path is None:
+            continue
+        if not path or path == "dev/null":
+            raise ApplyError("file block has empty path")
+        if path in by_path:
+            raise ApplyError(f"overlapping patches for {path}")
         if not body.endswith("\n"):
             body += "\n"
         by_path[path] = FilePatch(
@@ -374,6 +378,42 @@ def _apply_hunks(
     if not ended_nl and out:
         out[-1] = out[-1].rstrip("\n")
     return out
+
+
+def _is_path_only_body(body: str) -> bool:
+    """True when the fence body is a single nested repo path and nothing else.
+
+    A one-line create whose contents are not a path still applies. Nested
+    ``mcp/.../server.py``-shaped bodies are explore replies, not file contents.
+    """
+    lines = [ln.strip().strip("`") for ln in body.splitlines() if ln.strip()]
+    if len(lines) != 1:
+        return False
+    return bool(_PATHISH.match(lines[0]) and "/" in lines[0])
+
+
+_PREFLIGHT_RE = re.compile(r"(?im)^(?:-\s*)?Goal restated\?")
+_FENCED_SHELL_RE = re.compile(r"(?im)^```(?:bash|sh|shell|zsh)\s*$")
+_SHELL_VERB_RE = re.compile(r"(?im)^\s*(?:sudo\s+)?(?:cat|ls|find|head|sed|awk|wc)\s+\S")
+_LET_ME_RE = re.compile(
+    r"(?i)\blet me\s+(?:cat|ls|examine|read|look(?:\s+at)?|open)\b"
+)
+
+
+def is_explore_only_reply(text: str) -> bool:
+    """Preflight / fake-shell transcript with no applyable hunk.
+
+    Used to skip a second FORMAT retry: the retry tonight was the same
+    checklist. A real missing-footer prose reply is not explore-only.
+    """
+    if reply_has_applyable(text):
+        return False
+    has_preflight = bool(_PREFLIGHT_RE.search(text or ""))
+    has_fake_shell = bool(
+        _FENCED_SHELL_RE.search(text or "") and _SHELL_VERB_RE.search(text or "")
+    )
+    has_let_me = bool(_LET_ME_RE.search(text or ""))
+    return bool(has_preflight or has_fake_shell or has_let_me)
 
 
 def reply_has_applyable(text: str) -> bool:

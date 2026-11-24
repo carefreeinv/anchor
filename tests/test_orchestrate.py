@@ -1359,6 +1359,45 @@ def test_execute_task_prose_without_footer_still_format_retries(git_repo):
     assert fleet.ep.calls == 2
 
 
+EXPLORE_ONLY = (
+    "Goal restated? PASS\n"
+    "Acceptance criteria present? PASS\n"
+    "Files-in-scope listed? PASS\n"
+    "Budget declared and fits (spec's ## Budget)? PASS\n"
+    "Tier + specialty fit OK (rule 11: power escalate and/or specialty re-route)? PASS\n"
+    "Task small enough for this tier (rule 10)? PASS\n"
+    "```bash\n"
+    "cat mcp/project-orchestrator/server.py\n"
+    "ls scripts\n"
+    "```\n"
+    "## Result\n"
+    "inspected files\n"
+    "## How to verify\n"
+    "n/a\n"
+    "## Deferred / concerns\n"
+    "none\n"
+)
+
+
+def test_execute_task_explore_only_is_one_failed_noop(git_repo):
+    from orchestrate import execute_task
+
+    fleet = FakeFleet([EXPLORE_ONLY, GOOD_OUTPUT])
+    result = execute_task(
+        "edit readme",
+        "plan",
+        fleet,
+        verify_cmd="true",
+        hold_on_fail=False,
+        worktree=git_repo,
+    )
+    assert result["status"] == "failed-noop"
+    assert result["attempts"] == 1
+    assert fleet.ep.calls == 1
+    assert any(h.startswith("NOOP: explore-only") for h in result["history"])
+    assert (git_repo / "README").read_text(encoding="utf-8") == "hi\n"
+
+
 def test_execute_task_applies_fenced_file_then_verify(git_repo):
     from pathlib import Path
 

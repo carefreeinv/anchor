@@ -42,6 +42,7 @@ from apply_executor_diff import (
     ApplyError,
     NoApplyableHunks,
     apply_reply,
+    is_explore_only_reply,
     reply_has_applyable,
 )
 from fleet_metrics import (
@@ -956,6 +957,15 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
             continue
 
         applyable = reply_has_applyable(out)
+        if not applyable and is_explore_only_reply(out):
+            # Rule-13 / fake-shell explore: the second attempt was the same
+            # checklist. Fail closed once instead of FORMAT-retry theatre.
+            print(f"[apply] {ep.name}: explore-only reply, not retrying", file=sys.stderr)
+            history.append(
+                "NOOP: explore-only reply (preflight / fake shell, no patch); "
+                "not retrying FORMAT"
+            )
+            break
         if not applyable:
             if not extract_footer(out).ok:
                 history.append(
@@ -1075,7 +1085,7 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
             scope_verdict=None, metrics_ledger=metrics_ledger, sink=outcome_sink,
             task_slug=task_slug,
         )
-    return {"task": task, "status": status, "attempts": MAX_ATTEMPTS, "history": history}
+    return {"task": task, "status": status, "attempts": attempt, "history": history}
 
 
 def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,

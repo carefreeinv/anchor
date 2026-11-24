@@ -22,6 +22,8 @@ Newest first.
 
 ### Fixed
 
+- **Tool-less executors stop burning both attempts on preflight / fake `cat`.** An explore-only reply (rule-13 checklist, fenced `bash`/`cat`/`ls`, no patch) records `failed-noop` after one chat instead of a second FORMAT retry. A language fence whose body is only a nested repo path is not applyable, so it does not raise overlapping APPLY.
+
 - **Whole-file executor fences cannot clobber a large existing file with a stub.** `apply_reply` raises `ApplyError` (`catastrophic replace`) and leaves the file intact when the new body is under 50% of current bytes, drops below a 40-line floor, or drops the original's first heading. New files and equal-size replaces still apply. Unified diffs are unchanged.
 
 - **`Depends on: none.` is not an unmet dependency.** `parse_depends_on` strips trailing `. , ; :` and treats `none` / `n/a` / `nil` / `null` / `no` as empty, so a period after `none` or a `No` detail bullet no longer blocks `anchor work` claim. Hyphenated slugs that start with `no-` still count.

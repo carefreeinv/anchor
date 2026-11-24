@@ -9,6 +9,7 @@ from apply_executor_diff import (
     apply_reply,
     extract_file_blocks,
     extract_patches,
+    is_explore_only_reply,
     reply_has_applyable,
 )
 
@@ -280,3 +281,51 @@ def test_whole_file_refuses_missing_first_heading(tmp_path: Path):
     with pytest.raises(ApplyError, match="first heading"):
         apply_reply(reply, tmp_path)
     assert dest.read_text(encoding="utf-8") == body
+
+
+def test_language_fence_path_only_body_is_not_applyable():
+    reply = (
+        "```python\n"
+        "mcp/project-orchestrator/server.py\n"
+        "```\n"
+        "```mcp/project-orchestrator/server.py\n"
+        "mcp/project-orchestrator/server.py\n"
+        "```\n"
+    )
+    assert extract_file_blocks(reply) == []
+    assert reply_has_applyable(reply) is False
+
+
+def test_path_only_body_does_not_overlap_real_fence(tmp_path: Path):
+    dest = tmp_path / "mcp" / "project-orchestrator"
+    dest.mkdir(parents=True)
+    (dest / "server.py").write_text("old\n", encoding="utf-8")
+    reply = (
+        "```python\n"
+        "mcp/project-orchestrator/server.py\n"
+        "```\n"
+        "```mcp/project-orchestrator/server.py\n"
+        "print(1)\n"
+        "```\n"
+    )
+    apply_reply(reply, tmp_path)
+    assert (dest / "server.py").read_text(encoding="utf-8") == "print(1)\n"
+
+
+def test_is_explore_only_reply_preflight_and_cat():
+    text = (
+        "Goal restated? PASS\n"
+        "Acceptance criteria present? PASS\n"
+        "```bash\n"
+        "cat mcp/project-orchestrator/server.py\n"
+        "ls scripts\n"
+        "```\n"
+        "## Result\nlooked at files\n"
+        "## How to verify\nn/a\n"
+        "## Deferred / concerns\nnone\n"
+    )
+    assert is_explore_only_reply(text) is True
+    assert is_explore_only_reply(
+        "did the thing\n## Result\nok\n## How to verify\npytest -q\n"
+        "## Deferred / concerns\nNone.\n"
+    ) is False
