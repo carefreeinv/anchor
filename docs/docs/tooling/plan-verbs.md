@@ -46,7 +46,7 @@ anchor watch --once --endpoint <nick>   # one tick; no merge
 anchor --watch --endpoint <nick>        # same verb; 10m loop
 ```
 
-Each `work` / `review` / `draft` run prints one next command: `Run \`anchor …\` to …` (same sentence in JSON `pending[].detail`). Claim-only work names `anchor work --finish <slug>`; a finish or `--run` that parks names `anchor review <slug>`; a failed `--run` names `anchor work <slug>` to resume; draft create names `anchor draft --promote <slug>`; promote names `anchor work <slug>`.
+Each `work` / `review` / `draft` run prints one next command: `Run \`anchor …\` to …` (same sentence in JSON `pending[].detail`). Claim-only work names `anchor work --finish &lt;slug&gt;`; a finish or `--run` that parks names `anchor review &lt;slug&gt;`; a failed `--run` names `anchor work &lt;slug&gt;` to resume; draft create names `anchor draft --promote &lt;slug&gt;`; promote names `anchor work &lt;slug&gt;`.
 
 `--run` is the default for `anchor work` (interactive **and** headless). Exit 0 **commit-preps** (tests + optional CHANGELOG nudge) and, on green, makes one product commit on `feature/<slug>` before parking in `review-needed/` unless `--no-finish`. Prep red leaves the plan in `in-progress/` (no commit, non-zero exit). `--no-commit` keeps apply-only. Empty `review-needed/` with integration ahead of mainline: `anchor review` exits 2 and names `anchor review --promote`. `--root` if cwd has no `.plans/`. Overlay nicks in the primary checkout `var/endpoints.local.yaml` apply when orchestrate `--worktree` is a linked worktree (home overlay, then primary `var/`, then worktree `var/` last). Skills (`/work`, `/review`, `/draft`) prefer
 these verbs when `anchor` answered once this session.

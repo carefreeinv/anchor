@@ -45,11 +45,12 @@ symlink, parent walk, sibling `../anchor`, or ask once). Both prefer
 
 1. Resolve **project** and **`ANCHOR_ROOT`**
 2. Inventory manifest, platform roots, `.plans/`
-3. Dry-run (`--check` / `--upgrade --dry-run` or scaffold `--dry-run`)
-4. Table of take / keep / conflict recommendations
-5. Confirm before writes; avoid `--force` unless the operator accepts overwriting
+3. If the target has no Docusaurus / MkDocs / Sphinx / VitePress markers, **suggest** (never auto-create) a Docusaurus site with `@docusaurus/theme-mermaid`. Skip the suggestion inside the Anchor tree itself.
+4. Dry-run (`--check` / `--upgrade --dry-run` or scaffold `--dry-run`)
+5. Table of take / keep / conflict recommendations
+6. Confirm before writes; avoid `--force` unless the operator accepts overwriting
    local managed files (e.g. project facts in `CLAUDE.md`)
-6. Fix **source missing** managed files when sources moved under `platforms/`
+7. Fix **source missing** managed files when sources moved under `platforms/`
    (copy current source + update manifest `src`/hash)
 
 ## Install paths

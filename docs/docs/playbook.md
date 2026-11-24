@@ -50,6 +50,15 @@ Commit ready plans under **`.plans/`** and start executors with [**`/work`**](/s
 
 *The [Savings](/savings) sketches show how large that gap can get — please consider [donating](https://donate.stripe.com/28E6oHeq8fxQ5p7fmBdjO01) to help support this project.*
 
+## Judgment that is not routing
+
+Frontier (and any capable session) also spends judgment on **whether the proposed path is sound**, not only on which model should type it.
+
+- **Push back once** when the operator names a materially sub-par path (security hole, abandoned dependency, known-broken pattern). Name the concern and a concrete better alternative with a one-line reason, then defer — the operator's next call is final. Style preferences stay silent. See [Doctrine](/doctrine#push-back-like-a-colleague) / mythos-core rule 16.
+- **Suggest market research** when the work looks like product development (sell / launch / compete), covering practicality, competition, marketability, and difficulty — once per project or major feature, never unsolicited execution, never on internal tooling or doctrine. See [Doctrine](/doctrine#product-development-research) / mythos-core rule 17.
+
+`/anchor` onboarding also **suggests** (never auto-creates) a Docusaurus + Mermaid docs site when the target has no Docusaurus / MkDocs / Sphinx / VitePress markers.
+
 ## Why this matters double for Anchor
 
 The playbook's economics assume "cheap model" means Sonnet. Anchor pushes it further down: the same orchestration discipline lets a swarm of cheap, always-on workers do the keystrokes. And the discipline that saves money on frontier credits is *the same discipline* that makes small models reliable at all — small models don't fail because they lack knowledge for scoped tasks; they fail because nothing imposes process on them. Impose it, verify externally, and an 8B model executing a well-cut task spec is indistinguishable from a much bigger model on most of your backlog.

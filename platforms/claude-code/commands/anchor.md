@@ -20,6 +20,9 @@ path-required skill). Full procedure:
    ask once. Prefer `"$ANCHOR_ROOT/bin/anchor"`; offer `/install-anchor` only if
    PATH registration would help later.
 3. **Inventory:** manifest, `.anchor/`, platform roots, `.plans/`, legacy fleet.
+   **Doc site:** if the project has no Docusaurus / MkDocs / Sphinx / VitePress
+   markers, **suggest** (never auto-create) a Docusaurus site with
+   `@docusaurus/theme-mermaid`. Skip the suggestion inside the Anchor tree.
 4. **Manifest present** → `anchor --check` / `--upgrade --dry-run`; present
    take/keep table; confirm before `--upgrade --yes`. No `--force` unless user
    accepts overwriting local mods. Fix **source missing** by `anchor --upgrade`
@@ -34,5 +37,6 @@ path-required skill). Full procedure:
 - Default project is **current** project (unlike Anchor `/anchor`).
 - Confirm before overwrite/merge; timestamped backups for agent roots.
 - Prefer upgrade over re-scaffold when `.anchor-manifest.json` exists.
+- Never auto-create a docs site; Docusaurus + Mermaid is a suggestion only.
 
 End with `## Result`, `## How to verify`, `## Deferred / concerns`.
