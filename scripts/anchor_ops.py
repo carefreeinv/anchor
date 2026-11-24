@@ -1153,6 +1153,7 @@ def op_review(params: ReviewParams, answers: Answers, ctx: Ctx) -> Result:
     else:
         _critic(params, ctx, ref, pkg, root, res)
 
+    _present_critic(ctx, res)
     try:
         return _decide(res, answers, root, plans, ref, pkg, params)
     except NeedsOperator as exc:
@@ -1564,8 +1565,27 @@ def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -
         "chunks": len(chunks),
         "passes": pass_verdicts,
     }
-    if ctx.display is not None:
-        ctx.display(f"--- critic ({name}) ---\n{out}\n---")
+
+
+def _present_critic(ctx: Ctx, res: Result) -> None:
+    """Print critic text or skip reason before the operator survey.
+
+    Interactive ``anchor review`` asks ``Decision for …`` on stdout. The
+    critic used to land on stderr (or only in ``res.notes`` after the
+    survey when ``NotDelegated`` skipped ``display``). Same stream, before
+    ``answers.choose``.
+    """
+    if ctx.display is None:
+        return
+    critic = res.data.get("critic")
+    if isinstance(critic, dict):
+        name = critic.get("endpoint") or "auto"
+        body = critic.get("text") or ""
+        ctx.display(f"--- critic ({name}) ---\n{body}\n---")
+        return
+    skip = [n for n in res.notes if str(n).startswith("critic not delegated")]
+    if skip:
+        ctx.display("\n".join(skip))
 
 
 def _approve(res: Result, root: Path, plans: Path, ref, pkg: dict[str, Any]) -> Result:

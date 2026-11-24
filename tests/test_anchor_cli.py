@@ -1695,24 +1695,64 @@ def test_diff_chunks_split_on_file_boundaries():
     assert diff_chunks("short") == ["short"]
 
 
-def test_delegate_critic_banner_on_stderr_before_first_prompt(project, critic_fleet, capsys):
-    """H1: interactive non-JSON --delegate shows the critic before Approve."""
-    write(project, "review-needed", "r1")
+def _stdout_before_first_prompt(argv):
+    """Run interactive review; capture stdout at the first Decision prompt."""
+    stdout = TTY()
     seen: list[str] = []
 
     def read(_prompt: str) -> str:
-        seen.append(capsys.readouterr().err)
+        seen.append(stdout.getvalue())
         return "skip"
 
     code = anchor_cli.main(
+        argv, stdin=TTY(), stdout=stdout, env={}, read=read,
+    )
+    return code, seen
+
+
+def test_delegate_critic_banner_on_stdout_before_first_prompt(project, critic_fleet):
+    """Interactive non-JSON review shows the critic on stdout before Decision."""
+    write(project, "review-needed", "r1")
+    code, seen = _stdout_before_first_prompt(
         ["review", "r1", "--root", str(project), "--delegate",
          "--registry", str(critic_fleet)],
-        stdin=TTY(), stdout=TTY(), env={}, read=read,
     )
     assert code == 0
     assert seen, "decision prompt never ran"
     assert "--- critic" in seen[0]
     assert "REVISE" in seen[0]
+
+
+def test_review_not_delegated_prints_skip_before_prompt(project):
+    write(project, "review-needed", "r1")
+    missing = project / "no-such-endpoints.yaml"
+    code, seen = _stdout_before_first_prompt(
+        ["review", "r1", "--root", str(project), "--delegate",
+         "--registry", str(missing)],
+    )
+    assert code == 0
+    assert seen, "decision prompt never ran"
+    assert "critic not delegated" in seen[0]
+
+
+def test_review_no_delegate_prints_skip_before_prompt(project):
+    write(project, "review-needed", "r1")
+    code, seen = _stdout_before_first_prompt(
+        ["review", "r1", "--root", str(project), "--no-delegate"],
+    )
+    assert code == 0
+    assert seen, "decision prompt never ran"
+    assert "critic not delegated" in seen[0]
+
+
+def test_review_json_skip_needs_no_tty_banner(project, critic_fleet):
+    write(project, "review-needed", "r1")
+    code, doc = cli(
+        ["review", "r1", "--root", str(project), "--json", "--skip",
+         "--registry", str(critic_fleet)],
+    )
+    assert code == 0
+    assert doc["result"]["decision"] == "skip"
 
 
 def test_scaffold_collision_hint_on_platform_flag():

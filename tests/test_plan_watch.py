@@ -94,6 +94,7 @@ def test_work_once_watch_cycles_uses_existing_claim(tmp_path: Path, capsys):
         "--watch-heartbeat", "0.05",
         "--watch-cycles", "1",
         "--no-fit-check",
+        "--no-run",
     ])
     out = capsys.readouterr()
     assert code == 0

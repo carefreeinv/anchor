@@ -735,7 +735,9 @@ def main(
 
     ctx.run_orchestrate = run_orchestrate
     if mode.interactive and not as_json:
-        ctx.display = lambda msg: print(msg, file=sys.stderr)
+        # Same stream as Prompter.choose / input() so the critic (or skip
+        # reason) is visible above "Decision for …", not only on stderr.
+        ctx.display = lambda msg: print(msg, file=out, flush=True)
     try:
         res = _dispatch(args, Prompter(mode, read), ctx)
     except Passthrough as p:

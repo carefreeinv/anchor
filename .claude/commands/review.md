@@ -24,9 +24,11 @@ This is **not** free-form “code review any PR.” Ad-hoc diffs belong to the
 platform’s code-review tools. This skill’s home is **`review-needed/`** plus
 the empty-queue promotion path. CLI: **`anchor review`** picks the top
 `review-needed/` plan and runs the critic (headless too). `anchor review <slug>`
-names one. `--list` lists. `--no-delegate` skips. Empty queue with integration
-ahead of mainline: exit 2 names **`anchor review --promote`** (operator required;
-never auto-promote).
+names one. Interactive non-JSON review prints the critic (or `critic not
+delegated: …`) on stdout before `Decision for …`. `--list` lists. `--no-delegate`
+skips the chat (still prints the skip line before the survey). Empty queue with
+integration ahead of mainline: exit 2 names **`anchor review --promote`** (operator
+required; never auto-promote).
 
 ## CLI this session
 

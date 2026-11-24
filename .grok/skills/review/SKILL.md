@@ -31,8 +31,10 @@ project root but `.anchor/scripts/<name>.py` is.
 
 CLI equivalent: **`anchor review`** picks the highest-priority `review-needed/`
 plan and runs the critic (headless too). `anchor review <slug>` names one.
-`--list` lists. `--no-delegate` skips the critic. Empty queue with integration
-ahead of mainline: the CLI exits 2 and names **`anchor review --promote`** —
+`--list` lists. Interactive non-JSON review prints the critic (or
+`critic not delegated: …`) on stdout before `Decision for …`. `--no-delegate`
+skips the chat (still prints the skip line before the survey). Empty queue with
+integration ahead of mainline: the CLI exits 2 and names **`anchor review --promote`** —
 never auto-promote; the operator must pass `--promote`.
 This skill **embeds** an AI critic pass; it is not a separate “code review any
 diff” product. For ad-hoc uncommitted/PR review outside these modes, use the

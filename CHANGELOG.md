@@ -20,6 +20,8 @@ Newest first.
 
 ### Fixed
 
+- **Interactive `anchor review` shows the critic (or skip reason) on stdout before the decision prompt.** A `NotDelegated` skip and `--no-delegate` print `critic not delegated: …` above `Decision for …` instead of only after the survey. Success banners use the same stream as `input()`, so a stdout-only terminal still sees the verdict.
+
 - **`anchor work --run` skips chats when the feature branch already has the plan files.** If `integration...HEAD` already lists the Steps Touches paths and the worktree is clean, orchestrate records `already-present` instead of a 0-ok NVIDIA `--run`. `--force-run` still dispatches.
 
 - **Executor apply keeps one form on overlap.** A whole-file fence plus a unified diff for the same path applies the diff. Overlapping hunks in one file apply the first non-overlapping set instead of `ApplyError` / escalate.
