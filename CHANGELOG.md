@@ -8,6 +8,8 @@ Newest first.
 
 ### Added
 
+- **`anchor work --run` auto-resumes remote give-up.** FORMAT/NOOP 0-ok and a missing executor (timeout / unreachable) retry the same claimed plan up to 5 `orchestrate.py` invocations. `failed-scope` / `failed-role` / `refused-fit` stop immediately. Opt out with `--no-resume` or `ANCHOR_WORK_RESUME=0`. Inner per-task `MAX_ATTEMPTS` and executor failover are unchanged.
+
 - **Colleague push-back, product-research nudge, and Docusaurus-by-default onboarding.** Mythos-core **rule 16** pushes back once on a materially sub-par path (named concern + a concrete better alternative; the operator's next call is final). **Rule 17** suggests a practicality/competition/marketability/difficulty research pass once per product-dev project or major feature (never unsolicited execution; skip internal/infra/doctrine). `/anchor` suggests Docusaurus with `@docusaurus/theme-mermaid` when the target has no docs-site markers, and never auto-creates one.
 
 - **`anchor watch` lifecycle daemon.** `anchor watch` (alias `anchor --watch`) ff-pulls integration, works one ready plan, and critics one `review-needed/` plan every 10 minutes and on `.plans/` inotify. Default argv does not merge. `--land` FF-merges critic ACCEPT; `--promote` / `--release` / `--push` are standing flags with existing gates. `fleet-watch` `loop=watch` emits this verb; default emit stays `work_once --watch`. MCP does not expose watch land/promote/release.

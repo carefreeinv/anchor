@@ -481,6 +481,65 @@ def test_work_run_interactive_exit_2_stays_in_progress(project, monkeypatch):
     assert "Run `anchor work f1` to resume Plan: f1." in doc
 
 
+def test_work_run_format_noop_resumes_until_ok(project, monkeypatch, tmp_path):
+    import work_once
+
+    seq = [2, 2, 0]
+    calls: list[int] = []
+    payload = {
+        "results": [
+            {"status": "failed-noop", "history": ["FORMAT: missing footer"]},
+            {"status": "escalate", "history": ["NOOP: x"]},
+        ]
+    }
+
+    def fake(_dest, extra):
+        i = len(calls)
+        calls.append(1)
+        code = seq[i]
+        if "--out" in extra:
+            p = Path(extra[extra.index("--out") + 1])
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(payload if code else {"results": [{"status": "ok"}]}))
+        return code
+
+    monkeypatch.setattr(work_once, "run_orchestrate", fake)
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 0 and calls == [1, 1, 1]
+    assert doc["result"]["plan"] == "review-needed/f1.md"
+
+
+def test_work_run_no_resume_stops_after_one_give_up(project, monkeypatch):
+    import work_once
+
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        calls.append(1)
+        if "--out" in extra:
+            p = Path(extra[extra.index("--out") + 1])
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({
+                "results": [{"status": "failed-noop", "history": ["FORMAT: x"]}],
+            }))
+        return 2
+
+    monkeypatch.setattr(work_once, "run_orchestrate", fake)
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    write(project, "features", "f1")
+    code, _doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--no-resume"],
+        interactive=True,
+    )
+    assert code == 2 and calls == [1]
+    assert (project / ".plans" / "in-progress" / "f1.md").is_file()
+
+
 def test_work_run_interactive_no_finish_keeps_lease(project, monkeypatch):
     import work_once
 

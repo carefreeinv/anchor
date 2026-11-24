@@ -43,9 +43,11 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import plan_store
@@ -287,6 +289,134 @@ def run_orchestrate(plan_path: Path, extra: list[str]) -> int:
     cmd = [sys.executable, str(script), "--plan-file", str(plan_path), *extra]
     print(f"[work_once] running: {' '.join(cmd)}", file=sys.stderr)
     return subprocess.call(cmd)
+
+
+RESUME_CAP = 5
+CLASS_OK = "ok"
+CLASS_REMOTE = "remote-give-up"
+CLASS_HARD = "hard-stop"
+CLASS_OTHER = "other"
+_HARD_STOP_STATUSES = frozenset({"failed-scope", "failed-role", "refused-fit"})
+_GIVE_UP_STATUSES = frozenset({"escalate", "failed-noop", "hold", "human-report"})
+_NO_HEALTHY = "No healthy endpoint for role 'executor'"
+
+
+def resume_enabled(no_resume: bool = False, env: dict[str, str] | None = None) -> bool:
+    """False when ``--no-resume`` or ``ANCHOR_WORK_RESUME=0``."""
+    if no_resume:
+        return False
+    raw = (env if env is not None else os.environ).get("ANCHOR_WORK_RESUME", "1")
+    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _history_lines(results: list) -> list[str]:
+    lines: list[str] = []
+    for rec in results:
+        hist = rec.get("history") or []
+        if isinstance(hist, str):
+            lines.append(hist)
+        else:
+            lines.extend(str(item) for item in hist)
+    return lines
+
+
+def classify_orchestrate_run(
+    payload: dict | None, *, exit_code: int, stderr: str = ""
+) -> str:
+    """Same-issue class for an outer ``run_orchestrate`` attempt.
+
+    FORMAT/NOOP 0-ok and a missing executor (timeout / unreachable) are
+    ``remote-give-up``. ``failed-scope`` / ``failed-role`` / ``refused-fit``
+    are ``hard-stop``. Exit 0 is ``ok``.
+    """
+    if exit_code == 0:
+        return CLASS_OK
+    err = stderr or ""
+    if payload is None:
+        if _NO_HEALTHY in err or exit_code == 2:
+            return CLASS_REMOTE
+        return CLASS_OTHER
+    results = list(payload.get("results") or [])
+    statuses = [str(r.get("status") or "") for r in results]
+    if any(s in _HARD_STOP_STATUSES for s in statuses):
+        return CLASS_HARD
+    ok = sum(1 for s in statuses if s == "ok")
+    hist = _history_lines(results)
+    fmt_noop = any(h.startswith("FORMAT:") or h.startswith("NOOP:") for h in hist)
+    give = (
+        exit_code == 2
+        and ok == 0
+        and bool(statuses)
+        and (all(s in _GIVE_UP_STATUSES for s in statuses) or fmt_noop)
+    )
+    if give:
+        return CLASS_REMOTE
+    if _NO_HEALTHY in err:
+        return CLASS_REMOTE
+    return CLASS_OTHER
+
+
+def load_run_json(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _strip_out(extra: list[str]) -> list[str]:
+    out: list[str] = []
+    skip = False
+    for tok in extra:
+        if skip:
+            skip = False
+            continue
+        if tok == "--out":
+            skip = True
+            continue
+        out.append(tok)
+    return out
+
+
+def run_orchestrate_with_resume(
+    run_fn,
+    dest: Path,
+    extra: list[str],
+    *,
+    resume: bool = True,
+    cap: int = RESUME_CAP,
+    out_dir: Path | None = None,
+) -> int:
+    """Call ``run_fn`` up to ``cap`` times on the same remote-give-up class."""
+    extra = _strip_out(list(extra or []))
+    if not resume or cap <= 1:
+        return int(run_fn(dest, extra))
+    attempt_dir = Path(out_dir) if out_dir is not None else Path(
+        tempfile.mkdtemp(prefix="anchor-resume-")
+    )
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+    last_code = 2
+    first_class: str | None = None
+    for i in range(cap):
+        out_path = attempt_dir / f"orchestration_run.resume-{i + 1}.json"
+        extra_i = extra + ["--out", str(out_path)]
+        last_code = int(run_fn(dest, extra_i))
+        payload = load_run_json(out_path) if out_path.is_file() else None
+        klass = classify_orchestrate_run(payload, exit_code=last_code)
+        if last_code == 0 or klass == CLASS_OK:
+            return 0
+        if klass != CLASS_REMOTE:
+            return last_code
+        if first_class is None:
+            first_class = klass
+        elif klass != first_class:
+            return last_code
+        if i + 1 < cap:
+            print(
+                f"[work] remote give-up; resume {i + 2}/{cap}",
+                file=sys.stderr,
+            )
+    return last_code
 
 
 def _in_progress_rel(
@@ -620,6 +750,12 @@ def main(argv: list[str] | None = None) -> int:
         help="with --run, skip commit-prep + feature-branch commit (apply-only)",
     )
     ap.add_argument(
+        "--no-resume",
+        action="store_true",
+        help="do not retry orchestrate after a FORMAT/NOOP or remote-give-up "
+             "(also ANCHOR_WORK_RESUME=0)",
+    )
+    ap.add_argument(
         "--release",
         metavar="PLAN_REL",
         help="release lease for plan rel (e.g. in-progress/foo.md) and exit",
@@ -898,7 +1034,12 @@ def _one_claim(root: Path, plans_root: Path, worker, args) -> tuple[int, int]:
                 i = extra.index("--worktree")
                 if i + 1 < len(extra):
                     worktree_path = Path(extra[i + 1])
-        code = run_orchestrate(plan_path, extra)
+        code = run_orchestrate_with_resume(
+            run_orchestrate,
+            plan_path,
+            extra,
+            resume=resume_enabled(bool(getattr(args, "no_resume", False))),
+        )
         if code != 0:
             print(
                 f"[work_once] orchestrate exit {code}; lease left on plan "

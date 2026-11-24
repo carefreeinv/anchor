@@ -1,4 +1,5 @@
 import argparse
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -816,6 +817,140 @@ def test_once_without_run_flag_still_orchestrates(tmp_path, monkeypatch):
     ])
     assert code == 0
     assert called == [1]
+    assert (root / ".plans" / "review-needed" / "a.md").is_file()
+
+
+def _write_out(extra, payload: dict) -> None:
+    if "--out" not in extra:
+        return
+    path = Path(extra[extra.index("--out") + 1])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _fmt_payload() -> dict:
+    return {
+        "time": "2026-11-23T16:37:47",
+        "results": [
+            {"status": "failed-noop", "history": ["NOOP: explore-only"]},
+            {"status": "failed-noop", "history": ["FORMAT: missing footer"]},
+            {"status": "escalate", "history": ["APPLY: missing file x"]},
+        ],
+    }
+
+
+def _scope_payload() -> dict:
+    return {"time": "t", "results": [{"status": "failed-scope", "history": []}]}
+
+
+def test_classify_format_noop_vs_failed_scope():
+    assert work_once.classify_orchestrate_run(
+        _fmt_payload(), exit_code=2
+    ) == work_once.CLASS_REMOTE
+    shuffled = _fmt_payload()
+    shuffled["results"] = list(reversed(shuffled["results"]))
+    shuffled["results"][0]["status"] = "escalate"
+    assert work_once.classify_orchestrate_run(
+        shuffled, exit_code=2
+    ) == work_once.CLASS_REMOTE
+    assert work_once.classify_orchestrate_run(
+        _scope_payload(), exit_code=2
+    ) == work_once.CLASS_HARD
+    assert work_once.classify_orchestrate_run(
+        None, exit_code=2, stderr="No healthy endpoint for role 'executor'"
+    ) == work_once.CLASS_REMOTE
+    assert work_once.classify_orchestrate_run(None, exit_code=0) == work_once.CLASS_OK
+
+
+def test_resume_loop_succeeds_on_attempt_3(tmp_path):
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    calls: list[int] = []
+    seq = [2, 2, 0]
+
+    def fake(_dest, extra):
+        i = len(calls)
+        calls.append(1)
+        code = seq[i]
+        _write_out(extra, _fmt_payload() if code != 0 else {"results": [{"status": "ok"}]})
+        return code
+
+    code = work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=True, out_dir=tmp_path / "runs"
+    )
+    assert code == 0 and calls == [1, 1, 1]
+
+
+def test_resume_loop_caps_at_five(tmp_path):
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        calls.append(1)
+        _write_out(extra, _fmt_payload())
+        return 2
+
+    code = work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=True, out_dir=tmp_path / "runs"
+    )
+    assert code == 2 and len(calls) == 5
+
+
+def test_resume_loop_does_not_retry_failed_scope(tmp_path):
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        calls.append(1)
+        _write_out(extra, _scope_payload())
+        return 2
+
+    code = work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=True, out_dir=tmp_path / "runs"
+    )
+    assert code == 2 and calls == [1]
+
+
+def test_no_resume_flag_is_one_call(tmp_path):
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        calls.append(1)
+        _write_out(extra, _fmt_payload())
+        return 2
+
+    code = work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=False, out_dir=tmp_path / "runs"
+    )
+    assert code == 2 and calls == [1]
+
+
+def test_work_once_run_resumes_then_parks(tmp_path, monkeypatch):
+    root = _root(tmp_path)
+    (root / ".plans" / "review-needed").mkdir()
+    _plan(root / ".plans" / "features" / "a.md", preferred="mid")
+    seq = [2, 2, 0]
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        i = len(calls)
+        calls.append(1)
+        code = seq[i]
+        _write_out(extra, _fmt_payload() if code else {"results": [{"status": "ok"}]})
+        return code
+
+    monkeypatch.setattr(work_once, "run_orchestrate", fake)
+    from plan_finish_gate import FinishGate
+    monkeypatch.setattr(work_once, "check_finish", lambda *a, **k: FinishGate(True, "test"))
+    code = work_once.main([
+        "--root", str(root), "--once", "--slug", "a", "--run",
+        "--tier", "mid", "--agent-id", "t", "--no-fit-check",
+    ])
+    assert code == 0 and calls == [1, 1, 1]
     assert (root / ".plans" / "review-needed" / "a.md").is_file()
 
 

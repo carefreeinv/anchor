@@ -242,6 +242,7 @@ class WorkClaimParams:
     run: bool = False
     no_finish: bool = False
     no_commit: bool = False
+    no_resume: bool = False
     tier: str | None = None
     model: str | None = None
     effort: str | None = None
@@ -771,12 +772,23 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
             res.notes.append("execute skipped: no orchestrate hook on this transport")
             res.need("execute", NEEDS_MODEL, detail)
             return res
-        from work_once import orchestrate_identity_args, orchestrate_worktree_args, plan_slug
+        from work_once import (
+            orchestrate_identity_args,
+            orchestrate_worktree_args,
+            plan_slug,
+            resume_enabled,
+            run_orchestrate_with_resume,
+        )
 
         extra = orchestrate_identity_args(params)
         slug = (ref.slug if ref else None) or params.slug or plan_slug(dest)
         extra = extra + orchestrate_worktree_args(params.root, ctx.agent_id, slug)
-        code = ctx.run_orchestrate(dest, extra)
+        code = run_orchestrate_with_resume(
+            ctx.run_orchestrate,
+            dest,
+            extra,
+            resume=resume_enabled(bool(params.no_resume)),
+        )
         res.data["orchestrate_exit"] = code
         if code != 0:
             res.exit_code = EXIT_ERROR

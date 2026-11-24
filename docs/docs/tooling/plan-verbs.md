@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ cf7432fd5ea47179ee13b05bc295fc4b000b1026 -->
+<!-- synced-from: anchor/cli.md @ 3a017ae629b216267265613b72596bf615f89ab7 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -48,7 +48,7 @@ anchor --watch --endpoint <nick>        # same verb; 10m loop
 
 Each `work` / `review` / `draft` run prints one next command: `Run \`anchor …\` to …` (same sentence in JSON `pending[].detail`). Claim-only work names `anchor work --finish &lt;slug&gt;`; a finish or `--run` that parks names `anchor review &lt;slug&gt;`; a failed `--run` names `anchor work &lt;slug&gt;` to resume; draft create names `anchor draft --promote &lt;slug&gt;`; promote names `anchor work &lt;slug&gt;`.
 
-`--run` is the default for `anchor work` (interactive **and** headless). Exit 0 **commit-preps** (tests + optional CHANGELOG nudge) and, on green, makes one product commit on `feature/<slug>` before parking in `review-needed/` unless `--no-finish`. Prep red leaves the plan in `in-progress/` (no commit, non-zero exit). `--no-commit` keeps apply-only. Empty `review-needed/` with integration ahead of mainline: `anchor review` exits 2 and names `anchor review --promote`. `--root` if cwd has no `.plans/`. Overlay nicks in the primary checkout `var/endpoints.local.yaml` apply when orchestrate `--worktree` is a linked worktree (home overlay, then primary `var/`, then worktree `var/` last). Skills (`/work`, `/review`, `/draft`) prefer
+`--run` is the default for `anchor work` (interactive **and** headless). Exit 0 **commit-preps** (tests + optional CHANGELOG nudge) and, on green, makes one product commit on `feature/<slug>` before parking in `review-needed/` unless `--no-finish`. Prep red leaves the plan in `in-progress/` (no commit, non-zero exit). `--no-commit` keeps apply-only. A FORMAT/NOOP 0-ok pass or a missing executor (timeout / unreachable) **auto-resumes** the same claimed plan up to 5 `orchestrate.py` invocations; `failed-scope` / role / fit stop immediately. `--no-resume` or `ANCHOR_WORK_RESUME=0` restores a single attempt. Empty `review-needed/` with integration ahead of mainline: `anchor review` exits 2 and names `anchor review --promote`. `--root` if cwd has no `.plans/`. Overlay nicks in the primary checkout `var/endpoints.local.yaml` apply when orchestrate `--worktree` is a linked worktree (home overlay, then primary `var/`, then worktree `var/` last). Skills (`/work`, `/review`, `/draft`) prefer
 these verbs when `anchor` answered once this session.
 
 Implementation: verb logic lives in `scripts/anchor_ops.py` (a typed operations
@@ -323,8 +323,8 @@ usage: anchor work [-h] [--root ROOT] [--json] [--non-interactive] [--list]
                    [--agent-id AGENT_ID] [--tier TIER] [--model MODEL]
                    [--effort EFFORT] [--endpoint ENDPOINT]
                    [--registry REGISTRY] [--no-fit-check] [--run] [--no-run]
-                   [--no-finish] [--no-commit] [--heartbeat SLUG]
-                   [--finish SLUG] [--return SLUG]
+                   [--no-finish] [--no-commit] [--no-resume]
+                   [--heartbeat SLUG] [--finish SLUG] [--return SLUG]
                    [slug]
 
 positional arguments:
@@ -351,6 +351,8 @@ options:
   --no-finish          with --run, leave the plan in in-progress/ even when
                        orchestrate exits 0
   --no-commit          with --run, skip commit-prep + feature-branch commit
+  --no-resume          do not retry orchestrate after FORMAT/NOOP or remote
+                       give-up (also ANCHOR_WORK_RESUME=0)
   --heartbeat SLUG     extend your lease on SLUG
   --finish SLUG        your in-progress SLUG → review-needed/
   --return SLUG        release your in-progress SLUG back to its ready lane

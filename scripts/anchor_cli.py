@@ -331,6 +331,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "orchestrate exits 0")
     p.add_argument("--no-commit", action="store_true",
                    help="with --run, skip commit-prep + feature-branch commit")
+    p.add_argument("--no-resume", action="store_true",
+                   help="do not retry orchestrate after FORMAT/NOOP or remote "
+                        "give-up (also ANCHOR_WORK_RESUME=0)")
     p.add_argument("--heartbeat", metavar="SLUG", help="extend your lease on SLUG")
     p.add_argument("--finish", metavar="SLUG", help="your in-progress SLUG → review-needed/")
     p.add_argument("--return", dest="return_ready", metavar="SLUG",
@@ -551,7 +554,8 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
         return run("work.claim", WorkClaimParams(
             root=args.root, slug=args.slug, no_fit_check=args.no_fit_check,
             run=not args.no_run, no_finish=args.no_finish,
-            no_commit=getattr(args, "no_commit", False), **worker,
+            no_commit=getattr(args, "no_commit", False),
+            no_resume=getattr(args, "no_resume", False), **worker,
         ), answers, ctx)
     if verb == "models":
         if args.list or args.action == "list" or not args.alias:
