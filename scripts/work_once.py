@@ -261,10 +261,12 @@ def orchestrate_worktree_args(
     path: Path | None = None
     if agent_id:
         try:
-            from worktree_for_agent import ensure_worktree
+            from worktree_for_agent import DirtyWorktreeError, ensure_worktree
 
             rec = ensure_worktree(Path(root), agent_id, slug=slug)
             path = Path(rec.path)
+        except DirtyWorktreeError:
+            raise
         except Exception as exc:  # noqa: BLE001 — WorktreeError or missing git
             print(
                 f"[work_once] worktree ensure skipped: {exc}",
@@ -1029,7 +1031,17 @@ def _one_claim(root: Path, plans_root: Path, worker, args) -> tuple[int, int]:
                 return 2, 1
         extra = orchestrate_identity_args(args) + extra
         if "--worktree" not in extra:
-            extra = extra + orchestrate_worktree_args(root, args.agent_id, slug)
+            from worktree_for_agent import DirtyWorktreeError
+
+            try:
+                extra = extra + orchestrate_worktree_args(root, args.agent_id, slug)
+            except DirtyWorktreeError as exc:
+                print(
+                    f"[work_once] refuse --run: {exc}\n"
+                    f"[work_once] plan stays in in-progress/; lease left on plan",
+                    file=sys.stderr,
+                )
+                return 2, 1
             if "--worktree" in extra:
                 i = extra.index("--worktree")
                 if i + 1 < len(extra):

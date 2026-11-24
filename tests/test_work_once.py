@@ -994,3 +994,16 @@ def test_nick_effort_applies_unless_cli_effort_wins(tmp_path):
     ns.effort = "high"
     w2 = work_once.resolve_worker(ns)
     assert w2.tier == "reasoner"  # CLI --effort wins
+
+
+def test_orchestrate_worktree_args_propagates_dirty_refusal(monkeypatch, tmp_path: Path):
+    import worktree_for_agent
+
+    def boom(*a, **k):
+        raise worktree_for_agent.DirtyWorktreeError("dirty")
+
+    monkeypatch.setattr(worktree_for_agent, "ensure_worktree", boom)
+    import pytest
+
+    with pytest.raises(worktree_for_agent.DirtyWorktreeError):
+        work_once.orchestrate_worktree_args(tmp_path, "agent-a", "slug")

@@ -20,6 +20,8 @@ Newest first.
 
 ### Changed
 
+- **A per-agent worktree refuses to switch `feature/<slug>` while dirty.** `ensure_worktree` raises `DirtyWorktreeError` (naming both branches and the dirty paths, untracked included) instead of checking the next slug out on top of the last plan's uncommitted files; nothing is stashed or reset. `anchor work --run` surfaces it and the plan stays in `in-progress/`. Resuming the same slug with a dirty tree still works.
+
 - **Skills file a bug and fall back when a CLI verb fails at runtime.** `/work`, `/review`, `/draft`, and `/release` (Claude commands and Grok skills) treat crash, empty critic, hang, unexpected exit 2, or critic-not-delegated as a runtime failure: they write `.plans/bugs/<slug>.local.md` and immediately continue with in-session logic. Idle/usage (empty queue, missing slug) does not file. Standing rules in `CLAUDE.md` / `GROK.md` say the same.
 
 - **Headless `--run` / `--delegate` start a model.** `anchor work --run` and `anchor review --delegate` run orchestrate / the critic with JSON or `--non-interactive`. Missing registry on `--run` is exit 2 (no silent ignore). `--no-run` still claims without a model. Approve remains operator (exit 3 without a decision flag). `work_once.py --run` is the fallback when `anchor` is missing.

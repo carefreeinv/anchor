@@ -46,6 +46,10 @@ class WorktreeError(Exception):
     """User-facing failure (missing git, no trunk, etc.)."""
 
 
+class DirtyWorktreeError(WorktreeError):
+    """Switching feature branches would carry uncommitted files onto the next slug."""
+
+
 @dataclass
 class WorktreeRecord:
     agent_id: str
@@ -321,6 +325,17 @@ def _worktree_path_for_branch(project: Path, branch: str) -> Path | None:
     return None
 
 
+def _dirty_paths(path: Path) -> list[str]:
+    """Porcelain status lines (tracked changes and untracked files) under ``path``."""
+    r = _run(["git", "status", "--porcelain"], cwd=path, check=False)
+    return [ln for ln in (r.stdout or "").splitlines() if ln.strip()]
+
+
+def _current_branch(path: Path) -> str:
+    r = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=path, check=False)
+    return (r.stdout or "").strip()
+
+
 def feature_branch_name(slug: str) -> str:
     s = re.sub(r"[^a-zA-Z0-9._/-]+", "-", slug.strip())
     s = s.strip("/-") or "work"
@@ -430,6 +445,17 @@ def ensure_worktree(
         # Create/switch feature branch inside the worktree
         if not _ref_exists(project, feat):
             _run(["git", "branch", feat, integration], cwd=project)
+        previous = _current_branch(path)
+        if previous != feat:
+            dirty = _dirty_paths(path)
+            if dirty:
+                shown = "\n  ".join(dirty[:20])
+                more = f"\n  ... and {len(dirty) - 20} more" if len(dirty) > 20 else ""
+                raise DirtyWorktreeError(
+                    f"worktree {path} is dirty on {previous!r}; refusing to "
+                    f"check out {feat!r} on top of it (files left intact). "
+                    f"Commit or discard them, then retry:\n  {shown}{more}"
+                )
         r = _run(
             ["git", "checkout", feat],
             cwd=path,
