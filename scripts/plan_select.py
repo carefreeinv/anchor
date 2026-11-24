@@ -145,6 +145,10 @@ RELEASE_RE = re.compile(r"^\s*-\s*\*\*Release:\*\*\s*(\S+)", re.MULTILINE | re.I
 # ...` in prose. A bracket/paren/space means "not a slug," not "not tagged."
 _RELEASE_SLUG_SHAPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _RELEASE_NONE_TOKENS = frozenset({"none", "n/a", "-", "nil", "null"})
+# Header/detail tokens that mean "no dependencies", including a trailing
+# period (`none.`) or a bare `No` bullet that DEPENDS_BULLET_RE otherwise
+# treats as a slug. Hyphenated slugs such as `no-empty-work-…` stay slugs.
+_DEPENDS_NONE_TOKENS = frozenset({"none", "n/a", "-", "nil", "null", "no"})
 
 
 def parse_release_field(text: str) -> str | None:
@@ -302,18 +306,24 @@ def parse_title(text: str, fallback: str) -> str:
     return m.group(1).strip() if m else fallback
 
 
+def _depends_token(raw: str) -> str:
+    """Strip fences and trailing sentence punctuation from a Depends-on token."""
+    return raw.strip().strip("`").strip().rstrip(".,;:")
+
+
 def parse_depends_on(text: str) -> list[str]:
     """Parse Depends on header and optional ## Depends on detail bullets → slugs."""
     slugs: list[str] = []
     seen: set[str] = set()
 
     def _add(raw: str) -> None:
-        s = raw.strip().strip("`").strip()
-        if not s or s.lower() in {"none", "n/a", "-", "nil", "null"}:
+        s = _depends_token(raw)
+        if not s or s.lower() in _DEPENDS_NONE_TOKENS:
             return
         # header may be "slug — note" or "slug (note)"
-        s = re.split(r"\s+[—–-]\s+|\s+\(", s, maxsplit=1)[0].strip().strip("`")
-        if not s or s.lower() in {"none", "n/a"}:
+        s = re.split(r"\s+[—–-]\s+|\s+\(", s, maxsplit=1)[0]
+        s = _depends_token(s)
+        if not s or s.lower() in _DEPENDS_NONE_TOKENS:
             return
         # drop path prefixes if someone wrote features/foo
         if "/" in s:

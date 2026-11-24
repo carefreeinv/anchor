@@ -54,6 +54,26 @@ def test_parse_depends_none():
     assert parse_depends_on("- **Depends on:** n/a\n") == []
 
 
+def test_parse_depends_none_trailing_period_and_no_bullet():
+    """Incident cli-fail-work-review-auto-needs-work-on-revise: `none.` and `No`."""
+    assert parse_depends_on("- **Depends on:** none.\n") == []
+    assert parse_depends_on("- **Depends on:** None.\n") == []
+    assert parse_depends_on("- **Depends on:** No\n") == []
+    text = (
+        "- **Depends on:** none.\n\n"
+        "## Depends on (detail)\n"
+        "- No.\n"
+        "- `foo` — real blocker\n"
+    )
+    deps = parse_depends_on(text)
+    assert "none" not in {d.lower() for d in deps}
+    assert "no" not in {d.lower() for d in deps}
+    assert "foo" in deps
+    assert parse_depends_on("- **Depends on:** no-empty-work-to-review-needed\n") == [
+        "no-empty-work-to-review-needed"
+    ]
+
+
 def test_unmet_when_dependency_still_open(tmp_path):
     plans = _tree(tmp_path)
     _write(plans / "features" / "base.md", slug="base", goal="Build base API")

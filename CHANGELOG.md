@@ -20,6 +20,8 @@ Newest first.
 
 ### Fixed
 
+- **`Depends on: none.` is not an unmet dependency.** `parse_depends_on` strips trailing `. , ; :` and treats `none` / `n/a` / `nil` / `null` / `no` as empty, so a period after `none` or a `No` detail bullet no longer blocks `anchor work` claim. Hyphenated slugs that start with `no-` still count.
+
 - **Interactive `anchor review` shows the critic (or skip reason) on stdout before the decision prompt.** A `NotDelegated` skip and `--no-delegate` print `critic not delegated: …` above `Decision for …` instead of only after the survey. Success banners use the same stream as `input()`, so a stdout-only terminal still sees the verdict.
 
 - **`anchor work --run` skips chats when the feature branch already has the plan files.** If `integration...HEAD` already lists the Steps Touches paths and the worktree is clean, orchestrate records `already-present` instead of a 0-ok NVIDIA `--run`. `--force-run` still dispatches.
