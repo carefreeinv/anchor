@@ -240,3 +240,43 @@ def test_apply_overlapping_hunks_in_one_file_keeps_first(tmp_path: Path):
 
 def test_reply_has_applyable_true_on_overlap():
     assert reply_has_applyable(OVERLAP) is True
+
+
+def test_whole_file_equal_size_replace_kept(tmp_path: Path):
+    dest = tmp_path / "src" / "mod.py"
+    dest.parent.mkdir()
+    dest.write_text("old = 1\n", encoding="utf-8")
+    apply_reply("```src/mod.py\nnew = 2\n```\n", tmp_path)
+    assert dest.read_text(encoding="utf-8") == "new = 2\n"
+
+
+def test_whole_file_refuses_cli_md_shaped_shrink(tmp_path: Path):
+    dest = tmp_path / "anchor" / "cli.md"
+    dest.parent.mkdir()
+    original = "# CLI\n\n" + "\n".join(f"line {i} of the contract." for i in range(200)) + "\n"
+    dest.write_text(original, encoding="utf-8")
+    stub = (
+        "```anchor/cli.md\n"
+        "# commit prep then park\n\n"
+        + "\n".join(f"stub {i}" for i in range(28))
+        + "\n```\n"
+    )
+    with pytest.raises(ApplyError, match="catastrophic replace"):
+        apply_reply(stub, tmp_path)
+    assert dest.read_text(encoding="utf-8") == original
+
+
+def test_whole_file_create_still_works(tmp_path: Path):
+    apply_reply("```new/thing.py\nprint(1)\n```\n", tmp_path)
+    assert (tmp_path / "new" / "thing.py").read_text(encoding="utf-8") == "print(1)\n"
+
+
+def test_whole_file_refuses_missing_first_heading(tmp_path: Path):
+    dest = tmp_path / "docs.md"
+    body = "# Title\n\n" + ("paragraph\n" * 80)
+    dest.write_text(body, encoding="utf-8")
+    replacement = "Intro\n\n" + ("paragraph\n" * 80)
+    reply = "```docs.md\n" + replacement + "```\n"
+    with pytest.raises(ApplyError, match="first heading"):
+        apply_reply(reply, tmp_path)
+    assert dest.read_text(encoding="utf-8") == body

@@ -38,6 +38,49 @@ class ApplyError(ValueError):
     """Rejected patch: parse error, overlap, path escape, or role deny."""
 
 
+_CATASTROPHIC_SHRINK = 0.5
+_CATASTROPHIC_LINE_FLOOR = 40
+_FIRST_HEADING_RE = re.compile(r"(?m)^#{1,6}\s+(.+?)\s*$")
+
+
+def _first_heading(text: str) -> str | None:
+    m = _FIRST_HEADING_RE.search(text or "")
+    return m.group(1).strip() if m else None
+
+
+def catastrophic_replace_reason(path: str, old: str, new: str) -> str | None:
+    """Why a whole-file fence must not overwrite ``path``, or None if ok.
+
+    Existing files only. New files (caller has no ``old``) skip this.
+    Conservative: <50% of current bytes, or below a ~40-line floor when the
+    original is longer than that floor, or the original's first ATX heading
+    disappeared.
+    """
+    old_b, new_b = len(old.encode("utf-8")), len(new.encode("utf-8"))
+    old_n, new_n = len(old.splitlines()), len(new.splitlines())
+    if old_b > 0 and new_b < _CATASTROPHIC_SHRINK * old_b:
+        return (
+            f"catastrophic replace of {path}: "
+            f"{new_b} bytes is under 50% of {old_b}"
+        )
+    if old_n > _CATASTROPHIC_LINE_FLOOR and new_n < _CATASTROPHIC_LINE_FLOOR:
+        return (
+            f"catastrophic replace of {path}: "
+            f"{new_n} lines is below the {_CATASTROPHIC_LINE_FLOOR}-line floor "
+            f"(had {old_n})"
+        )
+    heading = _first_heading(old)
+    if heading and not re.search(
+        rf"(?m)^#{{1,6}}\s+{re.escape(heading)}\s*$",
+        new,
+    ):
+        return (
+            f"catastrophic replace of {path}: "
+            f"first heading {heading!r} is gone"
+        )
+    return None
+
+
 class NoApplyableHunks(ApplyError):
     """Reply contained no unified-diff hunks."""
 
@@ -376,6 +419,11 @@ def apply_reply(
         if p.whole_body is not None:
             if "\0" in p.whole_body:
                 raise ApplyError(f"binary body refused for {p.path}")
+            if dest.is_file():
+                old = dest.read_text(encoding="utf-8")
+                reason = catastrophic_replace_reason(p.path, old, p.whole_body)
+                if reason:
+                    raise ApplyError(reason)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(p.whole_body, encoding="utf-8")
             written.append(p.path)
