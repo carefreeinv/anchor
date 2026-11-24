@@ -7,7 +7,8 @@ sidebar_label: Overview
 
 Day-to-day plan work is **`anchor work`**, **`anchor review`**, and
 **`anchor draft "<desc>"`** when `anchor` is on PATH. Slash commands below are
-the in-harness adapters (probe the CLI once this session; last-known-good wins).
+the in-harness adapters (probe the CLI once this session; last-known-good wins;
+runtime CLI failure files a `.plans/bugs/` plan and falls back in-session).
 Same idea on Claude Code and Grok Build; install paths differ.
 
 ## Where each skill is best used

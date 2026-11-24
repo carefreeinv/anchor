@@ -25,9 +25,19 @@ requests promote.
 
 Probe **once**: `command -v anchor` (or `./bin/anchor`) **and** `anchor draft --help`.
 Success → list/create/promote are **owned by the CLI** for the rest of the session.
-Do not re-probe every turn. First failure → `ls .plans/drafts` / in-session write;
-mention `/install-anchor`. Last-known-good this session wins over walking
+Do not re-probe every turn. Last-known-good this session wins over walking
 `.plans/drafts/` by hand.
+
+**Runtime failure** of that verb (crash, traceback, unexpected exit 2, rejected
+planner body after retries, hang the operator kills) is **not** idle/usage
+(empty drafts, missing slug — those stay as reported). On a runtime failure:
+(1) file `.plans/bugs/<slug>.local.md` (verb, argv, error, date) from the plan
+template — prefer `python scripts/incident_plan.py` when that module exists;
+skip if already working a `cli-fail-*` plan or `ANCHOR_NO_INCIDENT_PLANS=1`;
+(2) drop CLI ownership of **that verb** for the rest of this session; (3) fall
+back **immediately** to `ls .plans/drafts` / in-session write. Do not wait for
+the operator to say “do it yourself.” Mention `/install-anchor` if the binary
+is missing.
 
 | Intent | argv |
 |--------|------|

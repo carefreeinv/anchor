@@ -34,7 +34,19 @@ required; never auto-promote).
 
 Probe **once**: `command -v anchor` **and** `anchor review --help`. Success →
 list/critic owned by the CLI for the rest of the session. That CLI critic **is**
-the AI pass — do **not** also spawn a harness reviewer. First failure → §7.
+the AI pass — do **not** also spawn a harness reviewer.
+
+**Runtime failure** of that verb (crash, traceback, unexpected exit 2, empty
+critic / `finish_reason=length` with no verdict, hang the operator kills,
+`critic not delegated`) is **not** idle/usage (empty queue, missing slug,
+holder mismatch, promote-needed — those stay as reported). On a runtime
+failure: (1) file `.plans/bugs/<slug>.local.md` (verb, argv, plan slug, error,
+date) from the plan template — prefer `python scripts/incident_plan.py` when
+that module exists; skip if already working a `cli-fail-*` plan or
+`ANCHOR_NO_INCIDENT_PLANS=1`; (2) drop CLI ownership of **that verb** for the
+rest of this session; (3) fall back **immediately** to §7. Do not wait for the
+operator to say “do it yourself.” Mention `/install-anchor` if the binary is
+missing.
 
 | Intent | argv |
 |--------|------|
@@ -349,7 +361,8 @@ opinion. Dual ACCEPT is not a merge gate.
 
 **If `anchor` owns critic this session:** run `anchor review <slug>` (or bare
 `anchor review` when this command already picked the plan). Skip the spawn
-below.
+below. If that run is a **runtime failure** (CLI this session), file the bug,
+drop ownership, then follow **Else**.
 
 **Else:** run the critic in a **fresh context** (subagent / separate Task). The
 orchestrator of this session must **not** be the sole author of the verdict

@@ -45,8 +45,20 @@ platform’s code-review tools.
 Probe **once**: `command -v anchor` (or `./bin/anchor`) **and** `anchor review --help`.
 Success → list/delegate are **owned by the CLI** for the rest of the session.
 That CLI critic **is** the AI pass — do **not** also spawn a harness reviewer.
-Do not re-probe every turn. First failure → in-session critic (§7); mention `/install-anchor`.
-Last-known-good this session wins over re-implementing the critic prompt in chat.
+Do not re-probe every turn. Last-known-good this session wins over re-implementing
+the critic prompt in chat.
+
+**Runtime failure** of that verb (crash, traceback, unexpected exit 2, empty
+critic / `finish_reason=length` with no verdict, hang the operator kills,
+`critic not delegated`) is **not** idle/usage (empty queue, missing slug,
+holder mismatch, promote-needed — those stay as reported). On a runtime
+failure: (1) file `.plans/bugs/<slug>.local.md` (verb, argv, plan slug, error,
+date) from the plan template — prefer `python scripts/incident_plan.py` when
+that module exists; skip if already working a `cli-fail-*` plan or
+`ANCHOR_NO_INCIDENT_PLANS=1`; (2) drop CLI ownership of **that verb** for the
+rest of this session; (3) fall back **immediately** to in-session critic (§7).
+Do not wait for the operator to say “do it yourself.” Mention `/install-anchor`
+if the binary is missing.
 
 | Intent | argv |
 |--------|------|
@@ -357,7 +369,9 @@ survey stays authoritative.
 
 **If `anchor` owns critic this session** (probe succeeded): run
 `anchor review <slug>` (or bare `anchor review` when this skill already picked
-the plan). That Verdict is the AI pass. Skip the spawn below.
+the plan). That Verdict is the AI pass. Skip the spawn below. If that run is a
+**runtime failure** (CLI this session), file the bug, drop ownership, then
+follow **Else**.
 
 **Else** (CLI missing or the verb failed this session): **fresh context
 required.** Spawn a **read-only** reviewer subagent (`spawn_subagent`,

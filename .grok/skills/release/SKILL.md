@@ -35,8 +35,15 @@ version goes out.
 Probe **once**: `command -v anchor` **and** `anchor release --help`.
 Success → the unmerged report, dry-run, and ship are **owned by the CLI**
 (`anchor release --dry-run`, TTY `anchor release --yes`, TTY `anchor release --push`).
-Do not also merge. Headless never tags. First failure → this skill's in-session
-report + `/tag`; mention `/install-anchor`.
+Do not also merge. Headless never tags.
+
+**Runtime failure** of that verb (crash, traceback, unexpected exit 2, hang)
+is **not** idle/usage. On a runtime failure: file `.plans/bugs/<slug>.local.md`
+(verb, argv, error, date; prefer `python scripts/incident_plan.py` when
+present), drop CLI ownership of **that verb** this session, and fall back
+**immediately** to this skill's in-session report + `/tag`. Do not wait for
+the operator to say “do it yourself.” Mention `/install-anchor` if the binary
+is missing.
 
 ## Usage
 

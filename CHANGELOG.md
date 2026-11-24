@@ -20,6 +20,8 @@ Newest first.
 
 ### Changed
 
+- **Skills file a bug and fall back when a CLI verb fails at runtime.** `/work`, `/review`, `/draft`, and `/release` (Claude commands and Grok skills) treat crash, empty critic, hang, unexpected exit 2, or critic-not-delegated as a runtime failure: they write `.plans/bugs/<slug>.local.md` and immediately continue with in-session logic. Idle/usage (empty queue, missing slug) does not file. Standing rules in `CLAUDE.md` / `GROK.md` say the same.
+
 - **Headless `--run` / `--delegate` start a model.** `anchor work --run` and `anchor review --delegate` run orchestrate / the critic with JSON or `--non-interactive`. Missing registry on `--run` is exit 2 (no silent ignore). `--no-run` still claims without a model. Approve remains operator (exit 3 without a decision flag). `work_once.py --run` is the fallback when `anchor` is missing.
 
 ### Fixed
