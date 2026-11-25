@@ -11,6 +11,7 @@ import io
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import anchor_cli
@@ -2254,6 +2255,7 @@ def test_critic_hung_endpoint_fails_closed_within_bound(project, monkeypatch, tm
             return "## Verdict\nACCEPT"
 
     monkeypatch.setenv("ANCHOR_CRITIC_WALL_SECONDS", "0.2")
+    t0 = time.monotonic()
     write(project, "review-needed", "r1")
     reg = _stub_registry(monkeypatch, tmp_path, Ep(""))
     try:
@@ -2266,6 +2268,7 @@ def test_critic_hung_endpoint_fails_closed_within_bound(project, monkeypatch, tm
         gate.set()
     assert "critic" not in doc["result"]
     assert any("critic wait bound" in n for n in doc["notes"])
+    assert time.monotonic() - t0 < 3
 
 
 def test_critic_wall_seconds_env(monkeypatch):
@@ -2275,6 +2278,52 @@ def test_critic_wall_seconds_env(monkeypatch):
     assert anchor_cli.critic_wall_seconds() == 12.0
     monkeypatch.setenv("ANCHOR_CRITIC_WALL_SECONDS", "junk")
     assert anchor_cli.critic_wall_seconds() == anchor_cli.CRITIC_WALL_SECONDS
+    for bad in ("0", "-5"):
+        monkeypatch.setenv("ANCHOR_CRITIC_WALL_SECONDS", bad)
+        assert anchor_cli.critic_wall_seconds() == anchor_cli.CRITIC_WALL_SECONDS
+
+
+def test_critic_empty_retry_reply_keeps_revise_and_endpoint_name(
+    project, monkeypatch, tmp_path
+):
+    import anchor_client
+
+    class Ep(_StubEndpoint):
+        name = "retry-ep"
+
+        def chat(self, messages, **kw):
+            self.calls += 1
+            user = next(m["content"] for m in messages if m["role"] == "user")
+            if "was empty" in user:
+                return "## Verdict\nREVISE"
+            raise anchor_client.EmptyAssistantText("empty (finish_reason='length')")
+
+    _ep, critic = _critic_retry_run_with(project, monkeypatch, tmp_path, Ep(""))
+    assert critic["verdict"] == "REVISE"
+    assert critic["endpoint"] == "retry-ep"
+
+
+def test_critic_empty_non_last_slice_is_not_retried(project, monkeypatch, tmp_path):
+    import anchor_client
+    import anchor_ops
+
+    monkeypatch.setattr(anchor_ops, "diff_chunks", lambda _d: ["a", "b"])
+
+    class Ep(_StubEndpoint):
+        def chat(self, messages, **kw):
+            self.calls += 1
+            raise anchor_client.EmptyAssistantText("empty (finish_reason='length')")
+
+    ep = Ep("")
+    write(project, "review-needed", "r1")
+    reg = _stub_registry(monkeypatch, tmp_path, ep)
+    _code, doc = cli(
+        ["review", "r1", "--root", str(project), "--json", "--delegate",
+         "--critic-passes", "1", "--registry", str(reg)],
+        interactive=True, answers=["skip"],
+    )
+    assert "critic" not in doc["result"]
+    assert ep.calls <= 2  # thinking on + off for slice 1 only; no short retries
 
 
 def _stub_registry(monkeypatch, tmp_path, ep):

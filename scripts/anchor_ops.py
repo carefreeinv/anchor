@@ -1548,7 +1548,7 @@ def build_critic_user(
 
 def _empty_last_slice_retry(
     ctx: Ctx, params: ReviewParams, plan_body: str, first: NotDelegated, res: Result,
-) -> str:
+) -> tuple[str, str]:
     """Re-ask an empty last slice for a bare verdict; give up as not-delegated.
 
     A slice that still comes back empty after ``CRITIC_TRUNC_RETRIES`` short
@@ -1556,7 +1556,7 @@ def _empty_last_slice_retry(
     """
     for _ in range(CRITIC_TRUNC_RETRIES):
         try:
-            _name, out = _try_delegate(
+            name, out = _try_delegate(
                 ctx, endpoint=params.delegate or "auto", role="critic",
                 registry=params.registry,
                 user=build_truncated_verdict_user(plan_body, ""),
@@ -1567,7 +1567,7 @@ def _empty_last_slice_retry(
             continue
         if (out or "").strip():
             res.notes.append(f"critic last slice was empty; recovered by retry ({first})")
-            return out
+            return name, out
     raise first
 
 
@@ -1627,7 +1627,7 @@ def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -
                 except NotDelegated as exc:
                     if not (last and exc.empty):
                         raise
-                    out = _empty_last_slice_retry(
+                    name, out = _empty_last_slice_retry(
                         ctx, params, plan_body, exc, res,
                     )
                 pieces.append(out)
