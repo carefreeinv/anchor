@@ -733,6 +733,7 @@ def op_work_return(params: WorkSlugParams, _answers: Answers, ctx: Ctx) -> Resul
 def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Result:
     import argparse
 
+    from plan_select import lane_miss
     from work_once import pick_claim_one
 
     plans = plans_root(params.root)
@@ -763,6 +764,11 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
     if dest is None:
         res.exit_code = EXIT_NOTHING
         res.notes.append("nothing claimed (see stderr for why)")
+        miss = lane_miss(plans, params.slug) if params.slug else None
+        if miss is not None:
+            miss_ref, hint = miss
+            res.data.update(rel=miss_ref.rel, lane=miss_ref.lane, hint=hint)
+            res.notes.append(f"no matching plan to claim: {hint}")
         return res
     ref = plan_store.ref_for_path(plans, dest)
     rel = ref.rel if ref else str(dest)

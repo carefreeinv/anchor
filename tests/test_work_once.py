@@ -1007,3 +1007,24 @@ def test_orchestrate_worktree_args_propagates_dirty_refusal(monkeypatch, tmp_pat
 
     with pytest.raises(worktree_for_agent.DirtyWorktreeError):
         work_once.orchestrate_worktree_args(tmp_path, "agent-a", "slug")
+
+
+def test_named_slug_in_review_needed_stderr_names_lane(tmp_path, capsys):
+    root = _root(tmp_path)
+    _plan(root / ".plans" / "review-needed" / "parked.md")
+    code = work_once.main(
+        ["--root", str(root), "--once", "--no-run", "--slug", "parked", "--agent-id", "t"]
+    )
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "no matching plan" in err
+    assert "review-needed/" in err and "anchor review parked" in err
+
+
+def test_named_slug_missing_stderr_has_no_lane(tmp_path, capsys):
+    root = _root(tmp_path)
+    work_once.main(
+        ["--root", str(root), "--once", "--no-run", "--slug", "ghost", "--agent-id", "t"]
+    )
+    err = capsys.readouterr().err
+    assert "no matching plan for slug/path" in err

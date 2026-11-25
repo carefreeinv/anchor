@@ -68,11 +68,13 @@ from plan_lease import (
 from plan_parse import TriageAction, triage_plan
 from plan_select import (
     REGISTRY_TIER_TO_FIT,
+    IN_PROGRESS_LANE,
     Fit,
     Worker,
     format_list_table,
     inventory,
     inventory_in_progress,
+    lane_miss,
     normalize_fit_tier,
     plan_slug,
     plans_root_for,
@@ -521,7 +523,14 @@ def pick_claim_one(
             print(f"[work_once] {exc}", file=sys.stderr)
             raise
         if rec is None:
-            print("[work_once] no matching plan for slug/path", file=sys.stderr)
+            miss = lane_miss(plans_root, args.slug) if args.slug else None
+            if miss is None:
+                print("[work_once] no matching plan for slug/path", file=sys.stderr)
+            else:
+                ref, hint = miss
+                if ref.lane == IN_PROGRESS_LANE:
+                    raise ValueError(f"no matching plan to claim: {hint}")
+                print(f"[work_once] no matching plan to claim: {hint}", file=sys.stderr)
             return None
         if not rec.agent_assignable and not args.allow_assigned:
             raise ValueError(

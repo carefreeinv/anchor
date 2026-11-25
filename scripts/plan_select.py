@@ -353,6 +353,33 @@ def find_slug_paths(plans_root: Path, slug: str) -> list[tuple[str, Path]]:
     return [(ref.lane, ref.path) for ref in plan_store.find_slug(plans_root, slug)]
 
 
+_LANE_NEXT_VERB = {
+    REVIEW_LANE: "anchor review {slug}",
+    "drafts": "/draft --load {slug}",
+    "blocked": "unblock it by hand, then move it to bugs/ or features/",
+    "ambiguous": "clarify it by hand, then move it to bugs/ or features/",
+    "completed": "already done; nothing to work",
+    IN_PROGRESS_LANE: "owned by another agent; leave it alone",
+}
+
+
+def lane_miss(plans_root: Path, slug: str) -> tuple[PlanRef, str] | None:
+    """Locate a named slug that work cannot claim, in any other lane.
+
+    Returns ``(ref, hint)`` where ``hint`` is a one-line explanation naming the
+    lane and next verb, or ``None`` when the slug exists nowhere.
+    """
+    refs = plan_store.find_slug(plans_root, slug)
+    if not refs:
+        return None
+    ref = refs[0]
+    verb = _LANE_NEXT_VERB.get(ref.lane, "not a ready lane")
+    hint = f"{ref.rel} is in {ref.lane}/, not a ready lane; next: " + verb.format(
+        slug=ref.slug
+    )
+    return ref, hint
+
+
 def _git_completed_evidence(project_root: Path, slug: str) -> tuple[bool, str]:
     """True if git history shows the plan under .plans/completed/ (incl. deleted)."""
     if not project_root.is_dir():

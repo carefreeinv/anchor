@@ -2530,3 +2530,36 @@ def test_work_help_mentions_grok_effort_map(capsys):
         anchor_cli.main(["work", "--help"], stdin=io.StringIO(), stdout=io.StringIO(), env={})
     out = capsys.readouterr().out
     assert "Grok" in out and "--model" in out and "xhigh" in out
+
+
+def test_work_named_slug_in_review_needed_names_lane_and_verb(project):
+    write(project, "review-needed", "parked")
+    code, doc = cli(["work", "--no-run", "--json", "--root", str(project), "parked"])
+    assert code == 1
+    data = doc["result"]
+    assert data["lane"] == "review-needed"
+    assert data["rel"] == "review-needed/parked.md"
+    assert "anchor review parked" in data["hint"]
+
+
+def test_work_named_slug_missing_has_no_false_lane(project):
+    code, doc = cli(["work", "--no-run", "--json", "--root", str(project), "ghost"])
+    assert code == 1
+    assert "lane" not in doc["result"]
+    assert "hint" not in doc["result"]
+
+
+def test_work_named_slug_in_blocked_and_completed_name_lane(project):
+    write(project, "blocked", "stuck")
+    write(project, "completed", "done1")
+    for slug, lane in (("stuck", "blocked"), ("done1", "completed")):
+        code, doc = cli(["work", "--no-run", "--json", "--root", str(project), slug])
+        assert code == 1
+        assert doc["result"]["lane"] == lane
+        assert f"{lane}/" in doc["result"]["hint"]
+
+
+def test_work_named_slug_foreign_in_progress_is_hard_refuse(project):
+    write(project, "in-progress", "theirs")
+    code, _doc = cli(["work", "--no-run", "--json", "--root", str(project), "theirs"])
+    assert code == 2
