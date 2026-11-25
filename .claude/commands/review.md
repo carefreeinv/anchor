@@ -207,28 +207,20 @@ command (`/work`, `/draft`, …). Plan mode.
 
 **Bare `/review`:**
 
-1. **Branch-aware ask.** If HEAD is on mainline or integration (`main`/`master`
-   or `dev`/`develop`) **and both review paths are live** — a non-empty
-   `review-needed/` queue **and** integration ahead of mainline — don't
-   silently pick a direction; **ask** (platform ask UI when available):
-
-   | Option | Meaning |
-   |--------|---------|
-   | **Review `dev` for promotion** | Promotion mode on `<mainline>..<integration>`; Promote merges integration → mainline |
-   | **Review a feature branch** | List each `review-needed/` plan (slug, Priority, Value, whether `feature/<slug>` has commits not in integration). With batching on and 2+ eligible, this opens the batch (overview first) instead; otherwise the human picks **one** → plan mode for that pick |
-
-   One entry in a list of one is not a choice — a single queued plan is picked
-   without a sub-menu. Hard rule 1 stands: **promotion and plan review are never
-   combined in one invocation**; reviewing the other kind means re-running `/review`.
-2. If only the queue is live (or HEAD is on some other branch): with batching on
+1. If the queue is non-empty — regardless of which branch HEAD is on, and
+   whether or not integration is also ahead of mainline — go straight into plan
+   review with **no promotion-vs-feature ask**. With batching on
    (see above), follow **Batch mode** — it falls back to single-item mode with a
    one-line reason when fewer than 2 plans are eligible. With batching off (or
    `--no-batch`), pick **one** by Priority (P1→P3, default P2) → Value
    (high→low, default medium) → oldest mtime → filename. State why it won. Other
-   queued plans: **one line** only. Plan mode.
-3. Else if `--no-promote`: report empty queue; stop.
-4. Else if integration is ahead of mainline: **promotion mode**.
-5. Else: report empty queue + nothing to promote; optional `pending_merges.py`
+   queued plans: **one line** only. Plan mode. One queued plan is picked
+   without a sub-menu. Hard rule 1 stands: promotion and plan review are never
+   combined in one invocation; to review `dev` for promotion with a live queue,
+   run `/review --promote`.
+2. Else if `--no-promote`: report empty queue; stop.
+3. Else if integration is ahead of mainline: **promotion mode**.
+4. Else: report empty queue + nothing to promote; optional `pending_merges.py`
    one-liner; stop.
 
 A named slug or `--promote` is already an explicit direction — no ask.
