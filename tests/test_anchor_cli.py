@@ -2196,3 +2196,114 @@ def test_critic_untruncated_reply_is_not_retried(project, monkeypatch, tmp_path)
     )
     assert critic["verdict"] == "REVISE"
     assert ep.calls == 1
+
+
+def test_critic_empty_last_slice_retries_succinctly_then_accepts(
+    project, monkeypatch, tmp_path
+):
+    import anchor_client
+
+    class Empty(anchor_client.EmptyAssistantText):
+        pass
+
+    class Ep(_StubEndpoint):
+        def chat(self, messages, **kw):
+            self.calls += 1
+            user = next(m["content"] for m in messages if m["role"] == "user")
+            self.users.append(user)
+            if "was empty" in user:
+                return "## Verdict\nACCEPT"
+            raise Empty("nemotron-build: empty assistant content after HTTP 200 "
+                        "(finish_reason='length')")
+
+    ep, critic = _critic_retry_run_with(project, monkeypatch, tmp_path, Ep(""))
+    assert critic["verdict"] == "ACCEPT"
+    assert any("was empty" in u and "TEMPLATE:" not in u for u in ep.users)
+
+
+def test_critic_empty_last_slice_stays_not_delegated_after_cap(
+    project, monkeypatch, tmp_path
+):
+    import anchor_client
+
+    class Ep(_StubEndpoint):
+        def chat(self, messages, **kw):
+            self.calls += 1
+            raise anchor_client.EmptyAssistantText("empty (finish_reason='length')")
+
+    write(project, "review-needed", "r1")
+    reg = _stub_registry(monkeypatch, tmp_path, Ep(""))
+    code, doc = cli(
+        ["review", "r1", "--root", str(project), "--json", "--delegate",
+         "--critic-passes", "1", "--registry", str(reg)],
+        interactive=True, answers=["skip"],
+    )
+    assert "critic" not in doc["result"]
+    assert any("critic not delegated" in n for n in doc["notes"])
+
+
+def test_critic_hung_endpoint_fails_closed_within_bound(project, monkeypatch, tmp_path):
+    import threading as _t
+
+    gate = _t.Event()
+
+    class Ep(_StubEndpoint):
+        def chat(self, messages, **kw):
+            self.calls += 1
+            gate.wait(5)
+            return "## Verdict\nACCEPT"
+
+    monkeypatch.setenv("ANCHOR_CRITIC_WALL_SECONDS", "0.2")
+    write(project, "review-needed", "r1")
+    reg = _stub_registry(monkeypatch, tmp_path, Ep(""))
+    try:
+        code, doc = cli(
+            ["review", "r1", "--root", str(project), "--json", "--delegate",
+             "--critic-passes", "1", "--registry", str(reg)],
+            interactive=True, answers=["skip"],
+        )
+    finally:
+        gate.set()
+    assert "critic" not in doc["result"]
+    assert any("critic wait bound" in n for n in doc["notes"])
+
+
+def test_critic_wall_seconds_env(monkeypatch):
+    monkeypatch.delenv("ANCHOR_CRITIC_WALL_SECONDS", raising=False)
+    assert anchor_cli.critic_wall_seconds() == anchor_cli.CRITIC_WALL_SECONDS
+    monkeypatch.setenv("ANCHOR_CRITIC_WALL_SECONDS", "12")
+    assert anchor_cli.critic_wall_seconds() == 12.0
+    monkeypatch.setenv("ANCHOR_CRITIC_WALL_SECONDS", "junk")
+    assert anchor_cli.critic_wall_seconds() == anchor_cli.CRITIC_WALL_SECONDS
+
+
+def _stub_registry(monkeypatch, tmp_path, ep):
+    pytest.importorskip("anchor_client")
+    import anchor_client
+
+    class StubFleet:
+        def __init__(self, _path, **_kw):
+            self.endpoints = [ep]
+
+        def pick(self, _role):
+            return ep
+
+        def lookup(self, _name):
+            return ep
+
+    reg = tmp_path / "endpoints.yaml"
+    reg.write_text("endpoints: []\n", encoding="utf-8")
+    monkeypatch.setattr(anchor_client, "Fleet", StubFleet)
+    return reg
+
+
+def _critic_retry_run_with(project, monkeypatch, tmp_path, ep):
+    write(project, "review-needed", "r1")
+    reg = _stub_registry(monkeypatch, tmp_path, ep)
+    code, doc = cli(
+        ["review", "r1", "--root", str(project), "--json", "--delegate",
+         "--critic-passes", "1", "--registry", str(reg)],
+        interactive=True, answers=["skip"],
+    )
+    assert code == 0
+    return ep, doc["result"]["critic"]

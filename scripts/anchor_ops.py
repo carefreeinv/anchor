@@ -100,7 +100,15 @@ class CliError(Exception):
 
 
 class NotDelegated(Exception):
-    """Delegation did not happen; the message says why (never a silent skip)."""
+    """Delegation did not happen; the message says why (never a silent skip).
+
+    ``empty`` marks an endpoint that answered HTTP 200 with no usable text (the
+    caller may re-ask for a bare verdict); a hang or transport error is not empty.
+    """
+
+    def __init__(self, *args: object, empty: bool = False) -> None:
+        super().__init__(*args)
+        self.empty = empty
 
 
 class Passthrough(Exception):
@@ -1513,12 +1521,13 @@ def build_truncated_verdict_user(plan_body: str, truncated: str) -> str:
     m = re.search(r"^##\s*Done when\b.*?(?=^##\s|\Z)", plan_body, re.S | re.M | re.I)
     done = (m.group(0) if m else "")[:CRITIC_TRUNC_DONE_CAP]
     tail = truncated.strip()[-CRITIC_TRUNC_TAIL:]
+    what = "was cut off before the verdict" if tail else "was empty"
+    ending = f"\n\nEND OF YOUR TRUNCATED REPLY:\n{tail}" if tail else ""
     return (
-        "Your previous critic reply was cut off before the verdict. Do not "
+        f"Your previous critic reply {what}. Do not "
         "repeat the review. Reply with ONLY:\n\n## Verdict\n<exactly one word: "
         "ACCEPT or REVISE or ESCALATE>\n\nOptionally one line under ## Notes. "
-        "Verdict the WHOLE plan.\n\n"
-        f"{done}\n\nEND OF YOUR TRUNCATED REPLY:\n{tail}"
+        f"Verdict the WHOLE plan.\n\n{done}{ending}"
     )
 
 
@@ -1535,6 +1544,31 @@ def build_critic_user(
         f"{instruct}\n\nTEMPLATE:\n{template}\n\nPLAN:\n{plan_body}\n\n"
         f"VERIFICATION:\n{verification}\n{prior}\n\nDIFF:\n{chunk}"
     )
+
+
+def _empty_last_slice_retry(
+    ctx: Ctx, params: ReviewParams, plan_body: str, first: NotDelegated, res: Result,
+) -> str:
+    """Re-ask an empty last slice for a bare verdict; give up as not-delegated.
+
+    A slice that still comes back empty after ``CRITIC_TRUNC_RETRIES`` short
+    asks re-raises the original error, so an empty body is never an ACCEPT.
+    """
+    for _ in range(CRITIC_TRUNC_RETRIES):
+        try:
+            _name, out = _try_delegate(
+                ctx, endpoint=params.delegate or "auto", role="critic",
+                registry=params.registry,
+                user=build_truncated_verdict_user(plan_body, ""),
+            )
+        except NotDelegated as exc:
+            if not exc.empty:
+                raise
+            continue
+        if (out or "").strip():
+            res.notes.append(f"critic last slice was empty; recovered by retry ({first})")
+            return out
+    raise first
 
 
 def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -> None:
@@ -1585,10 +1619,17 @@ def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -
                     prior=prior,
                     chunk=chunk,
                 )
-                name, out = _try_delegate(
-                    ctx, endpoint=params.delegate or "auto", role="critic",
-                    registry=params.registry, user=user,
-                )
+                try:
+                    name, out = _try_delegate(
+                        ctx, endpoint=params.delegate or "auto", role="critic",
+                        registry=params.registry, user=user,
+                    )
+                except NotDelegated as exc:
+                    if not (last and exc.empty):
+                        raise
+                    out = _empty_last_slice_retry(
+                        ctx, params, plan_body, exc, res,
+                    )
                 pieces.append(out)
             for _retry in range(CRITIC_TRUNC_RETRIES):
                 if not pieces or not critic_last_truncated(pieces[-1]):

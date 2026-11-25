@@ -28,6 +28,8 @@ Newest first.
 
 ### Fixed
 
+- **An empty critic last-slice is re-asked for a bare verdict, and a hung critic fails closed.** When an endpoint answers HTTP 200 with no text (`finish_reason='length'`) on the last slice, `anchor review` re-asks up to 2 times with a short verdict-only prompt; still empty stays `critic not delegated`, never ACCEPT. Each critic chat is now capped at 900 s wall-clock (`ANCHOR_CRITIC_WALL_SECONDS` overrides) and reports `critic not delegated: … critic wait bound` instead of stalling the survey behind per-request HTTP retries.
+
 - **A truncated critic last-chunk is re-requested instead of stored as UNKNOWN.** When the last slice of a critic pass is non-empty but never reaches a `## Verdict` heading, `anchor review` re-asks up to 2 times with a short verdict-only prompt (no plan/diff/template envelope) and parses the reply with the existing `critic_verdict`. Exhausting the retries still yields UNKNOWN; a truncated checklist is never inferred as ACCEPT, and mid-slices and empty bodies are unchanged.
 
 - **Tool-less executors stop burning both attempts on preflight / fake `cat`.** An explore-only reply (rule-13 checklist, fenced `bash`/`cat`/`ls`, no patch) records `failed-noop` after one chat instead of a second FORMAT retry. A language fence whose body is only a nested repo path is not applyable, so it does not raise overlapping APPLY.

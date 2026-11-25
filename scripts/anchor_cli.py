@@ -10,7 +10,9 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
 import sys
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -206,6 +208,44 @@ def _cell(value: Any) -> str:
 # --- delegation (injected into Ctx; critic/planner also run headless) ----------
 
 
+CRITIC_WALL_SECONDS = 900.0
+
+
+def critic_wall_seconds() -> float:
+    """Wall-clock cap for one critic chat; ``ANCHOR_CRITIC_WALL_SECONDS`` overrides."""
+    raw = os.environ.get("ANCHOR_CRITIC_WALL_SECONDS", "")
+    try:
+        val = float(raw)
+    except ValueError:
+        return CRITIC_WALL_SECONDS
+    return val if val > 0 else CRITIC_WALL_SECONDS
+
+
+def _chat_bounded(ep, msgs, *, wall: float, **kw) -> str:
+    """``ep.chat`` that fails closed after ``wall`` seconds instead of hanging.
+
+    The HTTP layer retries each request, so a stalled endpoint can hold a
+    review for tens of minutes. The worker is a daemon thread: on timeout it is
+    abandoned (it cannot be killed) and the critic is reported not delegated.
+    """
+    box: dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            box["text"] = ep.chat(msgs, **kw)
+        except BaseException as exc:  # noqa: BLE001 — re-raised on the caller's thread
+            box["exc"] = exc
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(wall)
+    if t.is_alive():
+        raise NotDelegated(f"{ep.name}: no reply within {wall:g}s (critic wait bound)")
+    if "exc" in box:
+        raise box["exc"]  # type: ignore[misc]
+    return str(box.get("text") or "")
+
+
 def delegate(
     mode: Mode,
     *,
@@ -264,11 +304,23 @@ def delegate(
             raise NotDelegated(f"doctrine {MYTHOS_CORE} not found: {exc}") from exc
     msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     try:
-        text = ep.chat(msgs, thinking=thinking, max_tokens=8192)
-        if role == "critic" and not (text or "").strip():
-            text = ep.chat(msgs, thinking=False, max_tokens=8192)
+        if role == "critic":
+            text = _chat_bounded(
+                ep, msgs, wall=critic_wall_seconds(), thinking=thinking, max_tokens=8192,
+            )
+            if not (text or "").strip():
+                text = _chat_bounded(
+                    ep, msgs, wall=critic_wall_seconds(), thinking=False, max_tokens=8192,
+                )
+        else:
+            text = ep.chat(msgs, thinking=thinking, max_tokens=8192)
+    except NotDelegated:
+        raise
     except Exception as exc:
-        raise NotDelegated(f"{ep.name}: {exc}") from exc
+        empty = isinstance(exc, anchor_client.EmptyAssistantText)
+        raise NotDelegated(f"{ep.name}: {exc}", empty=empty) from exc
+    if role == "critic" and not (text or "").strip():
+        raise NotDelegated(f"{ep.name}: empty critic reply", empty=True)
     return ep.name, text
 
 
