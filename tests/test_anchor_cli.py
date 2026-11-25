@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import dataclasses
 import json
 import subprocess
 import sys
@@ -2577,6 +2578,32 @@ def test_work_named_slug_foreign_in_progress_is_hard_refuse(project):
     assert "in-progress/theirs.md" in text
     assert "no active lease" in text
     assert "owned by another agent" not in text
+
+
+def test_work_named_slug_live_lease_names_holder_without_recover(project):
+    write(project, "in-progress", "theirs")
+    plan_lease.claim(project / ".plans", "in-progress/theirs.md", "agent-other")
+    code, doc = cli(["work", "--no-run", "--json", "--root", str(project), "theirs"])
+    assert code == 2
+    text = json.dumps(doc)
+    assert "agent-other" in text
+    assert "leave it alone" in text
+    assert "recover" not in text
+
+
+def test_work_named_slug_expired_lease_suggests_recover(project):
+    write(project, "in-progress", "theirs")
+    plans = project / ".plans"
+    plan_lease.claim(plans, "in-progress/theirs.md", "agent-other")
+    stale = plan_lease.read_lease(plans, "in-progress/theirs.md")
+    stale = dataclasses.replace(stale, expires_at=stale.claimed_at - 1)
+    plan_lease._write_lease_force(plan_lease.lease_path(plans, stale.plan_rel), stale)
+    code, doc = cli(["work", "--no-run", "--json", "--root", str(project), "theirs"])
+    assert code == 2
+    text = json.dumps(doc)
+    assert "no active lease" in text
+    assert "recover it explicitly" in text
+    assert "agent-other" not in text
 
 
 def test_lane_miss_ranks_live_lanes_above_completed(project):
