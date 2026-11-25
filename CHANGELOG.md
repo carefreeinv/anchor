@@ -28,6 +28,8 @@ Newest first.
 
 ### Fixed
 
+- **`anchor draft --delegate "a short brief"` no longer swallows the brief as an endpoint.** `--delegate` takes an optional ENDPOINT, so a lone quoted brief parsed as the endpoint, left no words, and fell through to `--list` with exit 0. A value containing whitespace, or one that names no registry endpoint, is now the brief (default planner); bare `--delegate`, `--delegate <registry endpoint> "brief"` and `--list` keep their meaning. An unreadable registry keeps the old endpoint reading so the real error still surfaces.
+
 - **An empty critic last-slice is re-asked for a bare verdict, and a hung critic fails closed.** When an endpoint answers HTTP 200 with no text (`finish_reason='length'`) on the last slice, `anchor review` re-asks up to 2 times with a short verdict-only prompt; still empty stays `critic not delegated`, never ACCEPT. Each critic chat is now capped at 900 s wall-clock (`ANCHOR_CRITIC_WALL_SECONDS` overrides; the cap is per chat call, not per review, so a multi-slice review can take several caps in the worst case) and reports `critic not delegated: … critic wait bound` instead of stalling the survey behind per-request HTTP retries.
 
 - **A truncated critic last-chunk is re-requested instead of stored as UNKNOWN.** When the last slice of a critic pass is non-empty but never reaches a `## Verdict` heading, `anchor review` re-asks up to 2 times with a short verdict-only prompt (no plan/diff/template envelope) and parses the reply with the existing `critic_verdict`. Exhausting the retries still yields UNKNOWN; a truncated checklist is never inferred as ACCEPT, and mid-slices and empty bodies are unchanged.

@@ -1039,6 +1039,74 @@ def test_draft_brief_kebabs_and_writes_planner_plan(project, stub_fleet):
     assert "## Goal" in text and "## Steps" in text and "## Done when" in text
 
 
+def _named_fleet(monkeypatch, tmp_path, name):
+    anchor_client = pytest.importorskip("anchor_client")
+    ep = _StubEndpoint(PLAN.format(slug="delegated", priority="P2"))
+    picked: list[str] = []
+
+    class NamedFleet:
+        def __init__(self, _path, **_kw):
+            self.endpoints = [ep]
+
+        def pick(self, _role):
+            picked.append("pick")
+            return ep
+
+        def lookup(self, got):
+            if got != name:
+                raise LookupError(got)
+            picked.append(got)
+            return ep
+
+    reg = tmp_path / "endpoints.yaml"
+    reg.write_text("endpoints: []\n", encoding="utf-8")
+    monkeypatch.setattr(anchor_client, "Fleet", NamedFleet)
+    return ep, reg, picked
+
+
+def test_draft_delegate_does_not_swallow_a_quoted_brief(project, monkeypatch, tmp_path):
+    ep, reg, picked = _named_fleet(monkeypatch, tmp_path, "h100-planner")
+    code, doc = cli([
+        "draft", "--delegate", "High-priority feature: ship it", "--root", str(project),
+        "--registry", str(reg), "--json",
+    ])
+    assert code == 0 and doc["action"] != "list"
+    assert doc["result"]["plan"] == "drafts/high-priority-feature-ship-it.local.md"
+    assert ep.calls == 1 and picked == ["pick"]
+
+
+def test_draft_delegate_single_unknown_word_is_the_brief(project, monkeypatch, tmp_path):
+    ep, reg, picked = _named_fleet(monkeypatch, tmp_path, "h100-planner")
+    code, doc = cli([
+        "draft", "--delegate", "refactor", "--root", str(project),
+        "--registry", str(reg), "--json",
+    ])
+    assert code == 0 and doc["action"] != "list"
+    assert doc["result"]["plan"] == "drafts/refactor.local.md"
+    assert picked == ["pick"]
+
+
+def test_draft_delegate_known_endpoint_then_brief_keeps_both(project, monkeypatch, tmp_path):
+    ep, reg, picked = _named_fleet(monkeypatch, tmp_path, "h100-planner")
+    code, doc = cli([
+        "draft", "--delegate", "h100-planner", "a", "short", "brief",
+        "--root", str(project), "--registry", str(reg), "--json",
+    ])
+    assert code == 0
+    assert doc["result"]["plan"] == "drafts/a-short-brief.local.md"
+    assert "h100-planner" in picked and "pick" not in picked
+
+
+def test_draft_list_with_delegate_stays_a_list(project, monkeypatch, tmp_path):
+    ep, reg, _picked = _named_fleet(monkeypatch, tmp_path, "h100-planner")
+    write(project, "drafts", "d1")
+    code, doc = cli([
+        "draft", "--list", "--delegate", "--root", str(project),
+        "--registry", str(reg), "--json",
+    ])
+    assert code == 0 and doc["action"] == "list" and ep.calls == 0
+
+
 def test_draft_list_from_inner_skeleton_cwd(tmp_path, monkeypatch):
     outer = tmp_path / "A"
     inner = outer / "B"

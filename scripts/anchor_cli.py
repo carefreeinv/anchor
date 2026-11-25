@@ -745,7 +745,7 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
         return run("watch.loop", wp, answers, ctx)
     if args.promote:
         return run("draft.promote", DraftPromoteParams(root=args.root, slug=args.promote, to=args.to), answers, ctx)
-    words = tuple(getattr(args, "words", ()) or ())
+    words = _brief_after_delegate(args, tuple(getattr(args, "words", ()) or ()))
     if args.list or (not words and not getattr(args, "slug", None)):
         return run("draft.list", DraftListParams(root=args.root), answers, ctx)
     brief = " ".join(words)
@@ -758,6 +758,43 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
         root=args.root, slug=slug, title=args.title, goal=goal,
         local=local, delegate=delegate, registry=args.registry,
     ), answers, ctx)
+
+
+def _endpoint_known(name: str, registry: str | None, root: str) -> bool:
+    """True when ``name`` resolves in the registry, or the registry cannot say.
+
+    An unreadable registry keeps the old reading (``name`` is an endpoint) so
+    the real error surfaces at delegate time instead of being swallowed here.
+    """
+    try:
+        import anchor_client
+
+        reg = Path(registry) if registry else anchor_client.DEFAULT_REGISTRY
+        bound = plan_store.discover_project_root(Path(root)) or Path(root)
+        anchor_client.Fleet(reg, overlay_root=bound, probe_health=False).lookup(name)
+    except LookupError:
+        return False
+    except Exception:  # noqa: BLE001 — unreadable registry: leave it to delegate()
+        return True
+    return True
+
+
+def _brief_after_delegate(args: argparse.Namespace, words: tuple[str, ...]) -> tuple[str, ...]:
+    """``--delegate`` takes an optional ENDPOINT, so it can swallow the brief.
+
+    ``anchor draft --delegate "a short brief"`` parses the brief as the endpoint
+    and leaves no words. A value with whitespace, or one that names no registry
+    endpoint, is the brief's first word(s): put it back and use the default
+    planner. Bare ``--delegate`` and ``--delegate <known endpoint> "brief"`` keep
+    their meaning.
+    """
+    value = getattr(args, "delegate", None)
+    if value in (None, "auto") or getattr(args, "list", False):
+        return words
+    if " " not in value and _endpoint_known(value, getattr(args, "registry", None), args.root):
+        return words
+    args.delegate = "auto"
+    return (value, *words)
 
 
 def main(
