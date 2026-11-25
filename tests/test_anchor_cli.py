@@ -2717,3 +2717,79 @@ def test_critic_slice_prompt_carries_done_when_beyond_old_cut(
     assert code == 0 and ep.users
     assert "ACCEPTANCE-MARKER" in ep.users[0]
     assert len(ep.users[0]) < 8000  # no 8000-char plan head; diff is empty here
+
+
+def test_plan_core_does_not_split_done_when_at_a_heading_inside_a_fence():
+    import anchor_ops
+
+    for fence in ("```", "~~~"):
+        text = (f"## Goal\ng\n\n## Done when\n- one\n{fence}\n## Verdict\nACCEPT\n{fence}\n"
+                f"- two-after-fence\n\n## Notes\nn\n")
+        core = anchor_ops.plan_core(text)
+        assert "two-after-fence" in core and "## Notes" not in core
+
+
+def test_plan_core_falls_back_to_head_when_goal_exists_but_done_when_does_not():
+    import anchor_ops
+
+    text = "## Goal\ng\n\n## Acceptance criteria\n- AC-MARKER\n" + "pad\n" * 3000
+    assert anchor_ops.plan_core(text) == text[:8000]
+    assert "AC-MARKER" in anchor_ops.plan_core(text)
+
+
+def test_plan_core_marks_every_cut_and_leaves_short_sections_unmarked():
+    import anchor_ops
+
+    long_goal = "## Goal\n" + "g" * 4000
+    text = f"{long_goal}\n\n## Constraints\n" + "c" * 4000 + "\n\n## Done when\n- ok"
+    core = anchor_ops.plan_core(text)
+    assert core.count(anchor_ops.CRITIC_PLAN_CUT.strip()) == 2
+    assert core.rstrip().endswith("- ok")
+    assert anchor_ops.CRITIC_PLAN_CUT.strip() not in anchor_ops.plan_core(
+        "## Goal\ng\n\n## Done when\n- ok")
+
+
+def test_plan_sections_handle_crlf_plans():
+    import anchor_ops
+
+    text = "## Goal\r\ng\r\n\r\n## Done when\r\n- crlf-ac\r\n"
+    assert "crlf-ac" in anchor_ops.plan_core(text)
+
+
+def test_plan_excerpt_matches_on_path_boundaries_and_directories():
+    import anchor_ops
+
+    text = ("## Steps\n| 1 | edit | `x/metadata.py` | t |\n| 2 | edit | `scripts/a.py` | t |\n"
+            "| 3 | sweep | `tests/` | t |\n")
+    got = anchor_ops.plan_excerpt(text, ["scripts/a.py"])
+    assert "scripts/a.py" in got and "metadata.py" not in got
+    assert "`tests/`" not in got
+    assert "`tests/`" in anchor_ops.plan_excerpt(text, ["tests/test_a.py"])
+
+
+def test_diff_paths_reads_git_quoted_paths():
+    import anchor_ops
+
+    chunk = 'diff --git "a/docs/caf\\303\\251.md" "b/docs/caf\\303\\251.md"\n+1\n'
+    assert anchor_ops.diff_paths(chunk) == ["docs/caf\\303\\251.md"]
+
+
+def test_each_slice_gets_its_own_excerpt_and_a_smaller_plan_block_than_the_old_head():
+    import anchor_ops
+
+    text = _long_plan()
+    core = anchor_ops.plan_core(text)
+    one = anchor_ops.plan_block_for_slice(core, text, "diff --git a/scripts/foo.py b/scripts/foo.py\n")
+    two = anchor_ops.plan_block_for_slice(core, text, "diff --git a/scripts/bar.py b/scripts/bar.py\n")
+    assert "edit foo" in one and "edit bar" not in one
+    assert "edit bar" in two and "edit foo" not in two
+    assert "ACCEPTANCE-MARKER" in one and "ACCEPTANCE-MARKER" in two
+    assert len(one) < len(text[:8000]) and len(two) < len(text[:8000])
+
+
+def test_collapsed_lockfile_still_names_its_path_in_the_critic_diff():
+    import anchor_ops
+
+    diff = "diff --git a/package-lock.json b/package-lock.json\n" + "+x\n" * 50
+    got = anchor_ops.collapse_noise_diff(diff)
+    assert anchor_ops.diff_paths(got) == ["package-lock.json"]

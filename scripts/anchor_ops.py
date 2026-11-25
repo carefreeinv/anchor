@@ -1529,7 +1529,9 @@ def critic_last_truncated(text: str) -> bool:
 
 
 _PLAN_SECTION = re.compile(r"(?m)^##\s+(.+?)\s*$")
-_DIFF_PATH = re.compile(r"(?m)^diff --git a/(\S+) b/(\S+)")
+_DIFF_PATH = re.compile(r'(?m)^diff --git "?a/(.+?)"? "?b/(.+?)"?$')
+_FENCE = re.compile(r"^\s*(```|~~~)")
+CRITIC_PLAN_CUT = "\n…[truncated]"
 _LOCKFILE = re.compile(
     r"(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|Cargo\.lock|"
     r"Gemfile\.lock|composer\.lock|uv\.lock)$"
@@ -1537,15 +1539,33 @@ _LOCKFILE = re.compile(
 
 
 def _plan_sections(text: str) -> tuple[str, dict[str, str]]:
-    """Split plan markdown into (preamble, {lowercased heading: full section})."""
-    marks = list(_PLAN_SECTION.finditer(text))
+    """Split plan markdown into (preamble, {lowercased heading: full section}).
+
+    A ``## `` line inside a fenced code block is content, not a heading.
+    """
+    marks: list[tuple[int, str]] = []
+    fence = ""
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        f = _FENCE.match(line)
+        if f:
+            fence = "" if fence == f.group(1) else (fence or f.group(1))
+        elif not fence:
+            m = _PLAN_SECTION.match(line.rstrip("\r\n"))
+            if m:
+                marks.append((pos, m.group(1).strip().lower()))
+        pos += len(line)
     if not marks:
         return text, {}
     sections: dict[str, str] = {}
-    for i, m in enumerate(marks):
-        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
-        sections.setdefault(m.group(1).strip().lower(), text[m.start():end].rstrip())
-    return text[: marks[0].start()], sections
+    for i, (start, title) in enumerate(marks):
+        end = marks[i + 1][0] if i + 1 < len(marks) else len(text)
+        sections.setdefault(title, text[start:end].rstrip())
+    return text[: marks[0][0]], sections
+
+
+def _capped(section: str, cap: int) -> str:
+    return section if len(section) <= cap else section[:cap].rstrip() + CRITIC_PLAN_CUT
 
 
 def plan_core(text: str) -> str:
@@ -1553,16 +1573,18 @@ def plan_core(text: str) -> str:
 
     Done when is never cut below ``CRITIC_PLAN_DONE_CAP`` and is placed last so a
     long plan cannot push the acceptance criteria out of the prompt. A plan with
-    neither a Goal nor a Done-when heading falls back to its first 8000 chars.
+    no Done-when heading falls back to its first 8000 chars, so criteria under
+    another heading are not silently dropped. Every cut is marked.
     """
     pre, secs = _plan_sections(text)
     done = next((v for k, v in secs.items() if k.startswith("done when")), "")
-    goal = secs.get("goal", "")
-    if not done and not goal:
+    if not done:
         return text[:CRITIC_PLAN_HEAD_FALLBACK]
     cons = next((v for k, v in secs.items() if k.startswith("constraints")), "")
-    parts = [pre.strip()[:CRITIC_PLAN_HEADER_CAP], goal[:CRITIC_PLAN_GOAL_CAP],
-             cons[:CRITIC_PLAN_CONSTRAINTS_CAP], done[:CRITIC_PLAN_DONE_CAP]]
+    parts = [_capped(pre.strip(), CRITIC_PLAN_HEADER_CAP),
+             _capped(secs.get("goal", ""), CRITIC_PLAN_GOAL_CAP),
+             _capped(cons, CRITIC_PLAN_CONSTRAINTS_CAP),
+             _capped(done, CRITIC_PLAN_DONE_CAP)]
     return "\n\n".join(p for p in parts if p)
 
 
@@ -1576,25 +1598,39 @@ def diff_paths(chunk: str) -> list[str]:
     return seen
 
 
+def _names_path(line: str, paths: list[str]) -> bool:
+    for p in paths:
+        base = p.rsplit("/", 1)[-1]
+        if re.search(rf"(?<![\w.-]){re.escape(p)}(?![\w-])", line) or \
+                re.search(rf"(?<![\w.-]){re.escape(base)}(?![\w-])", line):
+            return True
+        d = p.rsplit("/", 1)[0] if "/" in p else ""
+        if d and re.search(rf"(?<![\w.-]){re.escape(d)}/(?![\w.-])", line):
+            return True
+    return False
+
+
 def plan_excerpt(text: str, paths: list[str], cap: int = CRITIC_PLAN_EXCERPT_CAP) -> str:
     """Steps, touch-point and context lines that name one of the slice's files.
 
+    A line matches a file by path or basename on a path boundary (``a.py`` does
+    not match ``metadata.py``), or names the file's directory (``scripts/``).
     Advisory context only: it never replaces ``plan_core`` and may be empty.
     """
     if not paths:
         return ""
     _pre, secs = _plan_sections(text)
-    needles = {p for p in paths} | {p.rsplit("/", 1)[-1] for p in paths}
     out: list[str] = []
     for key, body in secs.items():
         if not key.startswith(("steps", "likely touch points", "context read")):
             continue
         for line in body.splitlines()[1:]:
-            if line.strip() and any(n in line for n in needles) and line not in out:
-                out.append(line.rstrip())
+            s = line.rstrip()
+            if s.strip() and s not in out and _names_path(s, paths):
+                out.append(s)
     joined = "\n".join(out)
     if len(joined) > cap:
-        joined = joined[:cap].rsplit("\n", 1)[0] + "\n…"
+        joined = joined[:cap].rsplit("\n", 1)[0] + CRITIC_PLAN_CUT
     return joined
 
 
