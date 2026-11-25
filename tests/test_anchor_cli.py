@@ -2484,3 +2484,49 @@ def _critic_retry_run_with(project, monkeypatch, tmp_path, ep):
     )
     assert code == 0
     return ep, doc["result"]["critic"]
+
+
+def _list_fit(project, *extra):
+    code, doc = cli(["work", "--list", "--root", str(project), *extra])
+    assert code == 0, doc
+    (row,) = doc["result"]["plans"]
+    return row["fit"]
+
+
+def _plan_fit_fit(project, *extra):
+    import plan_fit
+
+    args = plan_fit.argparse.Namespace(
+        endpoint=None, registry=None, tier="mid", model=None, effort=None,
+    )
+    for k, v in zip(extra[::2], extra[1::2]):
+        setattr(args, k, v)
+    worker = plan_fit._resolve_worker(args)
+    (rec,) = plan_fit.inventory_ready(project / ".plans", worker)
+    return rec.fit.value
+
+
+def test_work_list_grok_effort_high_matches_plan_fit(project):
+    write(project, "bugs", "b1")  # Preferred: mid
+    got = _list_fit(project, "--tier", "mid", "--model", "Grok 4.6", "--effort", "high")
+    assert got == "overqualified"
+    assert got == _plan_fit_fit(project, "model", "Grok 4.6", "effort", "high")
+
+
+def test_work_list_effort_without_model_stays_mid(project):
+    """Documented rule: the Grok effort map needs a Grok --model."""
+    write(project, "bugs", "b1")
+    assert _list_fit(project, "--effort", "high") == "good"
+    assert _list_fit(project, "--tier", "mid", "--effort", "high") == "good"
+
+
+def test_work_list_non_grok_model_effort_does_not_change_fit(project):
+    write(project, "bugs", "b1")
+    assert _list_fit(project, "--tier", "mid", "--model", "gpt-5", "--effort", "high") == "good"
+
+
+def test_work_help_mentions_grok_effort_map(capsys):
+    with pytest.raises(SystemExit):
+        anchor_cli.main(["work", "--help"], stdin=io.StringIO(), stdout=io.StringIO(), env={})
+    out = capsys.readouterr().out
+    assert "Grok" in out and "--model" in out and "xhigh" in out

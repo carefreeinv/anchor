@@ -25,6 +25,7 @@ plan, every 10 minutes and on `.plans/` inotify. It does not merge unless
 ```bash
 anchor plans                         # every lane
 anchor work --list --tier mid        # ready + fit; add --endpoint <nick> after `anchor models nick`
+anchor work --list --model 'Grok 4.6' --effort high   # Grok effort map (high -> reasoner); needs a Grok --model, else effort is ignored for fit
 anchor work                          # claim top ready plan + orchestrate.py
 anchor work --no-run                 # claim only
 anchor work --finish <slug>          # in-progress → review-needed/ (or let execute exit 0 park it)

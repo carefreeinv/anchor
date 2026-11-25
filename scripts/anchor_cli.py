@@ -370,7 +370,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--agent-id", help="lease identity (default: anchor-$USER)")
     p.add_argument("--tier", help="your fit tier: small|mid|reasoner|frontier")
     p.add_argument("--model", help="your model name, for Preferred-models matching")
-    p.add_argument("--effort", help="current reasoning effort (Grok family maps it to a tier)")
+    p.add_argument("--effort",
+                   help="current reasoning effort. Grok map (low->mid, medium/high->reasoner, "
+                        "xhigh->frontier) applies only when --model (or the endpoint's model) "
+                        "is a Grok name, e.g. --model 'Grok 4.6'; without a Grok --model "
+                        "effort is ignored for fit and --tier is used")
     p.add_argument("--endpoint", help="take model+tier from this registry endpoint")
     p.add_argument("--registry", help="endpoints.yaml for --endpoint")
     p.add_argument("--no-fit-check", action="store_true", help="ignore Preferred models")

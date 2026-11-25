@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ 3a017ae629b216267265613b72596bf615f89ab7 -->
+<!-- synced-from: anchor/cli.md @ b1d9addaba27f23c2ddd22d5c2db6c0d0acdfaba -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -32,6 +32,7 @@ plan, every 10 minutes and on `.plans/` inotify. It does not merge unless
 ```bash
 anchor plans                         # every lane
 anchor work --list --tier mid        # ready + fit; add --endpoint <nick> after `anchor models nick`
+anchor work --list --model 'Grok 4.6' --effort high   # Grok effort map (high -> reasoner); needs a Grok --model, else effort is ignored for fit
 anchor work                          # claim top ready plan + orchestrate.py
 anchor work --no-run                 # claim only
 anchor work --finish <slug>          # in-progress → review-needed/ (or let execute exit 0 park it)
@@ -340,8 +341,11 @@ options:
   --agent-id AGENT_ID  lease identity (default: anchor-$USER)
   --tier TIER          your fit tier: small|mid|reasoner|frontier
   --model MODEL        your model name, for Preferred-models matching
-  --effort EFFORT      current reasoning effort (Grok family maps it to a
-                       tier)
+  --effort EFFORT      current reasoning effort. Grok map (low->mid,
+                       medium/high->reasoner, xhigh->frontier) applies only
+                       when --model (or the endpoint's model) is a Grok name,
+                       e.g. --model 'Grok 4.6'; without a Grok --model effort
+                       is ignored for fit and --tier is used
   --endpoint ENDPOINT  take model+tier from this registry endpoint
   --registry REGISTRY  endpoints.yaml for --endpoint
   --no-fit-check       ignore Preferred models
