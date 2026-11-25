@@ -96,12 +96,20 @@ def probe_build(
 
 
 def choose_build_model(ids: list[str] | None) -> str:
-    """Pick a hosted catalog id. Never Super 49B (HTTP 410 on Build)."""
+    """Pick a hosted catalog id. Never Super 49B (HTTP 410 on Build).
+
+    ``ANCHOR_BUILD_MODEL`` names a catalog id to use instead of the default; it is
+    honoured only when that id is live (or the catalog could not be listed), so a
+    stale value falls back rather than failing every call.
+    """
     live = [
         i for i in (ids or [])
         if i not in RETIRED_BUILD_MODELS
         and not str(i).endswith("llama-3.3-nemotron-super-49b-v1")
     ]
+    wanted = os.environ.get("ANCHOR_BUILD_MODEL", "").strip()
+    if wanted and wanted not in RETIRED_BUILD_MODELS and (not ids or wanted in live):
+        return wanted
     if DEFAULT_BUILD_MODEL in live:
         return DEFAULT_BUILD_MODEL
     for i in live:
