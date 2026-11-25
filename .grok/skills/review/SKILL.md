@@ -74,7 +74,7 @@ if the binary is missing.
 
 | Invocation | Behavior |
 |------------|----------|
-| `/review` | On `main`/`dev` with both a queue **and** integration ahead: ask which to review. Else **batch mode if 2+ eligible plans are queued** (default — see "Batch mode"), single plan mode if only one; else promotion mode if integration ahead of mainline; else stop |
+| `/review` | With a non-empty queue (any branch, even if `dev` is also ahead of `main`): no ask — **batch mode if 2+ eligible plans are queued** (default — see "Batch mode"), single plan mode if only one; empty queue: promotion mode if integration is ahead of mainline, else stop. Use `--promote` to review `dev` instead of a queued plan |
 | `/review <slug>` | Plan session for that `review-needed/` plan |
 | `/review --list` | Inventory queue + one-line “integration ahead of mainline: N” if any; no merge |
 | `/review --skip-ai` | Evidence + survey only (still one decision) |
@@ -233,8 +233,6 @@ the right command pointer. Plan mode.
 3. Else if integration is ahead of mainline: **promotion mode** (§ Promotion).
 4. Else: report empty queue + nothing to promote; optional `pending_merges.py`
    one-liner; stop.
-
-A named slug or `--promote` is already an explicit direction — no ask.
 
 ## Batch mode (default for bare `/review`; `--batch [N]` sets the cap)
 
