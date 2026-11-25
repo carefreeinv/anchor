@@ -17,8 +17,10 @@ from pathlib import Path
 
 import anchor_cli
 import plan_lease
+import plan_select
 import plan_store
 import pytest
+import work_once
 
 SCRIPTS = Path(anchor_cli.__file__).resolve().parent
 
@@ -2549,17 +2551,59 @@ def test_work_named_slug_missing_has_no_false_lane(project):
     assert "hint" not in doc["result"]
 
 
-def test_work_named_slug_in_blocked_and_completed_name_lane(project):
-    write(project, "blocked", "stuck")
-    write(project, "completed", "done1")
-    for slug, lane in (("stuck", "blocked"), ("done1", "completed")):
-        code, doc = cli(["work", "--no-run", "--json", "--root", str(project), slug])
-        assert code == 1
-        assert doc["result"]["lane"] == lane
-        assert f"{lane}/" in doc["result"]["hint"]
+@pytest.mark.parametrize(
+    ("lane", "verb"),
+    [
+        ("blocked", "unblock it by hand"),
+        ("completed", "already done"),
+        ("drafts", "/draft --load"),
+        ("ambiguous", "clarify it by hand"),
+    ],
+)
+def test_work_named_slug_names_lane_and_next_verb(project, lane, verb):
+    write(project, lane, "parked")
+    code, doc = cli(["work", "--no-run", "--json", "--root", str(project), "parked"])
+    assert code == 1
+    assert doc["result"]["lane"] == lane
+    assert f"{lane}/" in doc["result"]["hint"]
+    assert f"next: {verb}" in doc["result"]["hint"]
 
 
 def test_work_named_slug_foreign_in_progress_is_hard_refuse(project):
     write(project, "in-progress", "theirs")
-    code, _doc = cli(["work", "--no-run", "--json", "--root", str(project), "theirs"])
+    code, doc = cli(["work", "--no-run", "--json", "--root", str(project), "theirs"])
     assert code == 2
+    text = json.dumps(doc)
+    assert "in-progress/theirs.md" in text
+    assert "no active lease" in text
+    assert "owned by another agent" not in text
+
+
+def test_lane_miss_ranks_live_lanes_above_completed(project):
+    write(project, "completed", "twin")
+    write(project, "review-needed", "twin")
+    ref, hint = plan_select.lane_miss(project / ".plans", "twin")
+    assert ref.lane == "review-needed"
+    assert "anchor review twin" in hint
+    write(project, "in-progress", "twin")
+    ref, _hint = plan_select.lane_miss(project / ".plans", "twin")
+    assert ref.lane == "in-progress"
+
+
+def test_lane_miss_is_none_for_ready_lane_slug(project):
+    write(project, "bugs", "live")
+    write(project, "completed", "live")
+    assert plan_select.lane_miss(project / ".plans", "live") is None
+
+
+def test_work_claim_error_on_ready_plan_adds_no_lane_hint(project, monkeypatch):
+    write(project, "bugs", "busy")
+
+    def refuse(*_a, **_k):
+        raise plan_lease.ClaimError("held elsewhere")
+
+    monkeypatch.setattr(work_once, "claim_and_move", refuse)
+    code, doc = cli(["work", "--no-run", "--json", "--root", str(project), "busy"])
+    assert code == 1
+    assert "hint" not in doc["result"]
+    assert "not a ready lane" not in json.dumps(doc)

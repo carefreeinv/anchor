@@ -359,20 +359,36 @@ _LANE_NEXT_VERB = {
     "blocked": "unblock it by hand, then move it to bugs/ or features/",
     "ambiguous": "clarify it by hand, then move it to bugs/ or features/",
     "completed": "already done; nothing to work",
-    IN_PROGRESS_LANE: "owned by another agent; leave it alone",
+    IN_PROGRESS_LANE: "no active lease for you; leave it alone or recover it explicitly",
 }
+# Live lanes outrank history so a dated completed/ copy never hides the plan a
+# human can still act on; unknown lanes sort after every listed one.
+_LANE_MISS_RANK = (
+    IN_PROGRESS_LANE,
+    REVIEW_LANE,
+    "ambiguous",
+    "blocked",
+    "drafts",
+    "completed",
+)
 
 
 def lane_miss(plans_root: Path, slug: str) -> tuple[PlanRef, str] | None:
     """Locate a named slug that work cannot claim, in any other lane.
 
     Returns ``(ref, hint)`` where ``hint`` is a one-line explanation naming the
-    lane and next verb, or ``None`` when the slug exists nowhere.
+    lane and next verb, or ``None`` when the slug exists nowhere or is still in
+    a ready lane (nothing to explain: the claim failed for another reason).
     """
     refs = plan_store.find_slug(plans_root, slug)
-    if not refs:
+    if not refs or any(r.lane in READY_LANES for r in refs):
         return None
-    ref = refs[0]
+    ref = min(
+        refs,
+        key=lambda r: _LANE_MISS_RANK.index(r.lane)
+        if r.lane in _LANE_MISS_RANK
+        else len(_LANE_MISS_RANK),
+    )
     verb = _LANE_NEXT_VERB.get(ref.lane, "not a ready lane")
     hint = f"{ref.rel} is in {ref.lane}/, not a ready lane; next: " + verb.format(
         slug=ref.slug
