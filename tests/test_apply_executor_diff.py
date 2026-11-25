@@ -329,3 +329,35 @@ def test_is_explore_only_reply_preflight_and_cat():
         "did the thing\n## Result\nok\n## How to verify\npytest -q\n"
         "## Deferred / concerns\nNone.\n"
     ) is False
+
+
+def _diff(path: str, start: int, body: str) -> str:
+    return f"--- a/{path}\n+++ b/{path}\n@@ -{start},3 +{start},4 @@\n{body}"
+
+
+def test_hunk_with_wrong_line_number_is_found_by_content(tmp_path):
+    (tmp_path / "f.txt").write_text(
+        "".join(f"line {i}\n" for i in range(50)) + "alpha\nbeta\ngamma\n", encoding="utf-8")
+    reply = _diff("f.txt", 2, " alpha\n beta\n+inserted\n gamma\n")
+    apply_reply(reply, tmp_path)
+    text = (tmp_path / "f.txt").read_text(encoding="utf-8")
+    assert text.endswith("alpha\nbeta\ninserted\ngamma\n")
+    assert text.startswith("line 0\nline 1\n")
+
+
+def test_hunk_context_that_matches_in_two_places_is_refused(tmp_path):
+    (tmp_path / "f.txt").write_text("a\nb\nc\nx\na\nb\nc\n", encoding="utf-8")
+    with pytest.raises(ApplyError, match="ambiguous"):
+        apply_reply(_diff("f.txt", 40, " a\n b\n+new\n c\n"), tmp_path)
+
+
+def test_hunk_context_ignoring_surrounding_whitespace_still_applies(tmp_path):
+    (tmp_path / "f.txt").write_text("  keep one\n\tkeep two\nend\n", encoding="utf-8")
+    apply_reply(_diff("f.txt", 9, " keep one\n keep two\n+added\n end\n"), tmp_path)
+    assert "added\n" in (tmp_path / "f.txt").read_text(encoding="utf-8")
+
+
+def test_hunk_context_that_exists_nowhere_still_fails(tmp_path):
+    (tmp_path / "f.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    with pytest.raises(ApplyError, match="context mismatch"):
+        apply_reply(_diff("f.txt", 1, " context\n old line\n+new\n x\n"), tmp_path)

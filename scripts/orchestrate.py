@@ -36,7 +36,13 @@ import time
 from pathlib import Path
 
 import plan_store
-from anchor_client import Endpoint, Fleet, has_required_footer, load_prompt
+from anchor_client import (
+    EmptyAssistantText,
+    Endpoint,
+    Fleet,
+    has_required_footer,
+    load_prompt,
+)
 from apply_executor_diff import (
     EDIT_FORMAT,
     ApplyError,
@@ -510,6 +516,8 @@ def parse_plan_context_symbols(plan: str) -> dict[str, list[str]]:
 
 
 CONTEXT_EXCERPT_CHARS = 3_000
+TOUCHES_EXCERPT_CHARS = 8_000
+TOUCHES_READ_CHARS = 2_000_000
 CONTEXT_WINDOW_LINES = 4
 _STOP_TITLECASE = frozenset({"Assert", "Helper", "Test", "Write", "Add", "Make", "Run"})
 
@@ -531,6 +539,7 @@ def _task_terms(task: str, symbols: list[str]) -> list[str]:
 def excerpt_context_file(
     text: str, task: str, symbols: list[str] | None = None,
     *, budget: int = CONTEXT_EXCERPT_CHARS, radius: int = CONTEXT_WINDOW_LINES,
+    head_fallback: bool = False,
 ) -> str:
     """The relevant hunks of a read-only context file, not the whole file.
 
@@ -538,6 +547,8 @@ def excerpt_context_file(
     by how many distinct terms they cover and kept, best first, until ``budget``
     chars; gaps are marked. A file already within budget, or one no term matches,
     is returned whole (truncated by the caller's per-file cap) rather than guessed at.
+    With ``head_fallback`` a file no term matches is cut to its first ``budget`` chars
+    instead (right for "add an entry at the top" edits on a huge file).
     """
     if len(text) <= budget:
         return text
@@ -545,7 +556,18 @@ def excerpt_context_file(
     lines = text.splitlines()
     hits = [i for i, ln in enumerate(lines) if any(t in ln for t in terms)]
     if not hits:
-        return text
+        if not head_fallback:
+            return text
+        kept, used = [], 0
+        for ln in lines:
+            if used + len(ln) + 1 > budget:
+                break
+            kept.append(ln)
+            used += len(ln) + 1
+        if not kept:
+            return text[:budget] + f"\n... [truncated {len(text) - budget} chars]\n"
+        rest = len(lines) - len(kept)
+        return "\n".join(kept) + f"\n... [{rest} lines omitted]\n"
     windows = []
     for i in hits:
         lo, hi = max(0, i - radius), min(len(lines), i + radius + 1)
@@ -575,6 +597,26 @@ def excerpt_context_file(
     if prev < len(lines) - 1:
         out.append(f"... [{len(lines) - 1 - prev} lines omitted]")
     return "\n".join(out) + "\n"
+
+
+def _excerpt_touches_body(rel: str, text: str, task: str, symbols: list[str] | None) -> str:
+    """A file the task edits: whole when small, else its relevant hunks plus a notice.
+
+    The notice tells the executor the text is partial, so it answers with a unified
+    diff against what it can see rather than a whole-file fence that would shrink the
+    file (the apply gate refuses that, but only after a wasted attempt).
+    """
+    cut = excerpt_context_file(
+        text, task, symbols, budget=TOUCHES_EXCERPT_CHARS, head_fallback=True,
+    )
+    if cut == text:
+        return text
+    notice = (
+        f"[excerpt of {rel}: {len(cut)} of {len(text)} chars; '... [N lines omitted]' marks "
+        "gaps. Reply with a unified diff against the visible text only; never a "
+        "whole-file fence, and never copy a gap marker into a diff]\n"
+    )
+    return notice + cut
 
 
 def _git_dirty(root: Path) -> bool:
@@ -976,7 +1018,14 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
             prompt += escalation_suffix
         if tree is not None:
             touched = parse_task_touches(task)
-            bodies, omitted = read_touches_files(Path(tree), touched)
+            bodies, omitted = read_touches_files(
+                Path(tree), touched, per_file_chars=TOUCHES_READ_CHARS,
+            )
+            touch_symbols = parse_plan_context_symbols(plan)
+            bodies = [
+                (rel, _excerpt_touches_body(rel, text, task, touch_symbols.get(rel)))
+                for rel, text in bodies
+            ]
             prompt += fit_files_block_to_budget(
                 system=system,
                 base_prompt=prompt,
@@ -1022,8 +1071,15 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                   file=sys.stderr)
             prompt += directive
 
-        out = ep.chat([{"role": "system", "content": system},
-                       {"role": "user", "content": prompt}], max_tokens=8192)
+        try:
+            out = ep.chat([{"role": "system", "content": system},
+                           {"role": "user", "content": prompt}], max_tokens=8192)
+        except EmptyAssistantText as exc:
+            # HTTP 200 with no text (finish_reason=length): a failed attempt, not a
+            # crash that discards every other task's result in this run.
+            print(f"[exec] {ep.name}: empty reply, not retrying blindly: {exc}", file=sys.stderr)
+            history.append(f"NOOP: empty reply from {ep.name} ({str(exc)[:120]})")
+            continue
         last_out = out
         after_chat_fp = worktree_fingerprint(tree) if tree is not None else None
 

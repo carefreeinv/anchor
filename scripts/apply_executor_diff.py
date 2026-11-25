@@ -17,10 +17,14 @@ EDIT_FORMAT = (
     "Unified diff:\n"
     "--- a/path/to/file\n"
     "+++ b/path/to/file\n"
-    "@@ -1,2 +1,3 @@\n"
-    " context\n"
-    "-old line\n"
-    "+new line\n"
+    "@@ -3,3 +3,4 @@\n"
+    " def greet(name):\n"
+    "-    return \"hi\"\n"
+    "+    greeting = f\"hi {name}\"\n"
+    "+    return greeting\n"
+    " \n"
+    "(Example only: copy every ' ' and '-' line character for character from the "
+    "FILES block, ~3 unchanged lines around each change; never invent context.)\n"
     "Whole file (preferred if you cannot emit @@ hunks):\n"
     "```path/to/file.py\n"
     "full new contents\n"
@@ -308,6 +312,35 @@ def _resolve(worktree: Path, rel: str) -> Path:
     return dest
 
 
+def _locate_hunk(body: list[str], expected: list[str], hint: int, path: str) -> int:
+    """Where ``expected`` sits in ``body``: the claimed line if it matches, else by content.
+
+    Line numbers from a model are unreliable (and meaningless against an excerpt it
+    was shown without them), so a block that is not at the claimed offset is searched
+    for. A search hit must be unambiguous: an exact match first, then one that ignores
+    surrounding whitespace; two equally good places is a refusal, not a guess.
+    """
+    n = len(expected)
+    if 0 <= hint and hint + n <= len(body) and body[hint:hint + n] == expected:
+        return hint
+    def strip(xs: list[str]) -> list[str]:
+        return [x.strip() for x in xs]
+    want_norm = strip(expected)
+    for want, view in ((expected, lambda i: body[i:i + n]),
+                       (want_norm, lambda i: strip(body[i:i + n]))):
+        if not any(x.strip() for x in want):
+            break
+        hits = [i for i in range(len(body) - n + 1) if view(i) == want]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            raise ApplyError(f"hunk context is ambiguous in {path}: {len(hits)} matches")
+    actual = body[hint:hint + n] if hint >= 0 else []
+    raise ApplyError(
+        f"hunk context mismatch in {path}: expected {expected!r} got {actual!r}"
+    )
+
+
 def _apply_hunks(
     original: list[str], hunks: list[Hunk], path: str, *, new_file: bool = False
 ) -> list[str]:
@@ -330,18 +363,8 @@ def _apply_hunks(
         kept.append(h)
     if not kept and hunks:
         raise ApplyError(f"overlapping hunks in {path}")
-    ordered = sorted(kept, key=lambda h: h.old_start, reverse=True)
-
-    for h in ordered:
-        start = h.old_start - 1  # 0-based; 0 means insert at top for new file
-        if h.old_count == 0:
-            start = h.old_start  # GNU: -0,0 or -1,0 insert before line
-            if h.old_start == 0:
-                start = 0
-            else:
-                start = h.old_start  # insert after this many existing lines? 
-                # unified: @@ -0,0 +1,1 @@ for new file; @@ -3,0 +4,1 @@ insert after line 3
-                start = h.old_start
+    resolved: list[tuple[int, int, list[str], list[str], Hunk]] = []
+    for h in kept:
         expected: list[str] = []
         replacement: list[str] = []
         for hl in h.lines:
@@ -358,19 +381,18 @@ def _apply_hunks(
             else:
                 raise ApplyError(f"bad hunk line in {path}: {hl!r}")
         if h.old_count == 0:
-            insert_at = h.old_start  # after this 1-based line; 0 => 0
-            if insert_at < 0 or insert_at > len(body):
+            if h.old_start < 0 or h.old_start > len(body):
                 raise ApplyError(f"hunk offset out of range in {path}")
-            body[insert_at:insert_at] = replacement
+            resolved.append((h.old_start, 0, [], replacement, h))
             continue
-        if start < 0 or start + h.old_count > len(body):
-            raise ApplyError(f"hunk offset out of range in {path}")
-        actual = body[start : start + h.old_count]
-        if actual != expected:
-            raise ApplyError(
-                f"hunk context mismatch in {path}: expected {expected!r} got {actual!r}"
-            )
-        body[start : start + h.old_count] = replacement
+        at = _locate_hunk(body, expected, max(h.old_start - 1, 0), path)
+        resolved.append((at, len(expected), expected, replacement, h))
+    spans = sorted((at, at + n) for at, n, *_ in resolved if n)
+    for (_, a_end), (b_start, _) in zip(spans, spans[1:]):
+        if b_start < a_end:
+            raise ApplyError(f"overlapping hunks in {path}")
+    for at, n, _expected, replacement, _h in sorted(resolved, key=lambda r: r[0], reverse=True):
+        body[at : at + n] = replacement
 
     if not body:
         return []

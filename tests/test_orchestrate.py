@@ -1470,7 +1470,7 @@ def test_execute_task_drops_over_budget_touches_files(tmp_path, monkeypatch):
     (tmp_path / "BIG.txt").write_text("B" * 20_000, encoding="utf-8")
     fleet = FakeFleet(
         [GOOD_OUTPUT, GOOD_OUTPUT],
-        quirks={"max_context": 2500},
+        quirks={"max_context": 2000},
     )
     result = execute_task(
         "edit | README, BIG.txt | none | mid",
@@ -1569,6 +1569,63 @@ def test_execute_task_sends_context_hunk_not_whole_file(tmp_path):
     assert "THE-ROW" in user
     assert "filler line 300" not in user or "filler line 0\n" not in user
     assert "lines omitted]" in user
+
+
+def test_large_touches_file_is_sent_as_hunks_with_a_diff_only_notice(tmp_path):
+    from orchestrate import execute_task
+
+    filler = "".join(f"filler line {i}\n" for i in range(5000))
+    (tmp_path / "big.md").write_text(
+        "# Title\n" + filler + "TARGET-LINE needle here\n" + filler, encoding="utf-8")
+    fleet = FakeFleet([GOOD_OUTPUT, GOOD_OUTPUT])
+    execute_task(
+        "edit the `needle` line | big.md | none | mid",
+        "plan", fleet, verify_cmd=None, hold_on_fail=False, worktree=tmp_path,
+    )
+    user = fleet.ep.last_messages[1]["content"]
+    assert "TARGET-LINE needle here" in user
+    assert "[excerpt of big.md:" in user and "unified diff" in user
+    assert "lines omitted]" in user
+    assert len(user) < 20_000
+
+
+def test_touches_file_without_a_term_match_falls_back_to_its_head(tmp_path):
+    from orchestrate import excerpt_context_file
+
+    text = "".join(f"row {i}\n" for i in range(5000))
+    got = excerpt_context_file(text, "add an entry", budget=500, head_fallback=True)
+    assert got.startswith("row 0\n") and "lines omitted]" in got and len(got) < 700
+    one_line = "B" * 5000
+    assert len(excerpt_context_file(one_line, "x", budget=500, head_fallback=True)) < 700
+
+
+def test_edit_format_example_is_not_a_copyable_placeholder():
+    from apply_executor_diff import EDIT_FORMAT
+
+    assert "\n context\n" not in EDIT_FORMAT and "-old line" not in EDIT_FORMAT
+    assert "never invent context" in EDIT_FORMAT
+
+
+def test_empty_assistant_text_fails_the_task_instead_of_crashing(tmp_path):
+    from anchor_client import EmptyAssistantText
+    from orchestrate import execute_task
+
+    class Boom(FakeFleet):
+        def pick(self, role):
+            ep = super().pick(role)
+
+            def chat(*a, **k):
+                raise EmptyAssistantText("fake-ep: empty assistant content (finish_reason='length')")
+
+            ep.chat = chat
+            return ep
+
+    result = execute_task(
+        "edit | README | none | mid", "plan", Boom([GOOD_OUTPUT]),
+        verify_cmd=None, hold_on_fail=False, worktree=tmp_path,
+    )
+    assert result["status"] == "failed-noop"
+    assert all(h.startswith("NOOP: empty reply") for h in result["history"])
 
 
 class NamedEndpoint:
