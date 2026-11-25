@@ -1529,32 +1529,61 @@ def critic_last_truncated(text: str) -> bool:
 
 
 _PLAN_SECTION = re.compile(r"(?m)^##\s+(.+?)\s*$")
-_DIFF_PATH = re.compile(r'(?m)^diff --git "?a/(.+?)"? "?b/(.+?)"?$')
-_FENCE = re.compile(r"^\s*(```|~~~)")
+_DIFF_PATH = re.compile(r'(?m)^diff --git "?a/(.+?)"? "?b/(.+?)"?\r?$')
+# CommonMark fence: up to 3 spaces of indent, then 3+ backticks or tildes.
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 CRITIC_PLAN_CUT = "\n…[truncated]"
+# Most diff paths one slice's excerpt matcher considers (bounds the regex size).
+CRITIC_PLAN_MAX_PATHS = 200
+# Normalized headings that carry the acceptance criteria.
+_DONE_HEADINGS = ("done when", "definition of done")
 _LOCKFILE = re.compile(
     r"(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|Cargo\.lock|"
     r"Gemfile\.lock|composer\.lock|uv\.lock)$"
 )
 
 
-def _plan_sections(text: str) -> tuple[str, dict[str, str]]:
-    """Split plan markdown into (preamble, {lowercased heading: full section}).
+def _scan_headings(lines: list[str], not_fence: set[int]) -> tuple[list[tuple[int, str]], int]:
+    """Heading marks outside fences, and the line index of a fence left open (or -1).
 
-    A ``## `` line inside a fenced code block is content, not a heading.
+    A fence closes only on the same character, at least as long as the opener,
+    with nothing but whitespace after it. Lines in ``not_fence`` are plain text.
     """
     marks: list[tuple[int, str]] = []
     fence = ""
+    opened = -1
     pos = 0
-    for line in text.splitlines(keepends=True):
-        f = _FENCE.match(line)
-        if f:
-            fence = "" if fence == f.group(1) else (fence or f.group(1))
-        elif not fence:
-            m = _PLAN_SECTION.match(line.rstrip("\r\n"))
+    for i, line in enumerate(lines):
+        body = line.rstrip("\r\n")
+        f = _FENCE.match(body) if i not in not_fence else None
+        if fence:
+            if f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) \
+                    and not f.group(2).strip():
+                fence = ""
+        elif f and not (f.group(1)[0] == "`" and "`" in f.group(2)):
+            fence, opened = f.group(1), i
+        else:
+            m = _PLAN_SECTION.match(body)
             if m:
                 marks.append((pos, m.group(1).strip().lower()))
         pos += len(line)
+    return marks, (opened if fence else -1)
+
+
+def _plan_sections(text: str) -> tuple[str, dict[str, str]]:
+    """Split plan markdown into (preamble, {lowercased heading: full section}).
+
+    A ``## `` line inside a fenced code block is content, not a heading. A fence
+    still open at EOF is treated as plain text (rescanned), so it cannot swallow
+    a later real heading such as Done when.
+    """
+    lines = text.splitlines(keepends=True)
+    not_fence: set[int] = set()
+    while True:
+        marks, open_at = _scan_headings(lines, not_fence)
+        if open_at < 0:
+            break
+        not_fence.add(open_at)
     if not marks:
         return text, {}
     sections: dict[str, str] = {}
@@ -1577,7 +1606,8 @@ def plan_core(text: str) -> str:
     another heading are not silently dropped. Every cut is marked.
     """
     pre, secs = _plan_sections(text)
-    done = next((v for k, v in secs.items() if k.startswith("done when")), "")
+    done = next((v for k, v in secs.items()
+                 if " ".join(k.replace("-", " ").split()).startswith(_DONE_HEADINGS)), "")
     if not done:
         return text[:CRITIC_PLAN_HEAD_FALLBACK]
     cons = next((v for k, v in secs.items() if k.startswith("constraints")), "")
@@ -1598,27 +1628,45 @@ def diff_paths(chunk: str) -> list[str]:
     return seen
 
 
-def _names_path(line: str, paths: list[str]) -> bool:
-    for p in paths:
-        base = p.rsplit("/", 1)[-1]
-        if re.search(rf"(?<![\w.-]){re.escape(p)}(?![\w-])", line) or \
-                re.search(rf"(?<![\w.-]){re.escape(base)}(?![\w-])", line):
-            return True
-        d = p.rsplit("/", 1)[0] if "/" in p else ""
-        if d and re.search(rf"(?<![\w.-]){re.escape(d)}/(?![\w.-])", line):
-            return True
-    return False
+def _path_matcher(paths: list[str]) -> re.Pattern[str]:
+    """One alternation over the slice's path, basename and directory needles.
+
+    Path needles use ``(?<![\\w.-])…(?![\\w-])``; a basename additionally must not
+    follow a ``/`` (so ``docs/__init__.py`` does not name ``scripts/__init__.py``);
+    a directory needs a trailing ``/``. Needles are escaped and built once.
+    """
+    full: set[str] = set()
+    bases: set[str] = set()
+    dirs: set[str] = set()
+    for p in paths[:CRITIC_PLAN_MAX_PATHS]:
+        full.add(p)
+        bases.add(p.rsplit("/", 1)[-1])
+        if "/" in p:
+            dirs.add(p.rsplit("/", 1)[0])
+
+    def alt(names: set[str]) -> str:
+        return "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+
+    parts = [rf"(?<![\w.-])(?:{alt(full)})(?![\w-])",
+             rf"(?<![\w./-])(?:{alt(bases)})(?![\w-])"]
+    if dirs:
+        parts.append(rf"(?<![\w.-])(?:{alt(dirs)})/(?![\w.-])")
+    return re.compile("|".join(parts))
 
 
 def plan_excerpt(text: str, paths: list[str], cap: int = CRITIC_PLAN_EXCERPT_CAP) -> str:
     """Steps, touch-point and context lines that name one of the slice's files.
 
     A line matches a file by path or basename on a path boundary (``a.py`` does
-    not match ``metadata.py``), or names the file's directory (``scripts/``).
-    Advisory context only: it never replaces ``plan_core`` and may be empty.
+    not match ``metadata.py``; a basename under another directory does not
+    match), or names the file's directory (``scripts/``, which is deliberately
+    broad: a bare ``tests/`` line reaches every tests file in the slice). At most
+    ``CRITIC_PLAN_MAX_PATHS`` paths are considered. Advisory context only: it
+    never replaces ``plan_core`` and may be empty.
     """
     if not paths:
         return ""
+    matcher = _path_matcher(paths)
     _pre, secs = _plan_sections(text)
     out: list[str] = []
     for key, body in secs.items():
@@ -1626,7 +1674,7 @@ def plan_excerpt(text: str, paths: list[str], cap: int = CRITIC_PLAN_EXCERPT_CAP
             continue
         for line in body.splitlines()[1:]:
             s = line.rstrip()
-            if s.strip() and s not in out and _names_path(s, paths):
+            if s.strip() and s not in out and matcher.search(s):
                 out.append(s)
     joined = "\n".join(out)
     if len(joined) > cap:
@@ -1660,7 +1708,7 @@ def collapse_noise_diff(diff: str) -> str:
 
 def build_truncated_verdict_user(plan_body: str, truncated: str) -> str:
     """Succinct re-request; deliberately omits the plan/diff/template envelope."""
-    m = re.search(r"^##\s*Done when\b.*?(?=^##\s|\Z)", plan_body, re.S | re.M | re.I)
+    m = re.search(r"^##\s*(?:done[ -]when|definition of done)\b.*?(?=^##\s|\Z)", plan_body, re.S | re.M | re.I)
     done = (m.group(0) if m else "")[:CRITIC_TRUNC_DONE_CAP]
     tail = truncated.strip()[-CRITIC_TRUNC_TAIL:]
     what = "was cut off before the verdict" if tail else "was empty"

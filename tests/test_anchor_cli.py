@@ -2793,3 +2793,63 @@ def test_collapsed_lockfile_still_names_its_path_in_the_critic_diff():
     diff = "diff --git a/package-lock.json b/package-lock.json\n" + "+x\n" * 50
     got = anchor_ops.collapse_noise_diff(diff)
     assert anchor_ops.diff_paths(got) == ["package-lock.json"]
+
+
+def test_plan_sections_track_fence_length_and_kind():
+    import anchor_ops
+
+    four = "## Goal\ng\n\n````\n## Fake\n```\n## Fake2\n````\n## Done when\n- ok\n"
+    assert list(anchor_ops._plan_sections(four)[1]) == ["goal", "done when"]
+    mixed = "## Goal\ng\n\n```\n~~~\n## Fake\n~~~\n```\n## Done when\n- ok\n"
+    assert list(anchor_ops._plan_sections(mixed)[1]) == ["goal", "done when"]
+    closer_with_text = "## Goal\ng\n```\n## Fake\n``` not-a-closer\n## Fake2\n```\n## Done when\n- ok\n"
+    assert list(anchor_ops._plan_sections(closer_with_text)[1]) == ["goal", "done when"]
+    indented = "## Goal\ng\n\n    ```\n## Done when\n- ok\n"
+    assert "done when" in anchor_ops._plan_sections(indented)[1]
+
+
+def test_unterminated_fence_cannot_hide_done_when():
+    import anchor_ops
+
+    text = "## Goal\ng\n\n## Context read\n```\nnever closed\n\n## Done when\n- UNCLOSED-AC\n"
+    assert "done when" in anchor_ops._plan_sections(text)[1]
+    assert "UNCLOSED-AC" in anchor_ops.plan_core(text + "pad\n" * 3000)
+
+
+def test_plan_core_accepts_done_when_aliases():
+    import anchor_ops
+
+    for head in ("Done-when", "Definition of done", "Done when (all)"):
+        text = f"## Goal\ng\n\n## {head}\n- ALIAS-AC\n" + "pad\n" * 3000
+        core = anchor_ops.plan_core(text)
+        assert "ALIAS-AC" in core and core != text[:8000]
+
+
+def test_diff_paths_strip_carriage_returns():
+    import anchor_ops
+
+    chunk = "diff --git a/a.py b/a.py\r\n+x\r\n"
+    assert anchor_ops.diff_paths(chunk) == ["a.py"]
+    crlf = "diff --git a/package-lock.json b/package-lock.json\r\n" + "+x\r\n" * 5
+    assert "lockfile hunks omitted" in anchor_ops.collapse_noise_diff(crlf)
+
+
+def test_plan_excerpt_basename_under_another_directory_does_not_match():
+    import anchor_ops
+
+    text = "## Steps\n| 1 | edit | `docs/__init__.py` | t |\n| 2 | edit | `__init__.py` | t |\n"
+    got = anchor_ops.plan_excerpt(text, ["scripts/__init__.py"])
+    assert "docs/__init__.py" not in got and "`__init__.py`" in got
+
+
+def test_plan_excerpt_with_hundreds_of_paths_is_fast():
+    import time
+    import anchor_ops
+
+    paths = [f"pkg{i}/mod{i}.py" for i in range(500)]
+    lines = "\n".join(f"| {i} | edit | `other/file{i}.py` | t |" for i in range(3000))
+    text = f"## Steps\n{lines}\n| x | edit | `pkg7/mod7.py` | t |\n"
+    t0 = time.monotonic()
+    got = anchor_ops.plan_excerpt(text, paths)
+    assert time.monotonic() - t0 < 5
+    assert "pkg7/mod7.py" in got and "other/file1.py" not in got
