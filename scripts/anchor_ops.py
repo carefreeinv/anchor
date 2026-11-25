@@ -1238,6 +1238,9 @@ CRITIC_DIFF_CHUNK = 8000
 CRITIC_VERIFY_CAP = 2000
 CRITIC_PRIOR_CAP = 2500
 CRITIC_PYTEST_TIMEOUT = 60.0
+CRITIC_TRUNC_RETRIES = 2
+CRITIC_TRUNC_TAIL = 1500
+CRITIC_TRUNC_DONE_CAP = 1500
 
 
 def diff_chunks(diff: str, limit: int = CRITIC_DIFF_CHUNK) -> list[str]:
@@ -1490,6 +1493,35 @@ def critic_instruct(
     )
 
 
+_VERDICT_HEADING = re.compile(r"^#{2,3}\s*verdict\b", re.IGNORECASE | re.MULTILINE)
+
+
+def critic_last_truncated(text: str) -> bool:
+    """True for a non-empty last-slice reply that never reached a Verdict.
+
+    Empty bodies are the thinking-off retry's job in ``delegate()``; a reply
+    with a ``## Verdict`` heading was not cut off before the verdict, even when
+    its word is unparsable.
+    """
+    if not (text or "").strip():
+        return False
+    return not _VERDICT_HEADING.search(text) and critic_verdict(text) == "UNKNOWN"
+
+
+def build_truncated_verdict_user(plan_body: str, truncated: str) -> str:
+    """Succinct re-request; deliberately omits the plan/diff/template envelope."""
+    m = re.search(r"^##\s*Done when\b.*?(?=^##\s|\Z)", plan_body, re.S | re.M | re.I)
+    done = (m.group(0) if m else "")[:CRITIC_TRUNC_DONE_CAP]
+    tail = truncated.strip()[-CRITIC_TRUNC_TAIL:]
+    return (
+        "Your previous critic reply was cut off before the verdict. Do not "
+        "repeat the review. Reply with ONLY:\n\n## Verdict\n<exactly one word: "
+        "ACCEPT or REVISE or ESCALATE>\n\nOptionally one line under ## Notes. "
+        "Verdict the WHOLE plan.\n\n"
+        f"{done}\n\nEND OF YOUR TRUNCATED REPLY:\n{tail}"
+    )
+
+
 def build_critic_user(
     *,
     instruct: str,
@@ -1558,6 +1590,15 @@ def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -
                     registry=params.registry, user=user,
                 )
                 pieces.append(out)
+            for _retry in range(CRITIC_TRUNC_RETRIES):
+                if not pieces or not critic_last_truncated(pieces[-1]):
+                    break
+                name, again = _try_delegate(
+                    ctx, endpoint=params.delegate or "auto", role="critic",
+                    registry=params.registry,
+                    user=build_truncated_verdict_user(plan_body, pieces[-1]),
+                )
+                pieces[-1] = pieces[-1].rstrip() + "\n\n" + again
             last_text = pieces[-1] if pieces else ""
             pass_verdicts.append(critic_verdict(last_text))
             if len(pieces) > 1:

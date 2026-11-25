@@ -2115,3 +2115,84 @@ def test_git_ff_pull_ignores_untracked_plans(tmp_path):
     (work / "scratch.local.md").write_text("local\n", encoding="utf-8")
     pulled = ops.git_ff_pull(work)
     assert pulled["ok"] is True
+
+
+@pytest.mark.parametrize(
+    "text,truncated",
+    [
+        ("- [x] Done when holds\n- [x] No dead", True),
+        ("", False),
+        ("   \n", False),
+        ("## Verdict\nACCEPT", False),
+        ("## Verdict\n", False),
+        ("### Verdict\nmaybe", False),
+        ("Findings: none. Verdict: ACCEPT", False),
+    ],
+)
+def test_critic_last_truncated(text, truncated):
+    import anchor_ops
+
+    assert anchor_ops.critic_last_truncated(text) is truncated
+
+
+def _critic_retry_run(project, monkeypatch, tmp_path, replies):
+    pytest.importorskip("anchor_client")
+    import anchor_client
+
+    ep = _StubEndpoint(replies)
+
+    class StubFleet:
+        def __init__(self, _path, **_kw):
+            self.endpoints = [ep]
+
+        def pick(self, _role):
+            return ep
+
+        def lookup(self, _name):
+            return ep
+
+    reg = tmp_path / "endpoints.yaml"
+    reg.write_text("endpoints: []\n", encoding="utf-8")
+    monkeypatch.setattr(anchor_client, "Fleet", StubFleet)
+    write(project, "review-needed", "r1")
+    code, doc = cli(
+        ["review", "r1", "--root", str(project), "--json", "--delegate",
+         "--critic-passes", "1", "--registry", str(reg)],
+        interactive=True, answers=["skip"],
+    )
+    assert code == 0
+    return ep, doc["result"]["critic"]
+
+
+def test_critic_truncated_last_chunk_retries_succinctly_then_accepts(
+    project, monkeypatch, tmp_path
+):
+    ep, critic = _critic_retry_run(
+        project, monkeypatch, tmp_path,
+        ["- [x] Done when holds\n- [x] No dead", "## Verdict\nACCEPT"],
+    )
+    assert critic["verdict"] == "ACCEPT"
+    assert ep.calls == 2
+    assert "cut off before the verdict" in ep.users[1]
+    assert len(ep.users[1]) < len(ep.users[0])
+    assert "TEMPLATE:" not in ep.users[1] and "DIFF:" not in ep.users[1]
+
+
+def test_critic_truncated_last_chunk_stays_unknown_after_cap(
+    project, monkeypatch, tmp_path
+):
+    import anchor_ops
+
+    ep, critic = _critic_retry_run(
+        project, monkeypatch, tmp_path, ["- [x] No dead"],
+    )
+    assert critic["verdict"] == "UNKNOWN"
+    assert ep.calls == 1 + anchor_ops.CRITIC_TRUNC_RETRIES
+
+
+def test_critic_untruncated_reply_is_not_retried(project, monkeypatch, tmp_path):
+    ep, critic = _critic_retry_run(
+        project, monkeypatch, tmp_path, ["Findings: none.\n\n## Verdict\nREVISE"],
+    )
+    assert critic["verdict"] == "REVISE"
+    assert ep.calls == 1

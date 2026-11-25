@@ -175,7 +175,7 @@ def test_headless_runs_injected_delegate(project):
 
     def injected(endpoint, role, registry, user):
         calls.append(role)
-        return endpoint, "should not run"
+        return endpoint, "## Verdict\nACCEPT"
 
     ctx = ops.Ctx(
         mode=ops.Mode(False, "transport-test"),
