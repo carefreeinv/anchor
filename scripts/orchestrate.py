@@ -437,7 +437,12 @@ def task_touches_denied_plans(task: str) -> bool:
 FILES_INJECT_HEADER = (
     "FILES (read-only, emit a patch against these):"
 )
+CONTEXT_INJECT_HEADER = (
+    "CONTEXT FILES (read-only, named by the plan; do not edit, do not ask to read them):"
+)
 PER_FILE_INJECT_CHARS = 24_000
+_LIKELY_TOUCH_HEADING_RE = re.compile(r"(?im)^##\s+Likely touch points\s*$")
+_NEXT_HEADING_RE = re.compile(r"(?m)^##\s")
 _TOUCHES_HEADER_RE = re.compile(r"(?im)^\s*touches:\s*(.+)$")
 _PATH_TOKEN_RE = re.compile(r"^\.?[\w./+-]+(?:\.[\w.+-]+)*$")
 _INJECT_DENY_BASENAMES = frozenset({
@@ -463,6 +468,113 @@ def parse_task_touches(task: str) -> list[str]:
     ``scripts/foo.py`` is one path. Duplicate paths keep first-seen order.
     """
     return _dedupe_paths(_paths_from_touches_segment(_touches_segment(task)))
+
+
+def parse_plan_context_paths(plan: str, exclude: list[str] | None = None) -> list[str]:
+    """Backtick paths under the plan's ``## Likely touch points``, minus ``exclude``.
+
+    These are files the plan names for reading (patterns to copy, documents to
+    parse). The executor has no tools, so a path that is not inlined is a path it
+    cannot see; it answers "let me read the files" and produces no patch. Only
+    path-shaped tokens count, so prose such as ``pattern: x`` is not injected.
+    """
+    m = _LIKELY_TOUCH_HEADING_RE.search(plan or "")
+    if not m:
+        return []
+    body = plan[m.end():]
+    nxt = _NEXT_HEADING_RE.search(body)
+    if nxt:
+        body = body[:nxt.start()]
+    skip = {_norm_rel(e) for e in (exclude or [])}
+    tokens = [t.strip().split(":")[0].strip() for t in re.findall(r"`([^`\n]+)`", body)]
+    paths = [t for t in tokens if "/" in t or "." in Path(t).name]
+    return [p for p in _dedupe_paths(paths) if _looks_like_path(p) and p not in skip]
+
+
+def parse_plan_context_symbols(plan: str) -> dict[str, list[str]]:
+    """``{path: [symbol, ...]}`` from ``path: symbol()`` entries under Likely touch points."""
+    m = _LIKELY_TOUCH_HEADING_RE.search(plan or "")
+    if not m:
+        return {}
+    body = plan[m.end():]
+    nxt = _NEXT_HEADING_RE.search(body)
+    if nxt:
+        body = body[:nxt.start()]
+    out: dict[str, list[str]] = {}
+    for raw in re.findall(r"`([^`\n]+:[^`\n]+)`", body):
+        path, _, sym = raw.partition(":")
+        sym = sym.strip().rstrip("()").strip()
+        if sym and re.fullmatch(r"[\w.]+", sym):
+            out.setdefault(_norm_rel(path.strip()), []).append(sym)
+    return out
+
+
+CONTEXT_EXCERPT_CHARS = 3_000
+CONTEXT_WINDOW_LINES = 4
+_STOP_TITLECASE = frozenset({"Assert", "Helper", "Test", "Write", "Add", "Make", "Run"})
+
+
+def _task_terms(task: str, symbols: list[str]) -> list[str]:
+    """Backticked tokens, Title-case words, and named symbols from the task text."""
+    terms = [t.strip() for t in re.findall(r"`([^`\n]+)`", task)]
+    terms += [w for w in re.findall(r"\b[A-Z][a-z]{4,}\b", task) if w not in _STOP_TITLECASE]
+    terms += symbols
+    seen: set[str] = set()
+    out: list[str] = []
+    for t in terms:
+        if len(t) >= 3 and "/" not in t.strip("/") and t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
+def excerpt_context_file(
+    text: str, task: str, symbols: list[str] | None = None,
+    *, budget: int = CONTEXT_EXCERPT_CHARS, radius: int = CONTEXT_WINDOW_LINES,
+) -> str:
+    """The relevant hunks of a read-only context file, not the whole file.
+
+    Windows of ``radius`` lines around lines that mention a task term are ranked
+    by how many distinct terms they cover and kept, best first, until ``budget``
+    chars; gaps are marked. A file already within budget, or one no term matches,
+    is returned whole (truncated by the caller's per-file cap) rather than guessed at.
+    """
+    if len(text) <= budget:
+        return text
+    terms = _task_terms(task, symbols or [])
+    lines = text.splitlines()
+    hits = [i for i, ln in enumerate(lines) if any(t in ln for t in terms)]
+    if not hits:
+        return text
+    windows = []
+    for i in hits:
+        lo, hi = max(0, i - radius), min(len(lines), i + radius + 1)
+        covered = {t for t in terms if any(t in ln for ln in lines[lo:hi])}
+        windows.append((-len(covered), i, lo, hi))
+    keep: set[int] = set()
+    used = 0
+    for _, _, lo, hi in sorted(windows):
+        fresh = [j for j in range(lo, hi) if j not in keep]
+        cost = sum(len(lines[j]) + 1 for j in fresh)
+        if used + cost > budget:
+            continue
+        keep.update(fresh)
+        used += cost
+    if not keep:
+        j = min(hits)
+        keep = {j}
+    out: list[str] = []
+    prev = -1
+    for j in sorted(keep):
+        if prev >= 0 and j != prev + 1:
+            out.append(f"... [{j - prev - 1} lines omitted]")
+        elif prev < 0 and j > 0:
+            out.append(f"... [{j} lines omitted]")
+        out.append(lines[j])
+        prev = j
+    if prev < len(lines) - 1:
+        out.append(f"... [{len(lines) - 1 - prev} lines omitted]")
+    return "\n".join(out) + "\n"
 
 
 def _git_dirty(root: Path) -> bool:
@@ -623,10 +735,11 @@ def read_touches_files(
 
 def format_files_block(
     bodies: list[tuple[str, str]], omitted: list[str],
+    *, header: str = FILES_INJECT_HEADER,
 ) -> str:
     if not bodies and not omitted:
         return ""
-    chunks = [FILES_INJECT_HEADER + "\n"]
+    chunks = [header + "\n"]
     for rel, text in bodies:
         body = text if text.endswith("\n") else text + "\n"
         chunks.append(f"--- {rel} ---\n{body}")
@@ -642,6 +755,7 @@ def fit_files_block_to_budget(
     bodies: list[tuple[str, str]],
     omitted: list[str],
     ep: Endpoint,
+    header: str = FILES_INJECT_HEADER,
 ) -> str:
     """Shrink the FILES block until ``check_budget`` passes.
 
@@ -653,7 +767,7 @@ def fit_files_block_to_budget(
     extra_omit = list(omitted)
 
     def block_for(files: list[tuple[str, str]], omit: list[str]) -> str:
-        return format_files_block(files, omit)
+        return format_files_block(files, omit, header=header)
 
     def prompt_fits(prompt: str) -> bool:
         pressure = budget_pressure(system + prompt, ep)
@@ -861,13 +975,30 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
         if escalation_suffix:
             prompt += escalation_suffix
         if tree is not None:
-            bodies, omitted = read_touches_files(Path(tree), parse_task_touches(task))
+            touched = parse_task_touches(task)
+            bodies, omitted = read_touches_files(Path(tree), touched)
             prompt += fit_files_block_to_budget(
                 system=system,
                 base_prompt=prompt,
                 bodies=bodies,
                 omitted=omitted,
                 ep=ep,
+            )
+            ctx_bodies, ctx_omitted = read_touches_files(
+                Path(tree), parse_plan_context_paths(plan, exclude=touched),
+            )
+            ctx_symbols = parse_plan_context_symbols(plan)
+            ctx_bodies = [
+                (rel, excerpt_context_file(text, task, ctx_symbols.get(rel)))
+                for rel, text in ctx_bodies
+            ]
+            prompt += fit_files_block_to_budget(
+                system=system,
+                base_prompt=prompt,
+                bodies=ctx_bodies,
+                omitted=ctx_omitted,
+                ep=ep,
+                header=CONTEXT_INJECT_HEADER,
             )
 
         # Budget gate: refuse dispatch rather than truncate when the prompt already

@@ -1489,6 +1489,88 @@ def test_execute_task_drops_over_budget_touches_files(tmp_path, monkeypatch):
     assert "[omitted: BIG.txt (over budget)]" in user
 
 
+PLAN_WITH_CONTEXT = """# Plan: x
+
+## Likely touch points
+- `tests/new_test.py` \u2014 new test file (pattern: `docs/pattern.md`)
+- `docs/readme.md`, `docs/pattern.md: helper()` \u2014 read only
+- prose without a path
+
+## Goal
+g
+"""
+
+
+def test_parse_plan_context_paths_reads_touch_points_minus_touches():
+    from orchestrate import parse_plan_context_paths
+
+    got = parse_plan_context_paths(PLAN_WITH_CONTEXT, exclude=["tests/new_test.py"])
+    assert got == ["docs/pattern.md", "docs/readme.md"]
+    assert parse_plan_context_paths("# no section\n") == []
+
+
+def test_execute_task_injects_plan_context_files_read_only(tmp_path):
+    from orchestrate import CONTEXT_INJECT_HEADER, execute_task
+
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "pattern.md").write_text("PATTERN-BODY\n", encoding="utf-8")
+    (tmp_path / "docs" / "readme.md").write_text("README-BODY\n", encoding="utf-8")
+    fleet = FakeFleet([GOOD_OUTPUT, GOOD_OUTPUT])
+    execute_task(
+        "write test | tests/new_test.py | none | mid",
+        PLAN_WITH_CONTEXT,
+        fleet,
+        verify_cmd=None,
+        hold_on_fail=False,
+        worktree=tmp_path,
+    )
+    user = fleet.ep.last_messages[1]["content"]
+    assert CONTEXT_INJECT_HEADER in user
+    assert "--- docs/pattern.md ---" in user and "PATTERN-BODY" in user
+    assert "--- docs/readme.md ---" in user and "README-BODY" in user
+
+
+def test_excerpt_context_file_keeps_relevant_hunk_only():
+    from orchestrate import excerpt_context_file
+
+    filler = "".join(f"filler line {i}\n" for i in range(400))
+    text = filler + "## Usage\n\n| Invocation | Behavior |\n|---|---|\n| `/review` | the row |\n\n" + filler
+    got = excerpt_context_file(text, "Pull the `/review` Usage row", budget=600)
+    assert "| `/review` | the row |" in got and "## Usage" in got
+    assert "lines omitted]" in got
+    assert len(got) < 800
+    small = "tiny file\n"
+    assert excerpt_context_file(small, "anything `x`") == small
+    assert excerpt_context_file(text, "no matching words here", budget=600) == text
+
+
+def test_excerpt_context_file_uses_named_symbol():
+    from orchestrate import excerpt_context_file, parse_plan_context_symbols
+
+    assert parse_plan_context_symbols(PLAN_WITH_CONTEXT) == {"docs/pattern.md": ["helper"]}
+    body = "".join(f"x{i} = {i}\n" for i in range(300)) + "def helper():\n    return 1\n"
+    got = excerpt_context_file(body, "do it", ["helper"], budget=300)
+    assert "def helper():" in got and "x0 = 0" not in got
+
+
+def test_execute_task_sends_context_hunk_not_whole_file(tmp_path):
+    from orchestrate import execute_task
+
+    (tmp_path / "docs").mkdir()
+    filler = "".join(f"filler line {i}\n" for i in range(600))
+    (tmp_path / "docs" / "pattern.md").write_text(
+        filler + "## Usage\n| `/review` | THE-ROW |\n" + filler, encoding="utf-8")
+    fleet = FakeFleet([GOOD_OUTPUT, GOOD_OUTPUT])
+    execute_task(
+        "pull the `/review` Usage row | tests/new_test.py | none | mid",
+        PLAN_WITH_CONTEXT, fleet, verify_cmd=None, hold_on_fail=False, worktree=tmp_path,
+    )
+    user = fleet.ep.last_messages[1]["content"]
+    assert "THE-ROW" in user
+    assert "filler line 300" not in user or "filler line 0\n" not in user
+    assert "lines omitted]" in user
+
+
 class NamedEndpoint:
     def __init__(self, name, replies, *, model="m"):
         self.name = name

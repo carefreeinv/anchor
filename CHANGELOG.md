@@ -8,6 +8,8 @@ Newest first.
 
 ### Added
 
+- **The executor now sees the files a plan names for reading, as relevant hunks.** Files listed under `## Likely touch points` that a task does not edit are sent as read-only context, cut to the windows around the task's terms and any `path: symbol()` entry (about 3 KB per file, gaps marked) instead of being left out, so a tool-less executor no longer replies "let me read the files" with no patch. Touches files are still sent whole. `anchor work` also stops resuming after two consecutive explore-only runs rather than repeating the same failure five times.
+
 - **`anchor work --run` auto-resumes remote give-up.** FORMAT/NOOP 0-ok and a missing executor (timeout / unreachable) retry the same claimed plan up to 5 `orchestrate.py` invocations. `failed-scope` / `failed-role` / `refused-fit` stop immediately. Opt out with `--no-resume` or `ANCHOR_WORK_RESUME=0`. Inner per-task `MAX_ATTEMPTS` and executor failover are unchanged.
 
 - **Colleague push-back, product-research nudge, and Docusaurus-by-default onboarding.** Mythos-core **rule 16** pushes back once on a materially sub-par path (named concern + a concrete better alternative; the operator's next call is final). **Rule 17** suggests a practicality/competition/marketability/difficulty research pass once per product-dev project or major feature (never unsolicited execution; skip internal/infra/doctrine). `/anchor` suggests Docusaurus with `@docusaurus/theme-mermaid` when the target has no docs-site markers, and never auto-creates one.

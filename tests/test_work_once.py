@@ -897,6 +897,30 @@ def test_resume_loop_caps_at_five(tmp_path):
     assert code == 2 and len(calls) == 5
 
 
+def _explore_only_payload() -> dict:
+    hist = ["NOOP: explore-only reply (preflight / fake shell, no patch); not retrying FORMAT"]
+    return {"time": "t", "results": [
+        {"status": "failed-noop", "history": list(hist)},
+        {"status": "failed-noop", "history": list(hist)},
+    ]}
+
+
+def test_resume_loop_stops_after_two_explore_only_runs(tmp_path):
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        calls.append(1)
+        _write_out(extra, _explore_only_payload())
+        return 2
+
+    code = work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=True, out_dir=tmp_path / "runs"
+    )
+    assert code == 2 and len(calls) == 2
+
+
 def test_resume_loop_does_not_retry_failed_scope(tmp_path):
     dest = tmp_path / "plan.md"
     dest.write_text("# p\n", encoding="utf-8")

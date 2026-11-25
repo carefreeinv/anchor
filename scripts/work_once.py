@@ -360,6 +360,22 @@ def classify_orchestrate_run(
     return CLASS_OTHER
 
 
+_EXPLORE_ONLY_MARK = "NOOP: explore-only"
+
+
+def _is_explore_only_run(payload: dict | None) -> bool:
+    """True when every task in the run ended on the explore-only NOOP.
+
+    The executor fails closed on that reply because a retry gets the same
+    checklist; resuming the whole run repeats the same miss.
+    """
+    results = list((payload or {}).get("results") or [])
+    return bool(results) and all(
+        any(str(h).startswith(_EXPLORE_ONLY_MARK) for h in (r.get("history") or []))
+        for r in results
+    )
+
+
 def load_run_json(path: Path) -> dict | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -401,6 +417,7 @@ def run_orchestrate_with_resume(
     attempt_dir.mkdir(parents=True, exist_ok=True)
     last_code = 2
     first_class: str | None = None
+    prev_explore_only = False
     for i in range(cap):
         out_path = attempt_dir / f"orchestration_run.resume-{i + 1}.json"
         extra_i = extra + ["--out", str(out_path)]
@@ -415,6 +432,14 @@ def run_orchestrate_with_resume(
             first_class = klass
         elif klass != first_class:
             return last_code
+        explore_only = _is_explore_only_run(payload)
+        if explore_only and prev_explore_only:
+            print(
+                "[work] explore-only replies twice running; not resuming again",
+                file=sys.stderr,
+            )
+            return last_code
+        prev_explore_only = explore_only
         if i + 1 < cap:
             print(
                 f"[work] remote give-up; resume {i + 2}/{cap}",
