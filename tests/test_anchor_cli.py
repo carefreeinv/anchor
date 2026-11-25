@@ -2607,3 +2607,113 @@ def test_work_claim_error_on_ready_plan_adds_no_lane_hint(project, monkeypatch):
     assert code == 1
     assert "hint" not in doc["result"]
     assert "not a ready lane" not in json.dumps(doc)
+
+
+# --- critic plan core / per-slice excerpts -------------------------------------
+
+_LONG_PLAN = """# Plan: long
+
+- **Priority:** P2
+- **Preferred models:** mid
+
+## Goal
+Ship the long thing.
+
+## Context read
+{filler}
+- `scripts/foo.py` — the entry point
+
+## Constraints
+- keep it small
+
+## Steps
+| # | Task | Touches | Verify by |
+|---|------|---------|-----------|
+| 1 | edit foo | `scripts/foo.py` | pytest |
+| 2 | edit bar | `scripts/bar.py` | pytest |
+
+## Done when
+- ACCEPTANCE-MARKER holds
+"""
+
+
+def _long_plan(filler_lines: int = 400) -> str:
+    return _LONG_PLAN.format(filler="\n".join(f"- filler line {i} " + "x" * 40
+                                              for i in range(filler_lines)))
+
+
+def test_plan_core_keeps_done_when_past_the_old_8000_cut():
+    import anchor_ops
+
+    text = _long_plan()
+    assert len(text) > 8000 and text.index("ACCEPTANCE-MARKER") > 8000
+    core = anchor_ops.plan_core(text)
+    assert "ACCEPTANCE-MARKER" in core
+    assert "Ship the long thing." in core and "keep it small" in core
+    assert "filler line 5 " not in core and len(core) < 5000
+    assert core.rstrip().endswith("ACCEPTANCE-MARKER holds")
+
+
+def test_plan_core_falls_back_to_head_without_goal_or_done_when():
+    import anchor_ops
+
+    text = "# Plan: odd\n\njust prose " * 2000
+    assert anchor_ops.plan_core(text) == text[:8000]
+
+
+def test_plan_core_caps_an_oversized_done_when_but_keeps_its_start():
+    import anchor_ops
+
+    text = "## Goal\ng\n\n## Done when\n" + "\n".join(f"- ac {i}" for i in range(2000))
+    core = anchor_ops.plan_core(text)
+    assert "- ac 0" in core and len(core) <= anchor_ops.CRITIC_PLAN_DONE_CAP + 200
+
+
+def test_plan_excerpt_matches_only_slice_files():
+    import anchor_ops
+
+    text = _long_plan(5)
+    got = anchor_ops.plan_excerpt(text, ["scripts/foo.py"])
+    assert "edit foo" in got and "the entry point" in got
+    assert "edit bar" not in got
+    assert anchor_ops.plan_excerpt(text, []) == ""
+    assert anchor_ops.plan_excerpt(text, ["docs/unrelated.md"]) == ""
+
+
+def test_diff_paths_reads_both_sides_once():
+    import anchor_ops
+
+    chunk = "diff --git a/x/a.py b/x/a.py\n+1\ndiff --git a/old.py b/new.py\n"
+    assert anchor_ops.diff_paths(chunk) == ["x/a.py", "new.py", "old.py"]
+    assert anchor_ops.diff_paths("@@ hard-sliced tail") == []
+
+
+def test_collapse_noise_diff_keeps_lockfile_header_but_drops_hunks():
+    import anchor_ops
+
+    diff = (
+        "diff --git a/scripts/a.py b/scripts/a.py\n+real change\n"
+        "diff --git a/package-lock.json b/package-lock.json\n" + "+x\n" * 500
+    )
+    got = anchor_ops.collapse_noise_diff(diff)
+    assert "+real change" in got
+    assert "diff --git a/package-lock.json" in got and "+x\n+x" not in got
+    assert "lockfile hunks omitted" in got
+    assert anchor_ops.collapse_noise_diff("") == ""
+
+
+def test_critic_slice_prompt_carries_done_when_beyond_old_cut(
+    project, monkeypatch, tmp_path
+):
+    path = write(project, "review-needed", "r1")
+    path.write_text(_long_plan(), encoding="utf-8")
+    ep = _StubEndpoint("## Verdict\nACCEPT")
+    reg = _stub_registry(monkeypatch, tmp_path, ep)
+    code, _doc = cli(
+        ["review", "r1", "--root", str(project), "--json", "--delegate",
+         "--critic-passes", "1", "--registry", str(reg)],
+        interactive=True, answers=["skip"],
+    )
+    assert code == 0 and ep.users
+    assert "ACCEPTANCE-MARKER" in ep.users[0]
+    assert len(ep.users[0]) < 8000  # no 8000-char plan head; diff is empty here

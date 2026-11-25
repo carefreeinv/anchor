@@ -1255,6 +1255,12 @@ CRITIC_PYTEST_TIMEOUT = 60.0
 CRITIC_TRUNC_RETRIES = 2
 CRITIC_TRUNC_TAIL = 1500
 CRITIC_TRUNC_DONE_CAP = 1500
+CRITIC_PLAN_HEAD_FALLBACK = 8000
+CRITIC_PLAN_HEADER_CAP = 800
+CRITIC_PLAN_GOAL_CAP = 1500
+CRITIC_PLAN_CONSTRAINTS_CAP = 2000
+CRITIC_PLAN_DONE_CAP = 3500
+CRITIC_PLAN_EXCERPT_CAP = 1500
 
 
 def diff_chunks(diff: str, limit: int = CRITIC_DIFF_CHUNK) -> list[str]:
@@ -1522,6 +1528,100 @@ def critic_last_truncated(text: str) -> bool:
     return not _VERDICT_HEADING.search(text) and critic_verdict(text) == "UNKNOWN"
 
 
+_PLAN_SECTION = re.compile(r"(?m)^##\s+(.+?)\s*$")
+_DIFF_PATH = re.compile(r"(?m)^diff --git a/(\S+) b/(\S+)")
+_LOCKFILE = re.compile(
+    r"(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|Cargo\.lock|"
+    r"Gemfile\.lock|composer\.lock|uv\.lock)$"
+)
+
+
+def _plan_sections(text: str) -> tuple[str, dict[str, str]]:
+    """Split plan markdown into (preamble, {lowercased heading: full section})."""
+    marks = list(_PLAN_SECTION.finditer(text))
+    if not marks:
+        return text, {}
+    sections: dict[str, str] = {}
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        sections.setdefault(m.group(1).strip().lower(), text[m.start():end].rstrip())
+    return text[: marks[0].start()], sections
+
+
+def plan_core(text: str) -> str:
+    """Header + Goal + Constraints + Done when, for every critic slice.
+
+    Done when is never cut below ``CRITIC_PLAN_DONE_CAP`` and is placed last so a
+    long plan cannot push the acceptance criteria out of the prompt. A plan with
+    neither a Goal nor a Done-when heading falls back to its first 8000 chars.
+    """
+    pre, secs = _plan_sections(text)
+    done = next((v for k, v in secs.items() if k.startswith("done when")), "")
+    goal = secs.get("goal", "")
+    if not done and not goal:
+        return text[:CRITIC_PLAN_HEAD_FALLBACK]
+    cons = next((v for k, v in secs.items() if k.startswith("constraints")), "")
+    parts = [pre.strip()[:CRITIC_PLAN_HEADER_CAP], goal[:CRITIC_PLAN_GOAL_CAP],
+             cons[:CRITIC_PLAN_CONSTRAINTS_CAP], done[:CRITIC_PLAN_DONE_CAP]]
+    return "\n\n".join(p for p in parts if p)
+
+
+def diff_paths(chunk: str) -> list[str]:
+    """Files named in a diff slice (a hard-sliced tail may name none)."""
+    seen: list[str] = []
+    for m in _DIFF_PATH.finditer(chunk):
+        for path in (m.group(2), m.group(1)):
+            if path not in seen:
+                seen.append(path)
+    return seen
+
+
+def plan_excerpt(text: str, paths: list[str], cap: int = CRITIC_PLAN_EXCERPT_CAP) -> str:
+    """Steps, touch-point and context lines that name one of the slice's files.
+
+    Advisory context only: it never replaces ``plan_core`` and may be empty.
+    """
+    if not paths:
+        return ""
+    _pre, secs = _plan_sections(text)
+    needles = {p for p in paths} | {p.rsplit("/", 1)[-1] for p in paths}
+    out: list[str] = []
+    for key, body in secs.items():
+        if not key.startswith(("steps", "likely touch points", "context read")):
+            continue
+        for line in body.splitlines()[1:]:
+            if line.strip() and any(n in line for n in needles) and line not in out:
+                out.append(line.rstrip())
+    joined = "\n".join(out)
+    if len(joined) > cap:
+        joined = joined[:cap].rsplit("\n", 1)[0] + "\n…"
+    return joined
+
+
+def plan_block_for_slice(core: str, text: str, chunk: str) -> str:
+    excerpt = plan_excerpt(text, diff_paths(chunk))
+    if not excerpt:
+        return core
+    return f"{core}\n\nPLAN LINES THAT NAME FILES IN THIS SLICE:\n{excerpt}"
+
+
+def collapse_noise_diff(diff: str) -> str:
+    """Replace lockfile hunks with a one-line note; the file stays in CHANGED FILES."""
+    if not diff or "diff --git" not in diff:
+        return diff
+    parts = re.split(r"(?m)(?=^diff --git )", diff)
+    out: list[str] = []
+    for part in parts:
+        m = _DIFF_PATH.match(part)
+        if m and _LOCKFILE.search(m.group(2)):
+            n = part.count("\n")
+            out.append(f"diff --git a/{m.group(1)} b/{m.group(2)}\n"
+                       f"(lockfile hunks omitted from critic diff: {n} lines)\n")
+        else:
+            out.append(part)
+    return "".join(out)
+
+
 def build_truncated_verdict_user(plan_body: str, truncated: str) -> str:
     """Succinct re-request; deliberately omits the plan/diff/template envelope."""
     m = re.search(r"^##\s*Done when\b.*?(?=^##\s|\Z)", plan_body, re.S | re.M | re.I)
@@ -1592,7 +1692,9 @@ def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -
         template = anchor_client.load_prompt("anchor/templates/review.md")
     except (ImportError, OSError):
         template = ""
-    plan_body = (text or "")[:8000]
+    plan_text = text or ""
+    plan_body = plan_core(plan_text)
+    diff = collapse_noise_diff(diff)
     verification = critic_verification_block(root, pkg, diff)
     pick_order = critic_pick_order_note(diff) is not None
     chunks = diff_chunks(diff)
@@ -1620,7 +1722,7 @@ def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -
                         i, len(chunks), last=last, pick_order=pick_order,
                     ),
                     template=template,
-                    plan_body=plan_body,
+                    plan_body=plan_block_for_slice(plan_body, plan_text, chunk),
                     verification=verification,
                     prior=prior,
                     chunk=chunk,
