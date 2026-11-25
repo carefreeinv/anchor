@@ -20,6 +20,8 @@ Newest first.
 
 ### Changed
 
+- **Bare `/review` no longer asks promotion-vs-feature.** With a non-empty `review-needed/` queue it goes straight to plan review (batch or single pick) from any branch, even when `dev` is also ahead of `main`. `/review --promote` still forces promotion review, and an empty queue still falls through to it. Claude command, Grok skill, and docs updated.
+
 - **A per-agent worktree refuses to switch `feature/<slug>` while dirty.** `ensure_worktree` raises `DirtyWorktreeError` (naming both branches and the dirty paths, untracked included) instead of checking the next slug out on top of the last plan's uncommitted files; nothing is stashed or reset. `anchor work --run` surfaces it and the plan stays in `in-progress/`. Resuming the same slug with a dirty tree still works.
 
 - **Skills file a bug and fall back when a CLI verb fails at runtime.** `/work`, `/review`, `/draft`, and `/release` (Claude commands and Grok skills) treat crash, empty critic, hang, unexpected exit 2, or critic-not-delegated as a runtime failure: they write `.plans/bugs/<slug>.local.md` and immediately continue with in-session logic. Idle/usage (empty queue, missing slug) does not file. Standing rules in `CLAUDE.md` / `GROK.md` say the same.
