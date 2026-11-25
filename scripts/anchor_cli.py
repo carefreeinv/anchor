@@ -771,11 +771,13 @@ def _endpoint_known(name: str, registry: str | None, root: str) -> bool:
 
         reg = Path(registry) if registry else anchor_client.DEFAULT_REGISTRY
         bound = plan_store.discover_project_root(Path(root)) or Path(root)
-        anchor_client.Fleet(reg, overlay_root=bound, probe_health=False).lookup(name)
-    except LookupError:
-        return False
+        fleet = anchor_client.Fleet(reg, overlay_root=bound, probe_health=False)
     except Exception:  # noqa: BLE001 — unreadable registry: leave it to delegate()
         return True
+    try:
+        fleet.lookup(name)
+    except LookupError:
+        return False
     return True
 
 
@@ -785,14 +787,24 @@ def _brief_after_delegate(args: argparse.Namespace, words: tuple[str, ...]) -> t
     ``anchor draft --delegate "a short brief"`` parses the brief as the endpoint
     and leaves no words. A value with whitespace, or one that names no registry
     endpoint, is the brief's first word(s): put it back and use the default
-    planner. Bare ``--delegate`` and ``--delegate <known endpoint> "brief"`` keep
-    their meaning.
+    planner. A single unknown word is announced on stderr, since it may be a
+    mistyped endpoint. With ``--no-delegate`` no endpoint is used, so the value
+    is always the brief and the registry is not consulted. Bare ``--delegate``,
+    ``--delegate <known endpoint> "brief"`` and ``--list`` keep their meaning.
     """
     value = getattr(args, "delegate", None)
     if value in (None, "auto") or getattr(args, "list", False):
         return words
-    if " " not in value and _endpoint_known(value, getattr(args, "registry", None), args.root):
+    if getattr(args, "no_delegate", False) or any(c.isspace() for c in value):
+        args.delegate = "auto"
+        return (value, *words)
+    if _endpoint_known(value, getattr(args, "registry", None), args.root):
         return words
+    print(
+        f"anchor draft: --delegate {value!r} names no registry endpoint; "
+        "treating it as part of the brief (default planner)",
+        file=sys.stderr,
+    )
     args.delegate = "auto"
     return (value, *words)
 

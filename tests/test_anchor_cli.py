@@ -7,6 +7,7 @@ asked; `--list` / `--no-run` do not. Merge still needs an operator decision
 """
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import subprocess
@@ -1095,6 +1096,65 @@ def test_draft_delegate_known_endpoint_then_brief_keeps_both(project, monkeypatc
     assert code == 0
     assert doc["result"]["plan"] == "drafts/a-short-brief.local.md"
     assert "h100-planner" in picked and "pick" not in picked
+
+
+def test_draft_delegate_typo_endpoint_with_words_is_announced(
+    project, monkeypatch, tmp_path, capsys
+):
+    ep, reg, picked = _named_fleet(monkeypatch, tmp_path, "h100-planner")
+    code, doc = cli([
+        "draft", "--delegate", "h100-plannr", "a", "brief", "--root", str(project),
+        "--registry", str(reg), "--json",
+    ])
+    assert code == 0
+    assert doc["result"]["plan"] == "drafts/h100-plannr-a-brief.local.md"
+    assert picked == ["pick"]
+    assert "names no registry endpoint" in capsys.readouterr().err
+
+
+def test_draft_delegate_brief_with_tab_or_newline_is_the_brief(project, monkeypatch, tmp_path):
+    ep, reg, picked = _named_fleet(monkeypatch, tmp_path, "h100-planner")
+    code, doc = cli([
+        "draft", "--delegate", "ship\tit\nnow", "--root", str(project),
+        "--registry", str(reg), "--json",
+    ])
+    assert code == 0 and doc["action"] != "list"
+    assert picked == ["pick"]
+
+
+def test_draft_delegate_brief_with_no_delegate_still_slugs_from_brief(
+    project, monkeypatch, tmp_path
+):
+    ep, reg, picked = _named_fleet(monkeypatch, tmp_path, "h100-planner")
+    code, doc = cli([
+        "draft", "--delegate", "High-priority feature: x", "--no-delegate",
+        "--root", str(project), "--registry", str(reg), "--json",
+    ])
+    assert code == 0 and doc["action"] != "list"
+    assert doc["result"]["plan"] == "drafts/high-priority-feature-x.local.md"
+    assert ep.calls == 0 and picked == []
+
+
+def test_draft_delegate_malformed_registry_keeps_endpoint_reading(
+    project, monkeypatch, tmp_path
+):
+    anchor_client = pytest.importorskip("anchor_client")
+
+    class BadFleet:
+        def __init__(self, *_a, **_kw):
+            raise KeyError("name")  # a registry row without `name`
+
+    monkeypatch.setattr(anchor_client, "Fleet", BadFleet)
+    reg = tmp_path / "endpoints.yaml"
+    reg.write_text("endpoints: []\n", encoding="utf-8")
+    import anchor_cli as cli_mod
+
+    ns = argparse.Namespace(
+        delegate="refactor", list=False, no_delegate=False,
+        registry=str(reg), root=str(project),
+    )
+    assert cli_mod._brief_after_delegate(ns, ()) == ()
+    assert ns.delegate == "refactor"
 
 
 def test_draft_list_with_delegate_stays_a_list(project, monkeypatch, tmp_path):
