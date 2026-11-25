@@ -373,6 +373,17 @@ _LANE_MISS_RANK = (
 )
 
 
+def _live_lease_holder(plans_root: Path, ref: PlanRef) -> str | None:
+    """Agent id holding an unexpired lease on ``ref``; ``None`` if none or unreadable."""
+    try:
+        from plan_lease import active_lease
+
+        lease = active_lease(plans_root, ref.rel)
+    except Exception:
+        return None
+    return lease.agent_id if lease else None
+
+
 def lane_miss(plans_root: Path, slug: str) -> tuple[PlanRef, str] | None:
     """Locate a named slug that work cannot claim, in any other lane.
 
@@ -389,6 +400,12 @@ def lane_miss(plans_root: Path, slug: str) -> tuple[PlanRef, str] | None:
         if r.lane in _LANE_MISS_RANK
         else len(_LANE_MISS_RANK),
     )
+    holder = _live_lease_holder(plans_root, ref) if ref.lane == IN_PROGRESS_LANE else None
+    if holder:
+        return ref, (
+            f"{ref.rel} is in {ref.lane}/, held by {holder} (lease active); "
+            "leave it alone"
+        )
     verb = _LANE_NEXT_VERB.get(ref.lane, "not a ready lane")
     hint = f"{ref.rel} is in {ref.lane}/, not a ready lane; next: " + verb.format(
         slug=ref.slug
