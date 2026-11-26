@@ -36,6 +36,7 @@ Newest first.
 
 ### Fixed
 
+- **`.plans/.gitignore` ignores `var/` inside a plan's folder.** Both this repo's file and the scaffolded one now carry `*/*/var/`, so `.plans/<lane>/<slug>/var/` stays untracked even when the root `.gitignore` only ignores `/var/`.
 - Stop `anchor work` and `work_once.py` from parking a plan in `review-needed/` when any task is not `ok`. `orchestrate.py` now exits 5 for a partial run (the work is commit-prepped and committed on `feature/<slug>`, the plan stays in `in-progress/`) and 2 when no task is `ok` or a task failed the scope or role gate. A resume after a partial commit executes the tasks again instead of skipping them as already present and finishing.
 - **`anchor work --run` no longer edits the checkout it was started from when the agent's worktree cannot be prepared.** A stale `var/worktrees/<agent>` directory (one git does not know) used to log `worktree ensure skipped` and run the executor with no `--worktree`, so patches landed on the current branch. Any failure to prepare the worktree in a git project (a stale path, a git lock, a permission or registry error) now refuses the run before any executor call, names the cause and fix, and leaves the plan claimed; the stale directory is left for you to remove or avoid with another `--agent-id`. A project that is not a git repository still runs with no worktree.
 

@@ -2,5 +2,9 @@
 # Tracked plans use <slug>.md (no .local). See README.md.
 **/*.local.md
 
+# Local-only files inside a plan folder (.plans/<lane>/<slug>/var/), whatever
+# the project's root .gitignore says about var/.
+*/*/var/
+
 # work_once.py claim leases (advisory coordination; path remains ready marker)
 .leases/
