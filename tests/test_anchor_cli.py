@@ -333,7 +333,7 @@ def test_bare_work_starts_orchestrate(project, monkeypatch):
 
     seen: list = []
 
-    def fake_orch(dest, extra):
+    def fake_orch(dest, extra, **_):
         seen.append(dest)
         return 0
 
@@ -352,7 +352,7 @@ def test_work_run_headless_starts_orchestrate(project, monkeypatch):
 
     seen: list = []
 
-    def fake_orch(dest, extra):
+    def fake_orch(dest, extra, **_):
         seen.append(dest)
         return 0
 
@@ -520,7 +520,7 @@ def test_work_run_format_noop_resumes_until_ok(project, monkeypatch, tmp_path):
         ]
     }
 
-    def fake(_dest, extra):
+    def fake(_dest, extra, **_):
         i = len(calls)
         calls.append(1)
         code = seq[i]
@@ -587,7 +587,7 @@ def test_work_run_headless_forwards_endpoint(project, monkeypatch):
 
     seen: list[list[str]] = []
 
-    def fake_orch(_dest, extra):
+    def fake_orch(_dest, extra, **_):
         seen.append(list(extra))
         return 0
 
@@ -3263,4 +3263,295 @@ def test_watch_signal_during_the_wait_stops_at_once(project, name):
     assert time.monotonic() - started < 10
     assert f"[watch] stop ticks=1 ({name})" in err and "tick 2" not in err
     assert json.loads(out)["result"]["ticks"] == 1
+
+
+def test_release_leaves_untracked_files_alone(git_repo):
+    _watch_release_repo(git_repo)
+    (git_repo / "notes.txt").write_text("mine\n", encoding="utf-8")
+
+    _, doc = _watch_release(git_repo)
+
+    assert doc["result"]["release"]["tag"] == "v0.1.1"
+    assert _git(git_repo, "show", "--name-only", "--format=", "HEAD") == "CHANGELOG.md"
+    assert "?? notes.txt" in _git(git_repo, "status", "--porcelain")
+
+
+def test_release_refuses_uncommitted_tracked_changes(git_repo):
+    _watch_release_repo(git_repo)
+    (git_repo / "README").write_text("edited\n", encoding="utf-8")
+
+    code, doc = _watch_release(git_repo)
+
+    assert code == 3 and doc["result"]["release"]["pending"][0]["step"] == "dirty-tree"
+    assert _tags(git_repo) == ["v0.1.0"]
+
+
+@pytest.mark.parametrize("failure", ["tests", "commit"])
+def test_release_stops_and_restores_on_a_failed_gate(git_repo, failure):
+    _watch_release_repo(git_repo)
+    (git_repo / "tests").mkdir()
+    ok = failure == "commit"
+    (git_repo / "tests" / "test_x.py").write_text(
+        f"def test_x():\n    assert {ok}\n", encoding="utf-8",
+    )
+    _git(git_repo, "add", "tests")
+    _git(git_repo, "commit", "-m", "tests")
+    if failure == "commit":
+        hook = git_repo / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+    head = _git(git_repo, "rev-parse", "HEAD")
+
+    code, doc = _watch_release(git_repo)
+
+    assert code == 2 and f"release {failure}" in doc["result"]["release"]["error"]
+    assert _git(git_repo, "rev-parse", "HEAD") == head
+    assert _tags(git_repo) == ["v0.1.0"]
+    assert _git(git_repo, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_watch_release_off_base_skips_and_the_loop_goes_on(git_repo):
+    _watch_release_repo(git_repo)
+    _git(git_repo, "branch", "dev")
+    _git(git_repo, "commit", "--allow-empty", "-m", "ahead of dev")
+
+    code, doc = cli(
+        ["watch", "--no-run", "--release", "--json", "--interval", "1",
+         "--watch-cycles", "2", "--root", str(git_repo)],
+    )
+
+    assert doc["result"]["ticks"] == 2 and code == 1
+    assert doc["result"]["release"]["skipped"] == "head-not-release-base"
+
+
+def test_watch_release_error_is_recorded_not_raised(git_repo, monkeypatch):
+    import anchor_ops as ops
+
+    _watch_release_repo(git_repo)
+
+    def boom(*_args):
+        raise ops.CliError("tag refused")
+
+    monkeypatch.setattr(ops, "op_release_ship", boom)
+
+    code, doc = _watch_release(git_repo)
+
+    assert code == 2 and doc["result"]["release"]["error"] == "tag refused"
+
+
+def _released_with_origin(repo, tmp_path):
+    _watch_release_repo(repo)
+    origin = tmp_path / "origin.git"
+    _git(repo, "init", "--bare", str(origin))
+    _git(repo, "remote", "add", "origin", str(origin))
+    return origin
+
+
+def test_partly_rejected_release_push_publishes_nothing(git_repo, tmp_path):
+    origin = _released_with_origin(git_repo, tmp_path)
+    hook = origin / "hooks" / "update"
+    hook.write_text('#!/bin/sh\ncase "$1" in refs/heads/*) exit 1;; esac\n', encoding="utf-8")
+    hook.chmod(0o755)
+
+    for _ in range(2):
+        code, doc = _watch_release(git_repo, "--push")
+        assert code == 2 and doc["result"]["release"]["error"]
+
+    assert _tags(origin) == []
+
+
+def test_release_tag_without_its_branch_on_origin_is_not_done(git_repo, tmp_path):
+    origin = _released_with_origin(git_repo, tmp_path)
+    _git(git_repo, "push", "origin", "main")
+    _watch_release(git_repo)
+    _git(git_repo, "push", "origin", "v0.1.1")
+
+    _, doc = _watch_release(git_repo, "--push")
+
+    assert doc["result"]["release"]["pushed"] == ["main", "v0.1.1"]
+    assert _git(origin, "rev-parse", "main") == _git(git_repo, "rev-parse", "HEAD")
+
+
+def test_release_recovery_never_publishes_later_commits(git_repo, tmp_path):
+    origin = _released_with_origin(git_repo, tmp_path)
+    _watch_release(git_repo)
+    _git(git_repo, "checkout", "-q", "--detach")
+    _git(git_repo, "branch", "-f", "main", _git(
+        git_repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "later",
+    ))
+
+    code, doc = _watch_release(git_repo, "--push")
+
+    assert code == 2 and "not the release base main" in doc["result"]["release"]["error"]
+    assert _tags(origin) == []
+    assert _git(origin, "for-each-ref") == ""
+
+
+def _critic_stub(monkeypatch, verdict):
+    import anchor_ops as ops
+
+    runs: list[str] = []
+
+    def critic(_rp, _ctx, ref, _pkg, _root, res):
+        runs.append(ref.slug)
+        res.data["critic"] = {"verdict": verdict, "text": f"## Verdict\n{verdict}\n"}
+
+    monkeypatch.setattr(ops, "_critic", critic)
+    return runs
+
+
+def test_watch_reviews_a_plan_once_until_it_changes(git_repo, monkeypatch):
+    write(git_repo, "review-needed", "done-one")
+    _git(git_repo, "add", ".plans")
+    _git(git_repo, "commit", "-m", "plan")
+    _git(git_repo, "branch", "feature/done-one")
+    runs = _critic_stub(monkeypatch, "ACCEPT")
+    tick = ["watch", "--once", "--no-run", "--json", "--root", str(git_repo)]
+
+    first, _ = cli(tick)
+    second, doc = cli(tick)
+
+    assert (first, second, len(runs)) == (0, 1, 1)
+    assert doc["result"]["review"]["cached"] is True
+    assert doc["result"]["review"]["verdict"] == "ACCEPT"
+    assert _git(git_repo, "status", "--porcelain") == ""
+
+    moved = _git(git_repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "more")
+    _git(git_repo, "branch", "-f", "feature/done-one", moved)
+    cli(tick)
+    plan = git_repo / ".plans" / "review-needed" / "done-one.md"
+    plan.write_text(plan.read_text(encoding="utf-8") + "\nmore\n", encoding="utf-8")
+    cli(tick)
+    cli([*tick, "--critic-passes", "3"])
+
+    assert len(runs) == 4
+
+
+def test_watch_reviews_again_after_no_verdict(project, monkeypatch):
+    write(project, "review-needed", "done-one")
+    runs = _critic_stub(monkeypatch, None)
+    tick = ["watch", "--once", "--no-run", "--json", "--root", str(project)]
+
+    cli(tick)
+    cli(tick)
+
+    assert len(runs) == 2
+
+
+def test_watch_land_says_why_it_cannot_fast_forward(git_repo, monkeypatch):
+    write(git_repo, "review-needed", "done-one")
+    _git(git_repo, "add", ".plans")
+    _git(git_repo, "commit", "-m", "plan")
+    _git(git_repo, "branch", "dev")
+    _git(git_repo, "branch", "feature/done-one")
+    for branch in ("feature/done-one", "dev"):
+        tip = _git(git_repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", branch)
+        _git(git_repo, "branch", "-f", branch, tip)
+    runs = _critic_stub(monkeypatch, "ACCEPT")
+    argv = ["watch", "--once", "--no-run", "--land", "--json", "--root", str(git_repo)]
+
+    for _ in range(2):
+        _, doc = cli(argv)
+        review = doc["result"]["review"]
+        assert "not a fast-forward" in review["notes"][-1]
+        assert review["pending"][0]["step"] == "merge-commit"
+
+    assert len(runs) == 1
+
+
+@pytest.mark.parametrize("exit_code", [-2, 130])
+def test_watch_interrupted_work_is_not_ok(project, monkeypatch, exit_code):
+    import anchor_ops as ops
+
+    def claim(_params, _answers, _ctx):
+        res = ops.Result("work", "claim")
+        res.data.update(plan="in-progress/x.md", orchestrate_exit=exit_code)
+        res.exit_code = ops.EXIT_ERROR
+        res.error = f"orchestrate.py exited {exit_code}"
+        return res
+
+    monkeypatch.setattr(ops, "op_work_claim", claim)
+
+    code, doc = cli(["watch", "--once", "--json", "--root", str(project)])
+
+    assert code == 2 and doc["ok"] is False and str(exit_code) in doc["error"]
+
+
+def test_orchestrate_output_can_be_kept_off_stdout(tmp_path, monkeypatch):
+    seen = {}
+
+    def call(cmd, stdout=None):
+        seen["stdout"] = stdout
+        return 0
+
+    monkeypatch.setattr(work_once.subprocess, "call", call)
+    work_once.run_orchestrate(tmp_path / "p.md", [], stdout=2)
+
+    assert seen["stdout"] == 2
+
+
+def test_watch_work_with_json_keeps_child_output_off_stdout(project, monkeypatch):
+    seen = {}
+
+    def orch(_plan, _extra, **kw):
+        seen.update(kw)
+        return 1
+
+    monkeypatch.setattr(work_once, "run_orchestrate", orch)
+    write(project, "features", "one")
+
+    cli(["watch", "--once", "--json", "--root", str(project)])
+
+    assert seen == {"stdout": 2}
+
+
+def test_watch_status_hides_credentials(capsys):
+    import anchor_ops as ops
+
+    ctx = ops.Ctx(mode=anchor_cli.detect_mode(True), agent_id="t")
+    ops._watch_status(
+        ctx, ops.WatchParams(root="."),
+        "error: https://bob:hunter2@h/v1 url: /v1/chat?api_key=abc123&x=1 (token=kept)",
+    )
+
+    err = capsys.readouterr().err
+    assert "hunter2" not in err and "abc123" not in err
+    assert "https://***@h/v1" in err and "api_key=***&x=1" in err
+
+
+def test_watch_signal_before_the_first_wait_stops_at_once(project, monkeypatch):
+    import signal
+    import time
+
+    import plan_watch
+
+    opened = plan_watch.open_watch
+
+    def open_then_signal(*args, **kwargs):
+        watch = opened(*args, **kwargs)
+        signal.raise_signal(signal.SIGTERM)
+        return watch
+
+    monkeypatch.setattr(plan_watch, "open_watch", open_then_signal)
+    previous = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
+    started = time.monotonic()
+    try:
+        _, doc = cli(["watch", "--no-run", "--json", "--interval", "30", "--root", str(project)])
+        held = signal.getsignal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, previous[0])
+        signal.signal(signal.SIGINT, previous[1])
+
+    assert time.monotonic() - started < 10 and doc["result"]["ticks"] == 1
+    assert held is signal.SIG_IGN
+
+
+def test_watch_bad_root_leaves_signal_handlers(tmp_path):
+    import signal
+
+    before = signal.getsignal(signal.SIGTERM)
+
+    code, _ = cli(["watch", "--json", "--root", str(tmp_path / "nowhere")])
+
+    assert code == 2 and signal.getsignal(signal.SIGTERM) is before
 

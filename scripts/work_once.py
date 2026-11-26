@@ -305,11 +305,11 @@ def orchestrate_worktree_args(
     return ["--worktree", str(path)]
 
 
-def run_orchestrate(plan_path: Path, extra: list[str]) -> int:
+def run_orchestrate(plan_path: Path, extra: list[str], *, stdout: int | None = None) -> int:
     script = Path(__file__).resolve().parent / "orchestrate.py"
     cmd = [sys.executable, str(script), "--plan-file", str(plan_path), *extra]
     print(f"[work_once] running: {' '.join(cmd)}", file=sys.stderr)
-    return subprocess.call(cmd)
+    return subprocess.call(cmd, stdout=stdout)
 
 
 RESUME_CAP = 5

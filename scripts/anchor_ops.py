@@ -11,6 +11,8 @@ pass an ``Answers`` that never answers. The CLI binds ``ctx.delegate`` and
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -394,6 +396,7 @@ class WatchParams:
     delegate: str | None = None
     critic_passes: int = 2
     quiet: bool = False
+    hold_signals: bool = False  # a process about to exit ignores repeats after a stop
 
 
 # --- shared helpers ------------------------------------------------------------
@@ -2413,6 +2416,11 @@ def _watch_actionable(text: str) -> bool:
 
 
 WATCH_LINE_CAP = 600
+# Endpoint errors quote URLs: drop user:password@ and key-like query values.
+_URL_USERINFO_RE = re.compile(r"([A-Za-z][\w+.-]*://)[^/\s?#]*@")
+_SECRET_QUERY_RE = re.compile(
+    r"([?&][\w-]*(?:key|token|secret|password|sig|auth)[\w-]*=)[^&\s'\")]+", re.IGNORECASE,
+)
 
 
 def _watch_why(payload: dict[str, Any]) -> str:
@@ -2428,7 +2436,7 @@ def _watch_status(ctx: Ctx, params: WatchParams, msg: str) -> None:
     if params.quiet:
         return
     # One line per event: git errors span several.
-    text = " ".join(msg.split())
+    text = _SECRET_QUERY_RE.sub(r"\1***", _URL_USERINFO_RE.sub(r"\1***@", " ".join(msg.split())))
     line = f"[watch] {text[:WATCH_LINE_CAP]}{'…' if len(text) > WATCH_LINE_CAP else ''}"
     if ctx.display is not None:
         ctx.display(line)
@@ -2482,8 +2490,36 @@ def _watch_review_line(review: dict[str, Any]) -> str:
     if review.get("moved_to"):
         outcome += f" → {review['moved_to']}"
     line = f"critic {review.get('slug')} {review.get('verdict') or 'no verdict'}: {outcome}"
+    if review.get("cached"):
+        line += " (unchanged since last review)"
     why = _watch_why(review)
     return f"{line} ({why})" if why else line
+
+
+def _reviews_path(root: Path) -> Path:
+    """Where watch remembers verdicts: inside the git dir, so never committed."""
+    common = _git_c(root, "rev-parse", "--git-common-dir")
+    if common.returncode == 0:
+        return root / common.stdout.strip() / "anchor-watch-reviews.json"
+    return plans_root(str(root)) / ".watch-reviews.json"
+
+
+def _reviews_load(root: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(_reviews_path(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _reviews_save(root: Path, slug: str, entry: dict[str, Any]) -> None:
+    path = _reviews_path(root)
+    scratch = path.with_name(f"{path.name}.{os.getpid()}")
+    try:
+        scratch.write_text(json.dumps({**_reviews_load(root), slug: entry}), encoding="utf-8")
+        scratch.replace(path)
+    except OSError:
+        pass  # forgetting only costs a repeat review
 
 
 def _watch_review(
@@ -2495,7 +2531,6 @@ def _watch_review(
         return {"idle": True}
     root = Path(params.root)
     ref = _one(plans, "review-needed", slug)
-    _watch_status(ctx, params, f"critic {ref.slug} starting")
     pkg = _review_package(root, ref.slug)
     rp = ReviewParams(
         root=params.root,
@@ -2506,7 +2541,19 @@ def _watch_review(
     )
     res = Result("watch", "review")
     res.data.update(plan=ref.rel, **pkg)
-    _critic(rp, ctx, ref, pkg, root, res)
+    text, _ = plan_store.read_text(ref)
+    key = {
+        "head": pkg.get("head"),
+        "plan": hashlib.sha256((text or "").encode("utf-8")).hexdigest(),
+        "critic": f"{rp.delegate} x{rp.critic_passes}",
+    }
+    seen = _reviews_load(root).get(ref.slug) or {}
+    cached = seen.get("key") == key
+    if cached:
+        res.data["critic"] = seen["critic"]
+    else:
+        _watch_status(ctx, params, f"critic {ref.slug} starting")
+        _critic(rp, ctx, ref, pkg, root, res)
     critic = res.data.get("critic") or {}
     verdict = critic.get("verdict")
     payload: dict[str, Any] = {
@@ -2514,6 +2561,12 @@ def _watch_review(
         "verdict": verdict,
         "idle": False,
     }
+    if cached:
+        payload["cached"] = True
+    elif verdict in ("ACCEPT", "REVISE", "ESCALATE"):
+        _reviews_save(root, ref.slug, {
+            "key": key, "critic": {"verdict": verdict, "text": str(critic.get("text") or "")},
+        })
     skipped = [n for n in res.notes if str(n).startswith("critic not delegated")]
     if skipped:
         payload["reason"] = str(skipped[0])
@@ -2542,6 +2595,7 @@ def _watch_review(
             payload["exit_code"] = decided.exit_code
             payload["error"] = decided.error
             payload["pending"] = decided.pending
+            payload["notes"] = [*decided.notes, f"not landed: {_watch_why(payload)}"]
         return payload
     payload["decision"] = "skip"
     payload["notes"] = [
@@ -2562,6 +2616,41 @@ def op_watch_tick(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
     except Exception as exc:
         _watch_status(ctx, once, f"error: {exc}")
         raise
+
+
+def _watch_release(
+    params: WatchParams, answers: Answers, ctx: Ctx, root: Path, res: Result,
+) -> None:
+    stuck = watch_release_recover(root, params.push)
+    idle = None if stuck else watch_release_idle_reason(root)
+    if stuck:
+        res.data["release"] = stuck
+        if stuck["exit_code"] != EXIT_OK:
+            res.exit_code = stuck["exit_code"]
+            res.error = res.error or stuck["error"]
+        return
+    if idle:
+        res.data["release"] = {"ok": False, "skipped": idle}
+        return
+    _watch_status(ctx, params, "release starting")
+    ship = op_release_ship(
+        ReleaseParams(
+            root=params.root, yes=True, push=params.push,
+            standing_auth=True, skip_review=True,
+        ),
+        answers,
+        ctx,
+    )
+    res.data["release"] = {
+        "exit_code": ship.exit_code,
+        "error": ship.error,
+        "tag": (ship.data or {}).get("tag") or (ship.data or {}).get("suggested_tag"),
+        "notes": ship.notes,
+        "pending": ship.pending,
+    }
+    if ship.exit_code not in (EXIT_OK,):
+        res.exit_code = ship.exit_code
+    res.error = res.error or ship.error
 
 
 def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) -> Result:
@@ -2608,6 +2697,10 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
             # still in-progress; critic uses pick_review_slug
             parked = None
     res.data["work"] = work_payload
+    code = work_payload.get("orchestrate_exit")
+    if isinstance(code, int) and (code < 0 or code == 130):
+        res.exit_code = EXIT_ERROR
+        res.error = work_payload.get("error") or f"work interrupted (orchestrate exit {code})"
     if not params.no_run:
         _watch_status(ctx, params, _watch_work_line(work_payload))
     review = _watch_review(params, ctx, answers, parked)
@@ -2644,35 +2737,12 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
         _watch_status(ctx, params, line)
     if params.release:
         _watch_status(ctx, params, "release: checking the last tag and CHANGELOG")
-        stuck = watch_release_recover(root, params.push)
-        idle = None if stuck else watch_release_idle_reason(root)
-        if stuck:
-            res.data["release"] = stuck
-            if stuck["exit_code"] != EXIT_OK:
-                res.exit_code = stuck["exit_code"]
-                res.error = res.error or stuck["error"]
-        elif idle:
-            res.data["release"] = {"ok": False, "skipped": idle}
-        else:
-            _watch_status(ctx, params, "release starting")
-            ship = op_release_ship(
-                ReleaseParams(
-                    root=params.root, yes=True, push=params.push,
-                    standing_auth=True, skip_review=True,
-                ),
-                answers,
-                ctx,
-            )
-            res.data["release"] = {
-                "exit_code": ship.exit_code,
-                "error": ship.error,
-                "tag": (ship.data or {}).get("tag") or (ship.data or {}).get("suggested_tag"),
-                "notes": ship.notes,
-                "pending": ship.pending,
-            }
-            if ship.exit_code not in (EXIT_OK,):
-                res.exit_code = ship.exit_code
-            res.error = res.error or ship.error
+        try:
+            _watch_release(params, answers, ctx, root, res)
+        except CliError as exc:
+            res.data["release"] = {"exit_code": EXIT_ERROR, "error": str(exc)}
+            res.exit_code = EXIT_ERROR
+            res.error = res.error or str(exc)
     if params.release:
         rel = res.data["release"]
         if rel.get("skipped"):
@@ -2689,7 +2759,9 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
         or work_payload.get("skipped") == "no-run"
         or work_payload.get("exit_code") == EXIT_NOTHING
     )
-    idle_review = bool(review.get("idle"))
+    idle_review = bool(review.get("idle")) or (
+        bool(review.get("cached")) and review.get("decision") == "skip"
+    )
     if idle_work and idle_review and res.exit_code == EXIT_OK:
         res.exit_code = EXIT_NOTHING
         res.notes.append("idle: no ready plan and nothing in review-needed/")
@@ -2716,12 +2788,12 @@ def op_watch_loop(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
             stop["waiting"] = False
             raise _WatchStop
 
+    plans = plans_root(params.root)
+    _watch_banner(ctx, params)
     prev_int = sig.signal(sig.SIGINT, _stop)
     prev_term = sig.signal(sig.SIGTERM, _stop)
     last: Result | None = None
     n = 0
-    plans = plans_root(params.root)
-    _watch_banner(ctx, params)
     try:
         last = _watch_cycle(params, answers, ctx, "tick 1")
         n = 1
@@ -2734,6 +2806,8 @@ def op_watch_loop(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
             waiting = f"waiting for a plan change or the {params.interval}s heartbeat"
             _watch_status(ctx, params, waiting)
             stop["waiting"] = True
+            if stop["signal"]:
+                raise _WatchStop
             # A signal during a tick lets it finish; one during the wait ends it now.
             for reason in plan_watch.run_loop(
                 watch,
@@ -2762,8 +2836,9 @@ def op_watch_loop(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
         stop["waiting"] = False
         why = f" ({stop['signal']})" if stop["signal"] else ""
         _watch_status(ctx, params, f"stop ticks={n}{why}")
-        sig.signal(sig.SIGINT, prev_int)
-        sig.signal(sig.SIGTERM, prev_term)
+        held = params.hold_signals and bool(stop["signal"])
+        sig.signal(sig.SIGINT, sig.SIG_IGN if held else prev_int)
+        sig.signal(sig.SIGTERM, sig.SIG_IGN if held else prev_term)
     res.data["ticks"] = n
     if last is not None:
         res.data.update(
@@ -2771,6 +2846,7 @@ def op_watch_loop(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
             work=last.data.get("work"),
             review=last.data.get("review"),
         )
+        res.data.update({k: last.data[k] for k in ("promote", "release") if k in last.data})
         res.exit_code = last.exit_code
         res.notes.extend(last.notes)
         res.error = last.error
@@ -2832,6 +2908,9 @@ def watch_release_idle_reason(root: Path) -> str | None:
         return "head-already-tagged"
     if not _unreleased_has_bullets(root):
         return "unreleased-empty"
+    base = _git_c(root, "rev-parse", "-q", "--verify", _release_base(root, None))
+    if base.returncode == 0 and base.stdout != _git_c(root, "rev-parse", "HEAD").stdout:
+        return "head-not-release-base"
     return None
 
 
@@ -2858,14 +2937,25 @@ def watch_release_recover(root: Path, push: bool) -> dict[str, Any] | None:
             f"run: git tag -a {tag} -m 'Release {tag}'"
         )
         return out
-    if not push or here.stdout.strip() != _git_c(root, "rev-parse", "HEAD").stdout.strip():
+    head = _git_c(root, "rev-parse", "HEAD").stdout.strip()
+    if not push or here.stdout.strip() != head:
         return None
     base = _release_base(root, None)
-    remote = _git_c(root, "ls-remote", "--tags", "origin", f"refs/tags/{tag}")
+    remote = _git_c(root, "ls-remote", "origin", f"refs/tags/{tag}", f"refs/heads/{base}")
     if remote.returncode == 0:
-        if remote.stdout.strip():
+        refs = {name: sha for sha, name in (ln.split() for ln in remote.stdout.splitlines())}
+        there = refs.get(f"refs/heads/{base}")
+        if f"refs/tags/{tag}" in refs and there and _git_c(
+            root, "merge-base", "--is-ancestor", head, there,
+        ).returncode == 0:
             return None
-        remote = _git_c(root, "push", "origin", base, tag)
+        if _git_c(root, "rev-parse", "-q", "--verify", base).stdout.strip() != head:
+            out["error"] = (
+                f"tag {tag} is not pushed and HEAD is not the release base {base}; "
+                f"publish it yourself so later commits on {base} stay unpublished"
+            )
+            return out
+        remote = _git_c(root, "push", "--atomic", "origin", base, tag)
     if remote.returncode != 0:
         out["error"] = f"tag {tag} is not pushed: {remote.stderr.strip() or 'git failed'}"
         return out
@@ -3083,6 +3173,52 @@ def op_release_report(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Res
     return res
 
 
+def _uncommitted_tracked(root: Path) -> list[str]:
+    """Tracked paths outside ``.plans/`` with staged or unstaged changes."""
+    status = _git_c(root, "status", "--porcelain", "--untracked-files=no", "--no-renames")
+    paths = (line[3:] for line in status.stdout.splitlines() if len(line) > 3)
+    return [p for p in paths if not p.startswith(plan_store.PLANS_DIRNAME + "/")]
+
+
+def _commit_release(root: Path, tag: str, res: Result) -> str | None:
+    """Fold the version into its files, test, and commit only those files.
+
+    Returns why the release stopped, with the files restored, or None.
+    """
+    from commit_prep import run_tests
+
+    files = [
+        root / name for name in ("CHANGELOG.md", "pyproject.toml")
+        if _git_c(root, "ls-files", "--error-unmatch", "--", name).returncode == 0
+    ]
+    before = {path: path.read_bytes() for path in files}
+    _fold_changelog(root, tag)
+    _bump_pyproject(root, tag)
+    changed = [path.name for path in files if path.read_bytes() != before[path]]
+
+    def stop(why: str, log: str) -> str:
+        if changed:
+            _git_c(root, "reset", "-q", "--", *changed)
+        for path, content in before.items():
+            path.write_bytes(content)
+        res.notes.append(log[-2000:])
+        return why
+
+    try:
+        ok, log = run_tests(root)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        ok, log = False, str(exc)
+    if not ok:
+        return stop(f"release tests failed: {log.splitlines()[0] if log else 'no output'}", log)
+    if not changed:
+        return None
+    commit = _git_c(root, "commit", "-m", f"Release {tag}", "--", *changed)
+    if commit.returncode != 0:
+        log = (commit.stderr or commit.stdout or "").strip()
+        return stop(f"release commit failed: {log or commit.returncode}", log)
+    return None
+
+
 @_op("release.ship", mutates=True, requires=NEEDS_OPERATOR)
 def op_release_ship(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Result:
     res = Result("release", "ship")
@@ -3128,27 +3264,19 @@ def op_release_ship(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Resul
         )
     tag = params.tag or data["suggested_tag"]
     if params.yes:
-        _fold_changelog(root, tag)
-        _bump_pyproject(root, tag)
-        prep_script = Path(__file__).resolve().parent / "commit_prep.py"
-        if prep_script.is_file() and (root / "tests").is_dir():
-            prep = subprocess.run(
-                [sys.executable, str(prep_script), "--root", str(root)],
-                capture_output=True, text=True, check=False,
+        dirty = _uncommitted_tracked(root)
+        if dirty:
+            res.exit_code = EXIT_NEEDS_OPERATOR
+            res.need(
+                "dirty-tree", NEEDS_OPERATOR,
+                "commit or revert uncommitted changes before a release: " + ", ".join(dirty[:8]),
             )
-            if prep.returncode != 0:
-                res.exit_code = EXIT_ERROR
-                res.error = f"commit-prep failed ({prep.returncode})"
-                res.notes.append((prep.stdout or prep.stderr or "")[-2000:])
-                return res
-        subprocess.run(
-            ["git", "-C", str(root), "add", "-A"],
-            check=False, capture_output=True,
-        )
-        subprocess.run(
-            ["git", "-C", str(root), "commit", "-m", f"Release {tag}"],
-            check=False, capture_output=True,
-        )
+            return res
+        failure = _commit_release(root, tag, res)
+        if failure:
+            res.exit_code = EXIT_ERROR
+            res.error = failure
+            return res
         tagged = subprocess.run(
             ["git", "-C", str(root), "tag", "-a", tag, "-m", f"Release {tag}"],
             capture_output=True, text=True, check=False,
@@ -3164,7 +3292,7 @@ def op_release_ship(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Resul
         if has.returncode != 0:
             raise CliError(f"no tag {tag} at HEAD; run --yes first")
         pushed = subprocess.run(
-            ["git", "-C", str(root), "push", "origin", base, tag],
+            ["git", "-C", str(root), "push", "--atomic", "origin", base, tag],
             capture_output=True, text=True, check=False,
         )
         if pushed.returncode != 0:

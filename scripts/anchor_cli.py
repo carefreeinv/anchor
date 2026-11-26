@@ -15,6 +15,7 @@ import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -516,7 +517,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--once", action="store_true",
                    help="one tick then exit (no loop)")
     p.add_argument("--quiet", action="store_true",
-                   help="no [watch] status lines (they go to stderr by default)")
+                   help="no [watch] status lines (stderr; stdout in an interactive "
+                   "terminal without --json)")
     p.add_argument("--endpoint", help="registry endpoint for work/critic")
     p.add_argument("--registry", help="endpoints.yaml (default: scripts/endpoints.yaml)")
     p.add_argument("--agent-id", help="lease identity (default: anchor-$USER)")
@@ -738,6 +740,7 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
             interval=max(1, int(args.interval or 600)),
             once=bool(args.once),
             quiet=bool(args.quiet),
+            hold_signals=True,
             endpoint=args.endpoint,
             registry=args.registry,
             agent_id=args.agent_id,
@@ -848,7 +851,8 @@ def main(
     )
     from work_once import run_orchestrate
 
-    ctx.run_orchestrate = run_orchestrate
+    # With JSON output, stdout carries the result only: send the child's to stderr.
+    ctx.run_orchestrate = partial(run_orchestrate, stdout=2) if as_json else run_orchestrate
     if mode.interactive and not as_json:
         # Same stream as Prompter.choose / input() so the critic (or skip
         # reason) is visible above "Decision for …", not only on stderr.

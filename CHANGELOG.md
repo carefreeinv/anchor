@@ -42,6 +42,7 @@ Newest first.
 
 ### Fixed
 
+- **`anchor watch` and `anchor release` are safer unattended.** A release now runs the tests (when `tests/` or `pytest.ini` exists), commits only the version files it changed, refuses uncommitted tracked changes, and tags nothing if tests or the commit fail. Release pushes are atomic, and watch never republishes past the release commit. `watch` records a release refusal and keeps looping, reviews a plan again only after its branch, plan file or critic settings change, says why `--land` could not land, keeps `--json` stdout to the result, reports interrupted work as a failure, and hides URL credentials in its log lines.
 - **Symbols far down a large read-only file are found.** Context files are excerpted from the whole file before the 24,000-character cap is applied, not after.
 - **A very long run of dashes no longer crashes excerpting.** Only Python files are parsed, and a parser that runs out of memory falls back to a text scan.
 - **A "Soft coord:" note under `## Depends on (detail)` is no longer read as a dependency** named `Soft`.
