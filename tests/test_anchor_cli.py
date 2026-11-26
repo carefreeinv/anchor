@@ -3727,3 +3727,48 @@ def test_watch_release_outside_git_is_recorded(project):
 
     assert code == 2 and doc["result"]["release"]["error"]
 
+
+@pytest.mark.parametrize("ignored", [False, True])
+def test_watch_release_skips_an_untracked_changelog(git_repo, ignored):
+    _watch_release_repo(git_repo)
+    _git(git_repo, "rm", "--cached", "-q", "CHANGELOG.md")
+    if ignored:
+        (git_repo / ".gitignore").write_text("CHANGELOG.md\n", encoding="utf-8")
+        _git(git_repo, "add", ".gitignore")
+    _git(git_repo, "commit", "-m", "untrack")
+
+    for n in range(2):
+        _git(git_repo, "commit", "--allow-empty", "-m", f"more {n}")
+        _, doc = _watch_release(git_repo)
+        assert doc["result"]["release"]["skipped"] == "changelog-untracked"
+
+    assert _tags(git_repo) == ["v0.1.0"]
+
+
+def test_release_published_from_another_base_is_not_reported(git_repo, tmp_path):
+    _released_with_origin(git_repo, tmp_path)
+    _watch_release(git_repo, "--push")
+    _git(git_repo, "checkout", "-q", "-b", "dev", "HEAD~1")
+    _git(git_repo, "commit", "--allow-empty", "-m", "dev work")
+    _git(git_repo, "push", "-q", "origin", "dev")
+
+    _, doc = _watch_release(git_repo, "--push")
+
+    assert "pushed" not in str(doc["result"]["release"].get("error"))
+
+
+@pytest.mark.parametrize("published", [True, False])
+def test_moved_head_report_while_origin_is_unreachable(git_repo, tmp_path, published):
+    origin = _released_with_origin(git_repo, tmp_path)
+    _watch_release(git_repo, *(["--push"] if published else []))
+    _git(git_repo, "commit", "--allow-empty", "-m", "later")
+    origin.rename(tmp_path / "gone")
+
+    _, doc = _watch_release(git_repo, "--push")
+    release = doc["result"]["release"]
+
+    if published:
+        assert release["skipped"] == "unreleased-empty"
+    else:
+        assert "v0.1.1 is not pushed" in release["error"]
+

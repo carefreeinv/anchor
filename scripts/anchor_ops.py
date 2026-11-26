@@ -2940,10 +2940,21 @@ def _head_is_last_semver(root: Path) -> bool:
     return head == tagged
 
 
+def _changelog_untracked(root: Path) -> bool:
+    if not (root / "CHANGELOG.md").is_file():
+        return False
+    if _git_c(root, "rev-parse", "--is-inside-work-tree").returncode != 0:
+        return False
+    return _git_c(root, "ls-files", "--error-unmatch", "--", "CHANGELOG.md").returncode != 0
+
+
 def watch_release_idle_reason(root: Path) -> str | None:
     """Why ``watch --release`` must not ship, or None when a tag is warranted."""
     if _head_is_last_semver(root):
         return "head-already-tagged"
+    if _changelog_untracked(root):
+        # A release cannot fold it, so its bullets would tag again after every commit.
+        return "changelog-untracked"
     if not _unreleased_has_bullets(root):
         return "unreleased-empty"
     base = _git_c(root, "rev-parse", "-q", "--verify", _release_base(root, None))
@@ -2961,17 +2972,27 @@ def _unpushed_release(root: Path) -> dict[str, Any] | None:
     if subject != f"Release {tag}":
         return None
     base = _release_base(root, None)
-    remote = _git_c(root, "ls-remote", "origin", f"refs/tags/{tag}", f"refs/heads/{base}")
+    released = _git_c(root, "rev-parse", f"{tag}^{{commit}}").stdout.strip()
+
+    def holds(ref: str) -> bool:
+        return _git_c(root, "merge-base", "--is-ancestor", released, ref).returncode == 0
+
+    remote = _git_c(root, "ls-remote", "--heads", "--tags", "origin")
     why = remote.stderr.strip() or "origin does not have it"
     if remote.returncode == 0:
         refs = {name: sha for sha, name in (ln.split() for ln in remote.stdout.splitlines())}
         there = refs.get(f"refs/heads/{base}")
-        released = _git_c(root, "rev-parse", f"{tag}^{{commit}}").stdout.strip()
-        has_base = bool(there) and (
-            _git_c(root, "cat-file", "-e", there).returncode != 0  # ahead of us
-            or _git_c(root, "merge-base", "--is-ancestor", released, there).returncode == 0
+        heads = [sha for name, sha in refs.items() if name.startswith("refs/heads/")]
+        base_ahead = bool(there) and _git_c(root, "cat-file", "-e", there).returncode != 0
+        # Any branch counts: the release may have been cut with another --base.
+        if f"refs/tags/{tag}" in refs and (base_ahead or any(holds(sha) for sha in heads)):
+            return None
+    else:
+        # Offline: a successful push left a remote-tracking branch holding it.
+        known = _git_c(
+            root, "for-each-ref", "--contains", released, "refs/remotes/origin",
         )
-        if f"refs/tags/{tag}" in refs and has_base:
+        if known.stdout.strip():
             return None
     return {
         "tag": tag, "exit_code": EXIT_ERROR,
