@@ -1,11 +1,16 @@
 """Apply unified diffs from an executor chat reply into a worktree.
 
-Stdlib only. Never shells out to ``patch``. Ambiguous, overlapping, or
-role-forbidden paths fail closed.
+Stdlib only. Never shells out to ``patch``. A file patch the built-in applier
+refuses gets a second try with ``git apply`` on a scratch copy. Ambiguous,
+overlapping, or role-forbidden paths fail closed.
 """
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -443,6 +448,78 @@ def _apply_hunks(
     return out
 
 
+def _git_apply(original: str, patch: FilePatch) -> tuple[str | None, str]:
+    """``git apply`` one file patch to a scratch copy of ``original``.
+
+    Returns ``(new_text, "")``, or ``(None, reason)``. git sees only the parsed
+    hunks under a path the caller already checked, and never the worktree.
+
+    git picks the match nearest the claimed line when a block occurs more than
+    once, so its result is used only when every hunk's old lines occur exactly
+    once in the file.
+    """
+    body = original.split("\n")
+    unique = True
+    placed: list[tuple[int, Hunk]] = []
+    for h in patch.hunks:
+        old = [ln[1:] for ln in h.lines if ln.startswith((" ", "-"))]
+        hits = [
+            i for i in range(len(body) - len(old) + 1) if body[i:i + len(old)] == old
+        ] if old else []
+        if len(hits) != 1:
+            unique = False
+        placed.append((hits[0] + 1 if len(hits) == 1 else h.old_start, h))
+    lines = [f"--- a/{patch.path}", f"+++ b/{patch.path}"]
+    for start, h in sorted(placed, key=lambda item: item[0]):
+        # --recount takes the counts from the hunk body, so 1 is a placeholder.
+        lines.append(f"@@ -{start},1 +{start},1 @@")
+        lines.extend(h.lines)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        with tempfile.TemporaryDirectory(prefix="anchor-apply-") as scratch:
+            subprocess.run(
+                ["git", "init", "-q", scratch], env=env, capture_output=True, check=True,
+            )
+            copy = Path(scratch) / patch.path
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(original.encode("utf-8"))
+            # Atomic by default: no --reject, no fuzz, no --unidiff-zero.
+            run = subprocess.run(
+                [
+                    "git", "-C", scratch, "-c", "core.autocrlf=false",
+                    "-c", "apply.ignoreWhitespace=no", "apply", "--recount",
+                    "--whitespace=nowarn", "-",
+                ],
+                input=("\n".join(lines) + "\n").encode("utf-8"),
+                env=env, capture_output=True, check=False,
+            )
+            if run.returncode != 0:
+                return None, run.stderr.decode("utf-8", "replace").strip()
+            if not unique:
+                return None, "a hunk's old lines do not occur exactly once"
+            return copy.read_bytes().decode("utf-8"), ""
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return None, f"could not run git: {exc}"
+
+
+def _patched_text(original: str, patch: FilePatch) -> str:
+    """New contents of an existing file: built-in applier first, then git."""
+    try:
+        return "".join(
+            _apply_hunks(original.splitlines(keepends=True), patch.hunks, patch.path)
+        )
+    except ApplyError as exc:
+        result, reason = _git_apply(original, patch)
+        if result is None:
+            raise ApplyError(f"{exc}; git apply also refused it: {reason}") from exc
+        print(
+            f"[apply] git apply accepted {patch.path} after the built-in applier "
+            f"refused it: {exc}",
+            file=sys.stderr,
+        )
+        return result
+
+
 def _is_path_only_body(body: str) -> bool:
     """True when the fence body is a single nested repo path and nothing else.
 
@@ -500,7 +577,11 @@ def apply_reply(
     *,
     extra_deny: tuple[str, ...] = (),
 ) -> list[str]:
-    """Write patches from ``text`` under ``worktree``. Returns relative paths."""
+    """Write patches from ``text`` under ``worktree``. Returns relative paths.
+
+    All files are checked and patched in memory first, so a refused patch leaves
+    every file as it was.
+    """
     blocks, residual = _extract_file_blocks(text)
     patches = extract_patches(residual)
     if patches and blocks:
@@ -511,7 +592,7 @@ def apply_reply(
         patches = blocks
     if not patches:
         raise NoApplyableHunks("no applyable hunks in executor reply")
-    written: list[str] = []
+    pending: list[tuple[str, Path, str | None]] = []  # None → delete
     for p in patches:
         rel = p.path.replace("\\", "/")
         if rel == ".plans" or rel.startswith(".plans/"):
@@ -519,6 +600,10 @@ def apply_reply(
         if not can_write(EXECUTOR, p.path, extra_deny=extra_deny):
             raise ApplyError(f"executor may not write {p.path}")
         dest = _resolve(worktree, p.path)
+        # Git's own files (hooks, config) run code; the resolved path catches links.
+        parts = (*rel.split("/"), *dest.relative_to(worktree.resolve()).parts)
+        if any(part.lower() == ".git" for part in parts):
+            raise ApplyError(f"executor may not write {p.path}")
         if p.whole_body is not None:
             if "\0" in p.whole_body:
                 raise ApplyError(f"binary body refused for {p.path}")
@@ -527,26 +612,24 @@ def apply_reply(
                 reason = catastrophic_replace_reason(p.path, old, p.whole_body)
                 if reason:
                     raise ApplyError(reason)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(p.whole_body, encoding="utf-8")
-            written.append(p.path)
-            continue
-        if p.is_delete:
-            if dest.exists():
-                dest.unlink()
-            written.append(p.path)
-            continue
-        if p.is_new:
+            pending.append((p.path, dest, p.whole_body))
+        elif p.is_delete:
+            pending.append((p.path, dest, None))
+        elif p.is_new:
             if dest.exists():
                 raise ApplyError(f"refusing to overwrite existing {p.path}")
-            dest.parent.mkdir(parents=True, exist_ok=True)
             new_lines = _apply_hunks([], p.hunks, p.path, new_file=True)
-            dest.write_text("".join(new_lines), encoding="utf-8")
-            written.append(p.path)
+            pending.append((p.path, dest, "".join(new_lines)))
+        else:
+            if not dest.is_file():
+                raise ApplyError(f"missing file {p.path}")
+            original = dest.read_text(encoding="utf-8")
+            pending.append((p.path, dest, _patched_text(original, p)))
+    for _path, dest, content in pending:
+        if content is None:
+            if dest.exists():
+                dest.unlink()
             continue
-        if not dest.is_file():
-            raise ApplyError(f"missing file {p.path}")
-        original = dest.read_text(encoding="utf-8").splitlines(keepends=True)
-        dest.write_text("".join(_apply_hunks(original, p.hunks, p.path)), encoding="utf-8")
-        written.append(p.path)
-    return written
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+    return [path for path, _dest, _content in pending]

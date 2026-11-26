@@ -8,6 +8,7 @@ Newest first.
 
 ### Added
 
+- **`git apply` gets a second try at executor diffs.** When the built-in applier refuses a file patch, `orchestrate.py` applies the parsed hunks with `git apply --recount` to a scratch copy and logs it. The result is used only when each hunk's old lines occur exactly once in the file, so ambiguous edits are still refused. When both refuse, the retry message carries both errors.
 - **Rejected executor patches are kept for replay.** When a reply's edit cannot be applied, `orchestrate.py` writes the reply and the error to `var/patches/<plan-slug>/s<step>-a<attempt>.{patch,err}` in the worktree, keeping the newest 10 per step. The directory ignores itself in Git and is not added to prompts. The files are raw model output and may contain source from your project.
 - **`scripts/executor_model_probe.py` compares hosted models as executors and critics.** `python scripts/executor_model_probe.py --models <id> [<id> ...] --runs 10` runs a new-file task, an edit task on a file over 8 KB, and a planted-defect and a clean critic diff through the real `execute_task` pipeline, then prints a markdown table of applied rate, failure classes (explore-only, empty, mismatch, bad hunk, no patch, escalate, wrong placement, wrong content, crash, verdict) and median wall time; `--json-out` keeps the per-trial results with the run date and runs per model. The key is read from `NVIDIA_API_KEY` and never printed. A blog post reports a 10-run comparison of four nemotron models.
 
@@ -37,6 +38,7 @@ Newest first.
 
 ### Fixed
 
+- **A refused executor reply no longer leaves some files changed.** Every file is checked and patched before any is written. Replies can also no longer write under `.git/`, directly or through a symlink.
 - **`anchor work --run` uses all 5 resumes on explore-only give-ups.** It no longer stops after two explore-only runs in a row. Once a run ends with every task on an explore-only reply, later resumes pass the new `orchestrate.py --no-tools-retry` flag, which tells the executor it has no tools and must answer with a patch or name the missing file. Each extra resume spends executor quota; `--no-resume` or `ANCHOR_WORK_RESUME=0` still gives one attempt.
 - **`.plans/.gitignore` ignores `var/` inside a plan's folder.** Both this repo's file and the scaffolded one now carry `*/*/var/`, so `.plans/<lane>/<slug>/var/` stays untracked even when the root `.gitignore` only ignores `/var/`.
 - Stop `anchor work` and `work_once.py` from parking a plan in `review-needed/` when any task is not `ok`. `orchestrate.py` now exits 5 for a partial run (the work is commit-prepped and committed on `feature/<slug>`, the plan stays in `in-progress/`) and 2 when no task is `ok` or a task failed the scope or role gate. A resume after a partial commit executes the tasks again instead of skipping them as already present and finishing.

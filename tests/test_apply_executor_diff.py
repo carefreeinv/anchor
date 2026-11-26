@@ -401,3 +401,67 @@ def test_save_rejected_patch_keeps_slug_inside_patches_dir(tmp_path: Path, slug)
     saved = save_rejected_patch(tmp_path, slug, 1, 1, "r", "e")
 
     assert saved.parent.parent == tmp_path / "var" / "patches"
+
+
+# A "-90,0" header over real context lines: the built-in applier reads it as a
+# pure insertion past the end of the file; git recounts it.
+_BAD_COUNT = "--- a/f.txt\n+++ b/f.txt\n@@ -90,0 +90,3 @@\n b\n-c\n+C\n d\n"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_git_second_try_applies_wrong_counts_and_logs(tmp_path: Path, capsys, newline):
+    (tmp_path / "f.txt").write_bytes(newline.join(["a", "b", "c", "d", "e", ""]).encode())
+
+    assert apply_reply(_BAD_COUNT, tmp_path) == ["f.txt"]
+
+    assert (tmp_path / "f.txt").read_text(encoding="utf-8") == "a\nb\nC\nd\ne\n"
+    assert "git apply accepted f.txt" in capsys.readouterr().err
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["f.txt"]
+
+
+def test_git_second_try_refuses_ambiguous_block(tmp_path: Path):
+    body = "b\nc\nd\nx\nb\nc\nd\n"
+    (tmp_path / "f.txt").write_text(body, encoding="utf-8")
+
+    with pytest.raises(ApplyError, match="do not occur exactly once"):
+        apply_reply(_BAD_COUNT, tmp_path)
+
+    assert (tmp_path / "f.txt").read_text(encoding="utf-8") == body
+
+
+def test_context_mismatch_carries_both_messages(tmp_path: Path):
+    (tmp_path / "f.txt").write_text("a\nz\n", encoding="utf-8")
+
+    with pytest.raises(ApplyError) as exc_info:
+        apply_reply("--- a/f.txt\n+++ b/f.txt\n@@ -2 +2 @@\n-c\n+C\n", tmp_path)
+
+    message = str(exc_info.value)
+    assert "hunk context mismatch in f.txt" in message
+    assert "patch failed: f.txt:2" in message
+
+
+def test_refused_file_leaves_earlier_files_untouched(tmp_path: Path):
+    (tmp_path / "one.txt").write_text("a\n", encoding="utf-8")
+    (tmp_path / "two.txt").write_text("b\n", encoding="utf-8")
+    reply = (
+        "--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-a\n+A\n"
+        "--- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-nope\n+B\n"
+    )
+
+    with pytest.raises(ApplyError):
+        apply_reply(reply, tmp_path)
+
+    assert (tmp_path / "one.txt").read_text(encoding="utf-8") == "a\n"
+
+
+@pytest.mark.parametrize(
+    "path", [".git/hooks/pre-commit", "sub/.GIT/config", "link/hooks/pre-commit"]
+)
+def test_apply_refuses_git_internals(tmp_path: Path, path):
+    (tmp_path / ".git" / "hooks").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / ".git")
+
+    with pytest.raises(ApplyError, match="may not write"):
+        apply_reply(f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+echo hi\n", tmp_path)
+
+    assert list((tmp_path / ".git" / "hooks").iterdir()) == []
