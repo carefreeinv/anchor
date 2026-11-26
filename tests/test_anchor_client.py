@@ -457,8 +457,8 @@ def test_endpoint_chat_default_timeout_is_600(monkeypatch):
 
 def test_nvidia_build_fallback_does_not_invent_timeout_quirk(monkeypatch):
     """Live ping was 3.11s ≪ 600s — overlay omits quirks.timeout."""
-    import nvidia_build_probe as nbp
     import anchor_client as ac
+    import nvidia_build_probe as nbp
     from anchor_client import HEALTH_TIMEOUT_S
 
     class Probe:

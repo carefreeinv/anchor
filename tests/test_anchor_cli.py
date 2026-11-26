@@ -8,8 +8,8 @@ asked; `--list` / `--no-run` do not. Merge still needs an operator decision
 from __future__ import annotations
 
 import argparse
-import io
 import dataclasses
+import io
 import json
 import subprocess
 import sys
@@ -2942,6 +2942,7 @@ def test_plan_excerpt_basename_under_another_directory_does_not_match():
 
 def test_plan_excerpt_with_hundreds_of_paths_is_fast():
     import time
+
     import anchor_ops
 
     paths = [f"pkg{i}/mod{i}.py" for i in range(500)]

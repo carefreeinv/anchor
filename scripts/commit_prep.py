@@ -15,6 +15,8 @@ from pathlib import Path
 PROTECTED_BRANCHES = frozenset({"main", "master", "dev", "develop"})
 # orchestrate.py exit: some tasks ok, others not. Keep the work, do not finish.
 PARTIAL_RUN_EXIT = 5
+# Subject prefix of that commit; a resume must not read it as finished work.
+PARTIAL_COMMIT_PREFIX = "Partial run: "
 
 
 @dataclass
@@ -220,7 +222,7 @@ def after_partial_run(
     prep = commit_on_feature(
         worktree,
         slug,
-        f"Partial run: {message_from_plan(plan_path)}",
+        f"{PARTIAL_COMMIT_PREFIX}{message_from_plan(plan_path)}",
         no_commit=no_commit,
     )
     if not prep.ok:

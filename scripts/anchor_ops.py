@@ -786,7 +786,6 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
             res.notes.append("execute skipped: no orchestrate hook on this transport")
             res.need("execute", NEEDS_MODEL, detail)
             return res
-        from worktree_for_agent import WorktreeError
         from work_once import (
             orchestrate_identity_args,
             orchestrate_worktree_args,
@@ -794,6 +793,7 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
             resume_enabled,
             run_orchestrate_with_resume,
         )
+        from worktree_for_agent import WorktreeError
 
         extra = orchestrate_identity_args(params)
         slug = (ref.slug if ref else None) or params.slug or plan_slug(dest)
@@ -1205,7 +1205,10 @@ def op_review(params: ReviewParams, answers: Answers, ctx: Ctx) -> Result:
         return res
 
 
-def _decide(res: Result, answers: Answers, root: Path, plans: Path, ref, pkg, params: ReviewParams | None = None) -> Result:
+def _decide(
+    res: Result, answers: Answers, root: Path, plans: Path, ref, pkg,
+    params: ReviewParams | None = None,
+) -> Result:
     params = params or ReviewParams(root=str(root))
     if params.decision:
         choice = params.decision

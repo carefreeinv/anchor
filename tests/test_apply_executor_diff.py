@@ -1,7 +1,6 @@
 from pathlib import Path
 
 import pytest
-
 from apply_executor_diff import (
     EDIT_FORMAT,
     ApplyError,

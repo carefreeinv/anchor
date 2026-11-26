@@ -1,4 +1,5 @@
 import pytest
+from commit_prep import PARTIAL_COMMIT_PREFIX
 from orchestrate import (
     already_implemented_paths,
     parse_task_touches,
@@ -56,6 +57,9 @@ def test_already_implemented_paths_when_feature_differs(tmp_path):
         "| 1 | Split | `scripts/orchestrate.py` | pytest | mid |\n"
     )
     assert already_implemented_paths(root, plan) == ["scripts/orchestrate.py"]
+    # A partial run's kept work is not a finished plan: the resume must execute.
+    git("commit", "--allow-empty", "-m", f"{PARTIAL_COMMIT_PREFIX}demo")
+    assert already_implemented_paths(root, plan) == []
     git("checkout", "dev")
     assert already_implemented_paths(root, plan) == []
 

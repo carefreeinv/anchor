@@ -1,5 +1,4 @@
 """Per-call reasoning logs under var/log (ANCHOR_LOG_DIR)."""
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -10,7 +9,6 @@ from anchor_client import (
     reasoning_log_dir,
 )
 from orchestrate import execute_task, relay_text
-
 from test_anchor_client import make_response, make_response_from_fixture
 from test_footer_relay import VERBOSE_OUTPUT, RecordingFleet
 

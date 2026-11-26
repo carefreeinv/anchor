@@ -67,8 +67,8 @@ from plan_lease import (
 )
 from plan_parse import TriageAction, triage_plan
 from plan_select import (
-    REGISTRY_TIER_TO_FIT,
     IN_PROGRESS_LANE,
+    REGISTRY_TIER_TO_FIT,
     Fit,
     Worker,
     format_list_table,

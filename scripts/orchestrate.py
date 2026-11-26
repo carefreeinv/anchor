@@ -51,7 +51,7 @@ from apply_executor_diff import (
     is_explore_only_reply,
     reply_has_applyable,
 )
-from commit_prep import PARTIAL_RUN_EXIT
+from commit_prep import PARTIAL_COMMIT_PREFIX, PARTIAL_RUN_EXIT
 from fleet_metrics import (
     DEFAULT_FOOTER_MAX_LINES,
     FIT_TIER_LADDER,
@@ -629,7 +629,10 @@ def _git_dirty(root: Path) -> bool:
 
 
 def already_implemented_paths(root: Path, plan: str) -> list[str]:
-    """Touches paths already in ``integration...HEAD`` when the tree is clean."""
+    """Touches paths already in ``integration...HEAD`` when the tree is clean.
+
+    Empty when that range holds a partial-run commit: some Steps are unfinished.
+    """
     if _git_dirty(root):
         return []
     try:
@@ -639,6 +642,12 @@ def already_implemented_paths(root: Path, plan: str) -> list[str]:
     except Exception:
         return []
     if not integ:
+        return []
+    log = subprocess.run(
+        ["git", "-C", str(root), "log", "--format=%s", f"{integ}..HEAD"],
+        capture_output=True, text=True, check=False,
+    )
+    if any(s.startswith(PARTIAL_COMMIT_PREFIX) for s in log.stdout.splitlines()):
         return []
     p = subprocess.run(
         ["git", "-C", str(root), "diff", "--name-only", f"{integ}...HEAD"],
