@@ -33,11 +33,20 @@ file. Ignore those fields if present; do not write them.
 Probe **once** this session: `command -v anchor` (or `./bin/anchor`) **and**
 `anchor work --help` or `anchor work --list --json`. Success → treat
 list/claim/execute/finish/return as **owned by the CLI** for the rest of the session.
-Do not re-probe every turn. First failure → `python scripts/work_once.py` /
-`python scripts/…`, then in-session; mention `/install-anchor`. If this session
-already ran a verb successfully, that last-known-good wins over re-implementing
-it in chat. `failed-noop` / empty Lightning on an endpoint means execute is
-**not** configured for that endpoint.
+Do not re-probe every turn. If this session already ran a verb successfully, that
+last-known-good wins over re-implementing it in chat. `failed-noop` / empty
+Lightning on an endpoint means execute is **not** configured for that endpoint.
+
+**Runtime failure** of that verb (crash, traceback, unexpected exit 2, empty
+`--run`, hang the operator kills) is **not** idle/usage (empty queue, missing
+slug, holder mismatch — those stay as reported). On a runtime failure: (1) file
+`.plans/bugs/<slug>.local.md` (verb, argv, plan slug, error, date) from the plan
+template — prefer `python scripts/incident_plan.py` when that module exists;
+skip if already working a `cli-fail-*` plan or `ANCHOR_NO_INCIDENT_PLANS=1`;
+(2) drop CLI ownership of **that verb** for the rest of this session; (3) fall
+back **immediately** to `python scripts/work_once.py` / `python scripts/…`, then
+in-session execution. Do not wait for the operator to say “do it yourself.”
+Mention `/install-anchor` if the binary is missing.
 
 Named “do it in this chat” still executes here.
 

@@ -1,11 +1,17 @@
 """Apply unified diffs from an executor chat reply into a worktree.
 
-Stdlib only. Never shells out to ``patch``. Ambiguous, overlapping, or
-role-forbidden paths fail closed.
+Stdlib only. Never shells out to ``patch``. A file patch the built-in applier
+refuses gets a second try with ``git apply`` on a scratch copy. Ambiguous,
+overlapping, or role-forbidden paths fail closed.
 """
 from __future__ import annotations
 
+import difflib
+import os
 import re
+import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,10 +23,14 @@ EDIT_FORMAT = (
     "Unified diff:\n"
     "--- a/path/to/file\n"
     "+++ b/path/to/file\n"
-    "@@ -1,2 +1,3 @@\n"
-    " context\n"
-    "-old line\n"
-    "+new line\n"
+    "@@ -3,3 +3,4 @@\n"
+    " def greet(name):\n"
+    "-    return \"hi\"\n"
+    "+    greeting = f\"hi {name}\"\n"
+    "+    return greeting\n"
+    " \n"
+    "(Example only: copy every ' ' and '-' line character for character from the "
+    "FILES block, ~3 unchanged lines around each change; never invent context.)\n"
     "Whole file (preferred if you cannot emit @@ hunks):\n"
     "```path/to/file.py\n"
     "full new contents\n"
@@ -29,13 +39,100 @@ EDIT_FORMAT = (
     "New files use --- /dev/null or a fence for a path that does not exist. "
     "If a FILES block is present, those bodies are the current on-disk text — "
     "emit a unified diff or whole-file fence against them; do not ask to cat "
-    "or examine the files. "
+    "or examine the files. A fenced bash/cat/ls block is not an edit and will "
+    "not be executed. "
     "Still end with ## Result / ## How to verify / ## Deferred / concerns."
 )
 
 
 class ApplyError(ValueError):
     """Rejected patch: parse error, overlap, path escape, or role deny."""
+
+
+_CATASTROPHIC_SHRINK = 0.5
+_CATASTROPHIC_LINE_FLOOR = 40
+_FIRST_HEADING_RE = re.compile(r"(?m)^#{1,6}\s+(.+?)\s*$")
+
+
+def _first_heading(text: str) -> str | None:
+    m = _FIRST_HEADING_RE.search(text or "")
+    return m.group(1).strip() if m else None
+
+
+def catastrophic_replace_reason(path: str, old: str, new: str) -> str | None:
+    """Why a whole-file fence must not overwrite ``path``, or None if ok.
+
+    Existing files only. New files (caller has no ``old``) skip this.
+    Conservative: <50% of current bytes, or below a ~40-line floor when the
+    original is longer than that floor, or the original's first ATX heading
+    disappeared.
+    """
+    old_b, new_b = len(old.encode("utf-8")), len(new.encode("utf-8"))
+    old_n, new_n = len(old.splitlines()), len(new.splitlines())
+    if old_b > 0 and new_b < _CATASTROPHIC_SHRINK * old_b:
+        return (
+            f"catastrophic replace of {path}: "
+            f"{new_b} bytes is under 50% of {old_b}"
+        )
+    if old_n > _CATASTROPHIC_LINE_FLOOR and new_n < _CATASTROPHIC_LINE_FLOOR:
+        return (
+            f"catastrophic replace of {path}: "
+            f"{new_n} lines is below the {_CATASTROPHIC_LINE_FLOOR}-line floor "
+            f"(had {old_n})"
+        )
+    heading = _first_heading(old)
+    if heading and not re.search(
+        rf"(?m)^#{{1,6}}\s+{re.escape(heading)}\s*$",
+        new,
+    ):
+        return (
+            f"catastrophic replace of {path}: "
+            f"first heading {heading!r} is gone"
+        )
+    return None
+
+
+REJECTED_DIR_REL = Path("var") / "patches"
+REJECTED_PER_STEP = 10
+
+
+def save_rejected_patch(
+    root: Path, slug: str, step: int, attempt: int, reply: str, error: str
+) -> Path:
+    """Keep a rejected reply and its error for later replay. Returns the ``.patch``.
+
+    Files are ``var/patches/<slug>/s<step>-a<attempt>.{patch,err}`` (``-2``, ``-3``
+    … when a later run reuses an attempt number). The newest
+    ``REJECTED_PER_STEP`` pairs per step are kept. The directory ignores itself,
+    so a project that tracks ``var/`` cannot commit them by accident.
+    """
+    base = Path(root) / REJECTED_DIR_REL
+    out_dir = base / (re.sub(r"[^\w.-]+", "-", slug).strip(".-") or "goal")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ignore = base / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("*\n", encoding="utf-8")
+    stem = f"s{step}-a{attempt}"
+    # One past the highest suffix in use, so a pruned name is never reused.
+    taken = [
+        int(m.group(1) or 1)
+        for p in out_dir.glob(f"{stem}*.patch")
+        if (m := re.fullmatch(rf"{stem}(?:-(\d+))?\.patch", p.name))
+    ]
+    suffix = f"-{max(taken) + 1}" if taken else ""
+    patch = out_dir / f"{stem}{suffix}.patch"
+    patch.write_text(reply, encoding="utf-8", errors="backslashreplace")
+    patch.with_suffix(".err").write_text(
+        error + "\n", encoding="utf-8", errors="backslashreplace"
+    )
+    older = sorted(
+        (p for p in out_dir.glob(f"s{step}-a*.patch") if p != patch),
+        key=lambda p: (p.stat().st_mtime_ns, p.name),
+    )
+    for old in older[: max(len(older) - (REJECTED_PER_STEP - 1), 0)]:
+        old.unlink()
+        old.with_suffix(".err").unlink(missing_ok=True)
+    return patch
 
 
 class NoApplyableHunks(ApplyError):
@@ -223,20 +320,23 @@ def _extract_file_blocks(text: str) -> tuple[list[FilePatch], str]:
                 break
             body_lines.append(lines[i])
             i += 1
-        if not closed or path is None:
+        if not closed:
             continue
-        if not path or path == "dev/null":
-            raise ApplyError("file block has empty path")
-        if path in by_path:
-            raise ApplyError(f"overlapping patches for {path}")
         body = "\n".join(body_lines)
-        if not body.strip():
-            # consume the empty fence so it is not scanned as a diff
+        if not body.strip() or _is_path_only_body(body):
+            # Empty fence, or a body that is only an existing-repo path
+            # (```python / mcp/foo.py ```) — not a whole-file edit.
             for j in range(
                 header_i if header_i is not None else fence_open, i
             ):
                 keep[j] = False
             continue
+        if path is None:
+            continue
+        if not path or path == "dev/null":
+            raise ApplyError("file block has empty path")
+        if path in by_path:
+            raise ApplyError(f"overlapping patches for {path}")
         if not body.endswith("\n"):
             body += "\n"
         by_path[path] = FilePatch(
@@ -261,6 +361,73 @@ def _resolve(worktree: Path, rel: str) -> Path:
     return dest
 
 
+_GAP_MARKER_RE = re.compile(r"^(?:\.\.\. \[\d+ lines omitted\]|\[excerpt of .*)$")
+_QUOTE_CHARS = 160
+
+
+def _quote(line: str, start: int = 0) -> str:
+    """``repr`` of a line, cut to a window beginning a little before ``start``."""
+    lo = max(start - 40, 0)
+    cut = line[lo:lo + _QUOTE_CHARS]
+    return ("…" if lo else "") + repr(cut) + ("…" if lo + _QUOTE_CHARS < len(line) else "")
+
+
+def _why_no_match(body: list[str], expected: list[str]) -> str:
+    """What stops the old lines of a hunk from being found, for the retry prompt."""
+    if not expected:
+        return "it has no old lines and its position is past the end of the file"
+    if not any(line.strip() for line in expected):
+        return (
+            f"its {len(expected)} old lines are all blank and do not match at the stated "
+            f"line, so they cannot locate it; include a non-blank line"
+        )
+    for line in expected:
+        if _GAP_MARKER_RE.match(line.strip()) and line not in body:
+            return (
+                f"it copies the excerpt marker {_quote(line)}, which is not in the "
+                f"file; start or end the hunk inside the visible text"
+            )
+    present = {line.strip() for line in body}
+    for line in expected:
+        if line.strip() not in present:
+            reason = "this line is not in the file: "
+            close = difflib.get_close_matches(line, body, n=1, cutoff=0.8)
+            if not close:
+                return reason + _quote(line)
+            at = len(os.path.commonprefix([line, close[0]]))
+            return f"{reason}{_quote(line, at)}; the closest line is {_quote(close[0], at)}"
+    return (
+        f"all {len(expected)} old lines occur in the file, but not as one consecutive "
+        f"block starting {_quote(expected[0])}"
+    )
+
+
+def _locate_hunk(body: list[str], expected: list[str], hint: int, path: str) -> int:
+    """Where ``expected`` sits in ``body``: the claimed line if it matches, else by content.
+
+    Line numbers from a model are unreliable (and meaningless against an excerpt it
+    was shown without them), so a block that is not at the claimed offset is searched
+    for. A search hit must be unambiguous: an exact match first, then one that ignores
+    surrounding whitespace; two equally good places is a refusal, not a guess.
+    """
+    n = len(expected)
+    if 0 <= hint and hint + n <= len(body) and body[hint:hint + n] == expected:
+        return hint
+    def strip(xs: list[str]) -> list[str]:
+        return [x.strip() for x in xs]
+    want_norm = strip(expected)
+    for want, view in ((expected, lambda i: body[i:i + n]),
+                       (want_norm, lambda i: strip(body[i:i + n]))):
+        if not any(x.strip() for x in want):
+            break
+        hits = [i for i in range(len(body) - n + 1) if view(i) == want]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            raise ApplyError(f"hunk context is ambiguous in {path}: {len(hits)} matches")
+    raise ApplyError(f"hunk context mismatch in {path}: {_why_no_match(body, expected)}")
+
+
 def _apply_hunks(
     original: list[str], hunks: list[Hunk], path: str, *, new_file: bool = False
 ) -> list[str]:
@@ -283,18 +450,8 @@ def _apply_hunks(
         kept.append(h)
     if not kept and hunks:
         raise ApplyError(f"overlapping hunks in {path}")
-    ordered = sorted(kept, key=lambda h: h.old_start, reverse=True)
-
-    for h in ordered:
-        start = h.old_start - 1  # 0-based; 0 means insert at top for new file
-        if h.old_count == 0:
-            start = h.old_start  # GNU: -0,0 or -1,0 insert before line
-            if h.old_start == 0:
-                start = 0
-            else:
-                start = h.old_start  # insert after this many existing lines? 
-                # unified: @@ -0,0 +1,1 @@ for new file; @@ -3,0 +4,1 @@ insert after line 3
-                start = h.old_start
+    resolved: list[tuple[int, int, list[str], list[str], Hunk]] = []
+    for h in kept:
         expected: list[str] = []
         replacement: list[str] = []
         for hl in h.lines:
@@ -311,19 +468,18 @@ def _apply_hunks(
             else:
                 raise ApplyError(f"bad hunk line in {path}: {hl!r}")
         if h.old_count == 0:
-            insert_at = h.old_start  # after this 1-based line; 0 => 0
-            if insert_at < 0 or insert_at > len(body):
+            if h.old_start < 0 or h.old_start > len(body):
                 raise ApplyError(f"hunk offset out of range in {path}")
-            body[insert_at:insert_at] = replacement
+            resolved.append((h.old_start, 0, [], replacement, h))
             continue
-        if start < 0 or start + h.old_count > len(body):
-            raise ApplyError(f"hunk offset out of range in {path}")
-        actual = body[start : start + h.old_count]
-        if actual != expected:
-            raise ApplyError(
-                f"hunk context mismatch in {path}: expected {expected!r} got {actual!r}"
-            )
-        body[start : start + h.old_count] = replacement
+        at = _locate_hunk(body, expected, max(h.old_start - 1, 0), path)
+        resolved.append((at, len(expected), expected, replacement, h))
+    spans = sorted((at, at + n) for at, n, *_ in resolved if n)
+    for (_, a_end), (b_start, _) in zip(spans, spans[1:]):
+        if b_start < a_end:
+            raise ApplyError(f"overlapping hunks in {path}")
+    for at, n, _expected, replacement, _h in sorted(resolved, key=lambda r: r[0], reverse=True):
+        body[at : at + n] = replacement
 
     if not body:
         return []
@@ -331,6 +487,191 @@ def _apply_hunks(
     if not ended_nl and out:
         out[-1] = out[-1].rstrip("\n")
     return out
+
+
+def _git_apply(original: str, patch: FilePatch) -> tuple[str | None, str]:
+    """``git apply`` one file patch to a scratch copy of ``original``.
+
+    Returns ``(new_text, "")``, or ``(None, reason)``. git sees only the parsed
+    hunks under a path the caller already checked, and never the worktree.
+
+    git picks the match nearest the claimed line when a block occurs more than
+    once, so its result is used only when every hunk's old lines occur exactly
+    once in the file.
+    """
+    body = original.split("\n")
+    unique = True
+    placed: list[tuple[int, Hunk]] = []
+    for h in patch.hunks:
+        old = [ln[1:] for ln in h.lines if ln.startswith((" ", "-"))]
+        hits = [
+            i for i in range(len(body) - len(old) + 1) if body[i:i + len(old)] == old
+        ] if old else []
+        if len(hits) != 1:
+            unique = False
+        placed.append((hits[0] + 1 if len(hits) == 1 else h.old_start, h))
+    lines = [f"--- a/{patch.path}", f"+++ b/{patch.path}"]
+    for start, h in sorted(placed, key=lambda item: item[0]):
+        # --recount takes the counts from the hunk body, so 1 is a placeholder.
+        lines.append(f"@@ -{start},1 +{start},1 @@")
+        lines.extend(h.lines)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        with tempfile.TemporaryDirectory(prefix="anchor-apply-") as scratch:
+            subprocess.run(
+                ["git", "init", "-q", scratch], env=env, capture_output=True, check=True,
+            )
+            copy = Path(scratch) / patch.path
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(original.encode("utf-8"))
+            # Atomic by default: no --reject, no fuzz, no --unidiff-zero.
+            run = subprocess.run(
+                [
+                    "git", "-C", scratch, "-c", "core.autocrlf=false",
+                    "-c", "apply.ignoreWhitespace=no", "apply", "--recount",
+                    "--whitespace=nowarn", "-",
+                ],
+                input=("\n".join(lines) + "\n").encode("utf-8"),
+                env=env, capture_output=True, check=False,
+            )
+            if run.returncode != 0:
+                return None, run.stderr.decode("utf-8", "replace").strip()
+            if not unique:
+                return None, "a hunk's old lines do not occur exactly once"
+            return copy.read_bytes().decode("utf-8"), ""
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return None, f"could not run git: {exc}"
+
+
+def _patched_text(original: str, patch: FilePatch) -> str:
+    """New contents of an existing file: built-in applier first, then git."""
+    try:
+        return "".join(
+            _apply_hunks(original.splitlines(keepends=True), patch.hunks, patch.path)
+        )
+    except ApplyError as exc:
+        result, reason = _git_apply(original, patch)
+        if result is None:
+            raise ApplyError(f"{exc}; git apply also refused it: {reason}") from exc
+        print(
+            f"[apply] git apply accepted {patch.path} after the built-in applier "
+            f"refused it: {exc}",
+            file=sys.stderr,
+        )
+        return result
+
+
+def _destination(worktree: Path, path: str, extra_deny: tuple[str, ...]) -> Path:
+    """Resolve ``path`` to a file the executor may write.
+
+    The role and ``.git`` rules hold for the path as spelled and for the file it
+    resolves to, so a symlink or ``a//b`` cannot reach a denied file.
+    """
+    dest = _resolve(worktree, path)
+    wt = worktree.resolve()
+    spelled = path.replace("\\", "/")
+    real = dest.relative_to(wt).as_posix()
+    plans = (wt / ".plans").resolve()
+    if dest == plans or plans in dest.parents or any(
+        rel == ".plans"
+        or rel.startswith(".plans/")
+        or not can_write(EXECUTOR, rel, extra_deny=extra_deny)
+        # Git's own files (hooks, config) run code.
+        or any(part.lower() == ".git" for part in rel.split("/"))
+        for rel in (spelled, real)
+    ):
+        raise ApplyError(f"executor may not write {path}")
+    return dest
+
+
+def _read_text(dest: Path, path: str) -> str:
+    try:
+        return dest.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ApplyError(f"{path} is not UTF-8 text") from exc
+
+
+def _file_key(dest: Path) -> tuple[int, int] | Path:
+    """Identity of a destination: the inode when it exists (hard links)."""
+    if not dest.exists():
+        return dest
+    st = dest.stat()
+    return st.st_dev, st.st_ino
+
+
+def _planned_content(patch: FilePatch, dest: Path) -> str | None:
+    """New contents for ``dest`` (``None`` deletes it). Writes nothing."""
+    if dest.is_dir():
+        raise ApplyError(f"{patch.path} is a directory")
+    if patch.whole_body is not None:
+        if "\0" in patch.whole_body:
+            raise ApplyError(f"binary body refused for {patch.path}")
+        if dest.is_file():
+            old = _read_text(dest, patch.path)
+            reason = catastrophic_replace_reason(patch.path, old, patch.whole_body)
+            if reason:
+                raise ApplyError(reason)
+        return patch.whole_body
+    if patch.is_delete:
+        return None
+    if patch.is_new:
+        if dest.exists():
+            raise ApplyError(f"refusing to overwrite existing {patch.path}")
+        return "".join(_apply_hunks([], patch.hunks, patch.path, new_file=True))
+    if not dest.is_file():
+        raise ApplyError(f"missing file {patch.path}")
+    return _patched_text(_read_text(dest, patch.path), patch)
+
+
+def _check_parents(pending: list[tuple[str, Path, str | None]], worktree: Path) -> None:
+    """Refuse a write whose parent is, or is about to become, a file."""
+    wt = worktree.resolve()
+    written = {dest for _path, dest, content in pending if content is not None}
+    deleted = {dest for _path, dest, content in pending if content is None}
+    for path, dest, content in pending:
+        if content is None:
+            continue
+        for parent in dest.parents:
+            if parent == wt:
+                break
+            if parent in written or (parent.is_file() and parent not in deleted):
+                raise ApplyError(f"a parent of {path} is a file")
+
+
+def _is_path_only_body(body: str) -> bool:
+    """True when the fence body is a single nested repo path and nothing else.
+
+    A one-line create whose contents are not a path still applies. Nested
+    ``mcp/.../server.py``-shaped bodies are explore replies, not file contents.
+    """
+    lines = [ln.strip().strip("`") for ln in body.splitlines() if ln.strip()]
+    if len(lines) != 1:
+        return False
+    return bool(_PATHISH.match(lines[0]) and "/" in lines[0])
+
+
+_PREFLIGHT_RE = re.compile(r"(?im)^(?:-\s*)?Goal restated\?")
+_FENCED_SHELL_RE = re.compile(r"(?im)^```(?:bash|sh|shell|zsh)\s*$")
+_SHELL_VERB_RE = re.compile(r"(?im)^\s*(?:sudo\s+)?(?:cat|ls|find|head|sed|awk|wc)\s+\S")
+_LET_ME_RE = re.compile(
+    r"(?i)\blet me\s+(?:cat|ls|examine|read|look(?:\s+at)?|open)\b"
+)
+
+
+def is_explore_only_reply(text: str) -> bool:
+    """Preflight / fake-shell transcript with no applyable hunk.
+
+    Used to skip a second FORMAT retry: the retry tonight was the same
+    checklist. A real missing-footer prose reply is not explore-only.
+    """
+    if reply_has_applyable(text):
+        return False
+    has_preflight = bool(_PREFLIGHT_RE.search(text or ""))
+    has_fake_shell = bool(
+        _FENCED_SHELL_RE.search(text or "") and _SHELL_VERB_RE.search(text or "")
+    )
+    has_let_me = bool(_LET_ME_RE.search(text or ""))
+    return bool(has_preflight or has_fake_shell or has_let_me)
 
 
 def reply_has_applyable(text: str) -> bool:
@@ -354,7 +695,11 @@ def apply_reply(
     *,
     extra_deny: tuple[str, ...] = (),
 ) -> list[str]:
-    """Write patches from ``text`` under ``worktree``. Returns relative paths."""
+    """Write patches from ``text`` under ``worktree``. Returns relative paths.
+
+    Every file is checked and patched in memory before the first write, so a
+    reply refused with ``ApplyError`` leaves every file as it was.
+    """
     blocks, residual = _extract_file_blocks(text)
     patches = extract_patches(residual)
     if patches and blocks:
@@ -365,37 +710,31 @@ def apply_reply(
         patches = blocks
     if not patches:
         raise NoApplyableHunks("no applyable hunks in executor reply")
-    written: list[str] = []
+    pending: list[tuple[str, Path, str | None]] = []  # None → delete
+    seen: dict[tuple[int, int] | Path, str] = {}
     for p in patches:
-        rel = p.path.replace("\\", "/")
-        if rel == ".plans" or rel.startswith(".plans/"):
-            raise ApplyError(f"executor may not write {p.path}")
-        if not can_write(EXECUTOR, p.path, extra_deny=extra_deny):
-            raise ApplyError(f"executor may not write {p.path}")
-        dest = _resolve(worktree, p.path)
-        if p.whole_body is not None:
-            if "\0" in p.whole_body:
-                raise ApplyError(f"binary body refused for {p.path}")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(p.whole_body, encoding="utf-8")
-            written.append(p.path)
-            continue
-        if p.is_delete:
-            if dest.exists():
+        try:
+            dest = _destination(worktree, p.path, extra_deny)
+            key = _file_key(dest)
+            if key in seen:
+                raise ApplyError(
+                    f"{seen[key]} and {p.path} are the same file; "
+                    f"send one patch per file"
+                )
+            seen[key] = p.path
+            content = _planned_content(p, dest)
+            if content is not None:
+                content.encode("utf-8")
+        except (OSError, RuntimeError, UnicodeError) as exc:  # RuntimeError: link loop
+            raise ApplyError(f"cannot write {p.path}: {exc}") from exc
+        pending.append((p.path, dest, content))
+    _check_parents(pending, worktree)
+    # Deletions first: a reply may replace a file with a directory.
+    for _path, dest, content in sorted(pending, key=lambda item: item[2] is not None):
+        if content is None:
+            if dest.exists():  # False, not an error, under a parent that is a file
                 dest.unlink()
-            written.append(p.path)
             continue
-        if p.is_new:
-            if dest.exists():
-                raise ApplyError(f"refusing to overwrite existing {p.path}")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            new_lines = _apply_hunks([], p.hunks, p.path, new_file=True)
-            dest.write_text("".join(new_lines), encoding="utf-8")
-            written.append(p.path)
-            continue
-        if not dest.is_file():
-            raise ApplyError(f"missing file {p.path}")
-        original = dest.read_text(encoding="utf-8").splitlines(keepends=True)
-        dest.write_text("".join(_apply_hunks(original, p.hunks, p.path)), encoding="utf-8")
-        written.append(p.path)
-    return written
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+    return [path for path, _dest, _content in pending]

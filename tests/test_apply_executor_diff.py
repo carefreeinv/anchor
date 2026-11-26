@@ -1,15 +1,18 @@
+import subprocess
 from pathlib import Path
 
 import pytest
-
 from apply_executor_diff import (
     EDIT_FORMAT,
+    REJECTED_PER_STEP,
     ApplyError,
     NoApplyableHunks,
     apply_reply,
     extract_file_blocks,
     extract_patches,
+    is_explore_only_reply,
     reply_has_applyable,
+    save_rejected_patch,
 )
 
 
@@ -240,3 +243,390 @@ def test_apply_overlapping_hunks_in_one_file_keeps_first(tmp_path: Path):
 
 def test_reply_has_applyable_true_on_overlap():
     assert reply_has_applyable(OVERLAP) is True
+
+
+def test_whole_file_equal_size_replace_kept(tmp_path: Path):
+    dest = tmp_path / "src" / "mod.py"
+    dest.parent.mkdir()
+    dest.write_text("old = 1\n", encoding="utf-8")
+    apply_reply("```src/mod.py\nnew = 2\n```\n", tmp_path)
+    assert dest.read_text(encoding="utf-8") == "new = 2\n"
+
+
+def test_whole_file_refuses_cli_md_shaped_shrink(tmp_path: Path):
+    dest = tmp_path / "anchor" / "cli.md"
+    dest.parent.mkdir()
+    original = "# CLI\n\n" + "\n".join(f"line {i} of the contract." for i in range(200)) + "\n"
+    dest.write_text(original, encoding="utf-8")
+    stub = (
+        "```anchor/cli.md\n"
+        "# commit prep then park\n\n"
+        + "\n".join(f"stub {i}" for i in range(28))
+        + "\n```\n"
+    )
+    with pytest.raises(ApplyError, match="catastrophic replace"):
+        apply_reply(stub, tmp_path)
+    assert dest.read_text(encoding="utf-8") == original
+
+
+def test_whole_file_create_still_works(tmp_path: Path):
+    apply_reply("```new/thing.py\nprint(1)\n```\n", tmp_path)
+    assert (tmp_path / "new" / "thing.py").read_text(encoding="utf-8") == "print(1)\n"
+
+
+def test_whole_file_refuses_missing_first_heading(tmp_path: Path):
+    dest = tmp_path / "docs.md"
+    body = "# Title\n\n" + ("paragraph\n" * 80)
+    dest.write_text(body, encoding="utf-8")
+    replacement = "Intro\n\n" + ("paragraph\n" * 80)
+    reply = "```docs.md\n" + replacement + "```\n"
+    with pytest.raises(ApplyError, match="first heading"):
+        apply_reply(reply, tmp_path)
+    assert dest.read_text(encoding="utf-8") == body
+
+
+def test_language_fence_path_only_body_is_not_applyable():
+    reply = (
+        "```python\n"
+        "mcp/project-orchestrator/server.py\n"
+        "```\n"
+        "```mcp/project-orchestrator/server.py\n"
+        "mcp/project-orchestrator/server.py\n"
+        "```\n"
+    )
+    assert extract_file_blocks(reply) == []
+    assert reply_has_applyable(reply) is False
+
+
+def test_path_only_body_does_not_overlap_real_fence(tmp_path: Path):
+    dest = tmp_path / "mcp" / "project-orchestrator"
+    dest.mkdir(parents=True)
+    (dest / "server.py").write_text("old\n", encoding="utf-8")
+    reply = (
+        "```python\n"
+        "mcp/project-orchestrator/server.py\n"
+        "```\n"
+        "```mcp/project-orchestrator/server.py\n"
+        "print(1)\n"
+        "```\n"
+    )
+    apply_reply(reply, tmp_path)
+    assert (dest / "server.py").read_text(encoding="utf-8") == "print(1)\n"
+
+
+def test_is_explore_only_reply_preflight_and_cat():
+    text = (
+        "Goal restated? PASS\n"
+        "Acceptance criteria present? PASS\n"
+        "```bash\n"
+        "cat mcp/project-orchestrator/server.py\n"
+        "ls scripts\n"
+        "```\n"
+        "## Result\nlooked at files\n"
+        "## How to verify\nn/a\n"
+        "## Deferred / concerns\nnone\n"
+    )
+    assert is_explore_only_reply(text) is True
+    assert is_explore_only_reply(
+        "did the thing\n## Result\nok\n## How to verify\npytest -q\n"
+        "## Deferred / concerns\nNone.\n"
+    ) is False
+
+
+def _diff(path: str, start: int, body: str) -> str:
+    return f"--- a/{path}\n+++ b/{path}\n@@ -{start},3 +{start},4 @@\n{body}"
+
+
+def test_hunk_with_wrong_line_number_is_found_by_content(tmp_path):
+    (tmp_path / "f.txt").write_text(
+        "".join(f"line {i}\n" for i in range(50)) + "alpha\nbeta\ngamma\n", encoding="utf-8")
+    reply = _diff("f.txt", 2, " alpha\n beta\n+inserted\n gamma\n")
+    apply_reply(reply, tmp_path)
+    text = (tmp_path / "f.txt").read_text(encoding="utf-8")
+    assert text.endswith("alpha\nbeta\ninserted\ngamma\n")
+    assert text.startswith("line 0\nline 1\n")
+
+
+def test_hunk_context_that_matches_in_two_places_is_refused(tmp_path):
+    (tmp_path / "f.txt").write_text("a\nb\nc\nx\na\nb\nc\n", encoding="utf-8")
+    with pytest.raises(ApplyError, match="ambiguous"):
+        apply_reply(_diff("f.txt", 40, " a\n b\n+new\n c\n"), tmp_path)
+
+
+def test_hunk_context_ignoring_surrounding_whitespace_still_applies(tmp_path):
+    (tmp_path / "f.txt").write_text("  keep one\n\tkeep two\nend\n", encoding="utf-8")
+    apply_reply(_diff("f.txt", 9, " keep one\n keep two\n+added\n end\n"), tmp_path)
+    assert "added\n" in (tmp_path / "f.txt").read_text(encoding="utf-8")
+
+
+def test_hunk_context_that_exists_nowhere_still_fails(tmp_path):
+    (tmp_path / "f.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    with pytest.raises(ApplyError, match="context mismatch"):
+        apply_reply(_diff("f.txt", 1, " context\n old line\n+new\n x\n"), tmp_path)
+
+
+def test_save_rejected_patch_writes_pair_and_is_git_ignored(tmp_path: Path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+
+    saved = save_rejected_patch(tmp_path, "my-plan", 2, 1, "the reply", "boom")
+
+    assert saved == tmp_path / "var" / "patches" / "my-plan" / "s2-a1.patch"
+    assert saved.read_text(encoding="utf-8") == "the reply"
+    assert saved.with_suffix(".err").read_text(encoding="utf-8") == "boom\n"
+    status = subprocess.run(
+        ["git", "-C", str(tmp_path), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True, text=True, check=True,
+    )
+    assert status.stdout == ""
+
+
+def test_save_rejected_patch_keeps_newest_per_step_without_overwriting(tmp_path: Path):
+    other = save_rejected_patch(tmp_path, "p", 2, 1, "other step", "e")
+    saved = [
+        save_rejected_patch(tmp_path, "p", 1, 1, f"reply {i}", "e")
+        for i in range(REJECTED_PER_STEP + 3)
+    ]
+
+    left = list(saved[0].parent.glob("s1-a*"))
+    assert len(left) == 2 * REJECTED_PER_STEP
+    assert [p.read_text() for p in saved[-REJECTED_PER_STEP:]] == [
+        f"reply {i}" for i in range(3, REJECTED_PER_STEP + 3)
+    ]
+    assert not any(p.exists() for p in saved[:3])
+    assert other.exists()
+
+
+@pytest.mark.parametrize("slug", ["../../escape", "", "a/b"])
+def test_save_rejected_patch_keeps_slug_inside_patches_dir(tmp_path: Path, slug):
+    saved = save_rejected_patch(tmp_path, slug, 1, 1, "r", "e")
+
+    assert saved.parent.parent == tmp_path / "var" / "patches"
+
+
+# A "-90,0" header over real context lines: the built-in applier reads it as a
+# pure insertion past the end of the file; git recounts it.
+_BAD_COUNT = "--- a/f.txt\n+++ b/f.txt\n@@ -90,0 +90,3 @@\n b\n-c\n+C\n d\n"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_git_second_try_applies_wrong_counts_and_logs(tmp_path: Path, capsys, newline):
+    (tmp_path / "f.txt").write_bytes(newline.join(["a", "b", "c", "d", "e", ""]).encode())
+
+    assert apply_reply(_BAD_COUNT, tmp_path) == ["f.txt"]
+
+    assert (tmp_path / "f.txt").read_text(encoding="utf-8") == "a\nb\nC\nd\ne\n"
+    assert "git apply accepted f.txt" in capsys.readouterr().err
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["f.txt"]
+
+
+def test_git_second_try_refuses_ambiguous_block(tmp_path: Path):
+    body = "b\nc\nd\nx\nb\nc\nd\n"
+    (tmp_path / "f.txt").write_text(body, encoding="utf-8")
+
+    with pytest.raises(ApplyError, match="do not occur exactly once"):
+        apply_reply(_BAD_COUNT, tmp_path)
+
+    assert (tmp_path / "f.txt").read_text(encoding="utf-8") == body
+
+
+def test_context_mismatch_carries_both_messages(tmp_path: Path):
+    (tmp_path / "f.txt").write_text("a\nz\n", encoding="utf-8")
+
+    with pytest.raises(ApplyError) as exc_info:
+        apply_reply("--- a/f.txt\n+++ b/f.txt\n@@ -2 +2 @@\n-c\n+C\n", tmp_path)
+
+    message = str(exc_info.value)
+    assert "hunk context mismatch in f.txt" in message
+    assert "patch failed: f.txt:2" in message
+
+
+def test_refused_file_leaves_earlier_files_untouched(tmp_path: Path):
+    (tmp_path / "one.txt").write_text("a\n", encoding="utf-8")
+    (tmp_path / "two.txt").write_text("b\n", encoding="utf-8")
+    reply = (
+        "--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-a\n+A\n"
+        "--- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-nope\n+B\n"
+    )
+
+    with pytest.raises(ApplyError):
+        apply_reply(reply, tmp_path)
+
+    assert (tmp_path / "one.txt").read_text(encoding="utf-8") == "a\n"
+
+
+@pytest.mark.parametrize(
+    "path", [".git/hooks/pre-commit", "sub/.GIT/config", "link/hooks/pre-commit"]
+)
+def test_apply_refuses_git_internals(tmp_path: Path, path):
+    (tmp_path / ".git" / "hooks").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / ".git")
+
+    with pytest.raises(ApplyError, match="may not write"):
+        apply_reply(f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+echo hi\n", tmp_path)
+
+    assert list((tmp_path / ".git" / "hooks").iterdir()) == []
+
+
+_EDIT_A = "--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-a\n+A\n"
+_EDIT_B = "--- a/{0}\n+++ b/{0}\n@@ -2 +2 @@\n-b\n+B\n"
+_CREATE = "--- /dev/null\n+++ b/{0}\n@@ -0,0 +1 @@\n+{1}\n"
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file() and not p.is_symlink()
+    }
+
+
+@pytest.mark.parametrize("alias", ["s//f", "s/./f", "link", "hard"])
+def test_two_names_for_one_file_are_refused(tmp_path: Path, alias):
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s" / "f").write_text("a\nb\n", encoding="utf-8")
+    (tmp_path / "link").symlink_to(tmp_path / "s" / "f")
+    (tmp_path / "hard").hardlink_to(tmp_path / "s" / "f")
+    before = _tree(tmp_path)
+
+    with pytest.raises(ApplyError, match="same file"):
+        apply_reply(_EDIT_A.format("s/f") + _EDIT_B.format(alias), tmp_path)
+
+    assert _tree(tmp_path) == before
+
+
+def test_two_names_for_one_new_file_are_refused(tmp_path: Path):
+    with pytest.raises(ApplyError, match="same file"):
+        apply_reply(_CREATE.format("s/n", "x") + _CREATE.format("s//n", "y"), tmp_path)
+
+    assert _tree(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    ("second", "message"),
+    [
+        (_CREATE.format("g/new", "x"), "parent of g/new is a file"),
+        (_CREATE.format("n", "x") + _CREATE.format("n/c", "y"), "parent of n/c is a file"),
+        (_CREATE.format("n/c", "y") + _CREATE.format("n", "x"), "parent of n/c is a file"),
+        ("--- a/d\n+++ /dev/null\n", "d is a directory"),
+        ("```d.txt\nbody\n```\n", "d.txt is a directory"),
+        (_CREATE.format("g2", "\udcff"), "cannot write g2"),
+        (_EDIT_A.format("latin"), "latin is not UTF-8"),
+        (_CREATE.format("x" * 300, "x"), "cannot write"),
+        (_CREATE.format("loop/x", "x"), "cannot write loop/x"),
+    ],
+)
+def test_unwritable_reply_is_refused_before_any_write(tmp_path: Path, second, message):
+    (tmp_path / "f").write_text("a\n", encoding="utf-8")
+    (tmp_path / "g").write_text("kept\n", encoding="utf-8")
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d.txt").mkdir()
+    (tmp_path / "latin").write_bytes(b"a\n\xff\n")
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    before = _tree(tmp_path)
+
+    with pytest.raises(ApplyError, match=message):
+        apply_reply(_EDIT_A.format("f") + second, tmp_path)
+
+    assert _tree(tmp_path) == before
+
+
+def test_file_can_be_replaced_by_a_directory(tmp_path: Path):
+    (tmp_path / "g").write_text("old\n", encoding="utf-8")
+
+    apply_reply(_CREATE.format("g/new", "x") + "--- a/g\n+++ /dev/null\n", tmp_path)
+
+    assert _tree(tmp_path) == {"g/new": b"x\n"}
+
+
+@pytest.mark.parametrize("path", ["l/features/x.md", "notes/x.md", "l"])
+def test_apply_refuses_plans_through_symlink(tmp_path: Path, path):
+    (tmp_path / ".plans" / "features").mkdir(parents=True)
+    (tmp_path / "l").symlink_to(tmp_path / ".plans")
+    (tmp_path / "notes").symlink_to(tmp_path / ".plans" / "features")
+
+    with pytest.raises(ApplyError, match="may not write"):
+        apply_reply(_CREATE.format(path, "x"), tmp_path)
+
+    assert _tree(tmp_path) == {}
+
+
+def test_apply_refuses_plans_when_plans_is_a_symlink(tmp_path: Path):
+    (tmp_path / "private").mkdir()
+    (tmp_path / ".plans").symlink_to(tmp_path / "private")
+
+    with pytest.raises(ApplyError, match="may not write"):
+        apply_reply(_CREATE.format("private/x.md", "x"), tmp_path)
+
+
+@pytest.mark.parametrize("path", ["tasks//spec.md", "alias.md"])
+def test_extra_deny_covers_the_resolved_path(tmp_path: Path, path):
+    (tmp_path / "tasks").mkdir()
+    (tmp_path / "tasks" / "spec.md").write_text("a\n", encoding="utf-8")
+    (tmp_path / "alias.md").symlink_to(tmp_path / "tasks" / "spec.md")
+
+    with pytest.raises(ApplyError, match="may not write"):
+        apply_reply(_EDIT_A.format(path), tmp_path, extra_deny=("tasks/spec.md",))
+
+    assert (tmp_path / "tasks" / "spec.md").read_text(encoding="utf-8") == "a\n"
+
+
+
+def test_save_rejected_patch_keeps_unencodable_reply(tmp_path: Path):
+    saved = save_rejected_patch(tmp_path, "plan", 1, 1, "x\udcff", "bad \udcff")
+
+    assert saved.read_text(encoding="utf-8") == "x\\udcff"
+
+
+def test_deleting_a_path_under_a_file_is_a_no_op(tmp_path: Path):
+    (tmp_path / "f").write_text("kept\n", encoding="utf-8")
+    (tmp_path / "g").write_text("old\n", encoding="utf-8")
+    (tmp_path / "e").write_text("a\n", encoding="utf-8")
+    reply = (
+        _EDIT_A.format("e")
+        + "--- a/g\n+++ /dev/null\n--- a/f/z\n+++ /dev/null\n"
+        + "--- a/missing\n+++ /dev/null\n"
+    )
+
+    apply_reply(reply, tmp_path)
+
+    assert _tree(tmp_path) == {"e": b"A\n", "f": b"kept\n"}
+
+
+@pytest.mark.parametrize(
+    ("old", "message"),
+    [
+        # From a saved reply: the excerpt's gap marker copied in as context.
+        (["... [861 lines omitted]", "def real():"], "copies the excerpt marker"),
+        # From a saved reply: an invented parameter.
+        (["def real():", "    fleet: Fleet,"], "this line is not in the file: '    fleet"),
+        # From a saved reply: a typographic quote rewritten in a long line.
+        (["x" * 200 + " model's end"], "closest line is …'x+ model’s end'"),
+        (["def real():", "tail = 1"], "not as one consecutive block"),
+    ],
+)
+def test_mismatch_says_why(tmp_path: Path, old, message):
+    (tmp_path / "f.py").write_text(
+        "def real():\n    return 1\n" + "x" * 200 + " model\u2019s end\ntail = 1\n",
+        encoding="utf-8",
+    )
+    hunk = "".join(f"-{line}\n" for line in old)
+
+    with pytest.raises(ApplyError, match=message):
+        apply_reply(f"--- a/f.py\n+++ b/f.py\n@@ -1 +1 @@\n{hunk}+new\n", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("expected", "reason"),
+    [
+        (["", ""], "all blank"),
+        ([], "past the end of the file"),
+    ],
+)
+def test_mismatch_reason_for_hunks_that_cannot_be_searched(expected, reason):
+    from apply_executor_diff import ApplyError, _locate_hunk
+
+    with pytest.raises(ApplyError, match=reason) as err:
+        _locate_hunk(["a", "", "", "b"], expected, 9, "p")
+
+    assert "consecutive" not in str(err.value)
+

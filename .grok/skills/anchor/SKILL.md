@@ -118,6 +118,20 @@ Classify presence of:
 | `.plans/` | May already use tracked plans |
 | Root `scripts/` / `mcp/` that look like Anchor fleet | Legacy fleet layout |
 
+### 3b. Doc site (suggest only)
+
+Detect an **existing docs site** in `$PROJECT` (any of):
+
+| Marker | Site |
+|--------|------|
+| `docusaurus.config.js` / `.ts` at root or under `docs/` | Docusaurus |
+| `package.json` (root or `docs/`) listing `@docusaurus/core` | Docusaurus |
+| `mkdocs.yml` / `mkdocs.yaml` | MkDocs |
+| `docs/conf.py` | Sphinx |
+| `.vitepress/` or `docs/.vitepress/` | VitePress |
+
+**If none of those markers exist** (a bare `docs/` folder without them still counts as none): **suggest** scaffolding a Docusaurus site with Mermaid enabled (`@docusaurus/theme-mermaid`) as the default recommendation. Print the suggestion once this `/anchor` run; do **not** create files, run `npx create-docusaurus`, or add a docs dependency unless the operator explicitly asks. **Skip** this suggestion when `$PROJECT` is the Anchor source tree itself (it already has `docs/`).
+
 ### 4. Choose mode
 
 | Situation | Mode |
@@ -225,6 +239,7 @@ anchor "$PROJECT" --check
 - If only fleet defaults are wrong, re-run with explicit `--platform` without fleet.
 - Offer `/local-models` after scaffold when they want a local executor.
 - Offer `/install-anchor` if they want `anchor` on PATH for later upgrades.
+- If step 3b found no docs-site markers, include the Docusaurus + Mermaid suggestion in the summary (still never auto-create).
 
 ## Output footer
 
@@ -241,6 +256,7 @@ Include: target path, mode (fresh / reconfigure / upgrade), conflicts found + re
 - Implementing product features inside the target project
 - Force-push / git history rewrite
 - Scaffolding into the Anchor tree by accident
+- Auto-creating a docs site (Docusaurus/Mermaid is a **suggestion** only)
 - Silently deleting the user’s existing agent instructions
 - Replacing `/install-anchor` (CLI registration only) or `/local-models` (hardware fit)
 

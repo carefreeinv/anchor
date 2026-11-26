@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ 440b0665735f3f3735b4e9bf22f9e72bc39a3040 -->
+<!-- synced-from: anchor/cli.md @ 1ed576333b20ab8db33c9fd2db64674a355f4182 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -13,9 +13,11 @@ decision it makes comes from a fixed set of outcomes with a rule you can name,
 and it runs no model on list/heartbeat/finish/return. **`anchor work`** picks
 the highest-priority ready plan and executes it (`--no-run` claims only).
 **`anchor review`** picks the highest-priority `review-needed/` plan and runs
-the critic (`--list` still lists). `--approve` / `--needs-work` / `--skip` /
-`--defer` consume the survey from the CLI (`--force-approve` when the critic is
-REVISE). The critic chat uses thinking-on and a short system prompt (no
+the critic (`--list` still lists). Interactive non-JSON review prints the
+critic banner (`--- critic (endpoint) ---`) or a `critic not delegated: …`
+skip line on stdout **before** `Decision for …`. `--approve` / `--needs-work` /
+`--skip` / `--defer` consume the survey from the CLI (`--force-approve` when
+the critic is REVISE). The critic chat uses thinking-on and a short system prompt (no
 mythos-core). Default two independent passes; disagreement is the more cautious
 verdict. `--critic-passes 1` skips the confirmation. **`anchor draft "a short brief"`** asks the
 planner for a full plan under `drafts/` (default `*.local.md`; `--no-delegate`
@@ -30,6 +32,7 @@ plan, every 10 minutes and on `.plans/` inotify. It does not merge unless
 ```bash
 anchor plans                         # every lane
 anchor work --list --tier mid        # ready + fit; add --endpoint <nick> after `anchor models nick`
+anchor work --list --model 'Grok 4.6' --effort high   # Grok effort map (high -> reasoner); needs a Grok --model, else effort is ignored for fit
 anchor work                          # claim top ready plan + orchestrate.py
 anchor work --no-run                 # claim only
 anchor work --finish <slug>          # in-progress → review-needed/ (or let execute exit 0 park it)
@@ -44,9 +47,9 @@ anchor watch --once --endpoint <nick>   # one tick; no merge
 anchor --watch --endpoint <nick>        # same verb; 10m loop
 ```
 
-Each `work` / `review` / `draft` run prints one next command: `Run \`anchor …\` to …` (same sentence in JSON `pending[].detail`). Claim-only work names `anchor work --finish <slug>`; a finish or `--run` that parks names `anchor review <slug>`; a failed `--run` names `anchor work <slug>` to resume; draft create names `anchor draft --promote <slug>`; promote names `anchor work <slug>`.
+Each `work` / `review` / `draft` run prints one next command: `Run \`anchor …\` to …` (same sentence in JSON `pending[].detail`). Claim-only work names `anchor work --finish &lt;slug&gt;`; a finish or `--run` that parks names `anchor review &lt;slug&gt;`; a failed `--run` names `anchor work &lt;slug&gt;` to resume; draft create names `anchor draft --promote &lt;slug&gt;`; promote names `anchor work &lt;slug&gt;`.
 
-`--run` is the default for `anchor work` (interactive **and** headless). Exit 0 **commit-preps** (tests + optional CHANGELOG nudge) and, on green, makes one product commit on `feature/<slug>` before parking in `review-needed/` unless `--no-finish`. Prep red leaves the plan in `in-progress/` (no commit, non-zero exit). `--no-commit` keeps apply-only. Empty `review-needed/` with integration ahead of mainline: `anchor review` exits 2 and names `anchor review --promote`. `--root` if cwd has no `.plans/`. Overlay nicks in the primary checkout `var/endpoints.local.yaml` apply when orchestrate `--worktree` is a linked worktree (home overlay, then primary `var/`, then worktree `var/` last). Skills (`/work`, `/review`, `/draft`) prefer
+`--run` is the default for `anchor work` (interactive **and** headless). Exit 0 **commit-preps** (tests + optional CHANGELOG nudge) and, on green, makes one product commit on `feature/<slug>` before parking in `review-needed/` unless `--no-finish`. Prep red leaves the plan in `in-progress/` (no commit, non-zero exit). `--no-commit` keeps apply-only. A run finishes only when every task is `ok`. A partial run (`orchestrate.py` exit 5) is commit-prepped and committed on `feature/<slug>` as `Partial run: …`, then stays in `in-progress/` with a non-zero exit, and a resume executes the tasks again instead of skipping them as already present; red prep leaves those edits uncommitted in the worktree. A FORMAT/NOOP 0-ok pass or a missing executor (timeout / unreachable) **auto-resumes** the same claimed plan up to 5 `orchestrate.py` invocations; `failed-scope` / role / fit stop immediately. After a run in which every task ended on an explore-only reply (no patch), each later resume passes `orchestrate.py --no-tools-retry`, which tells the executor it has no tools and must answer with a patch or name the missing file. `--no-resume` or `ANCHOR_WORK_RESUME=0` restores a single attempt. `--run` refuses to check out a different `feature/<slug>` in a per-agent worktree that still has uncommitted or untracked files (it names the dirty paths and leaves them intact); commit or discard them, then re-run. Empty `review-needed/` with integration ahead of mainline: `anchor review` exits 2 and names `anchor review --promote`. `--root` if cwd has no `.plans/`. Overlay nicks in the primary checkout `var/endpoints.local.yaml` apply when orchestrate `--worktree` is a linked worktree (home overlay, then primary `var/`, then worktree `var/` last). Skills (`/work`, `/review`, `/draft`) prefer
 these verbs when `anchor` answered once this session.
 
 Implementation: verb logic lives in `scripts/anchor_ops.py` (a typed operations
@@ -97,7 +100,12 @@ append reasoning to the project `var/log/reasoning-YYYY-MM-DD.log`
 `ANCHOR_NO_REASONING_LOG=1` to disable, `ANCHOR_LOG_PROMPTS=1` to include
 prompt bodies (local debug only). Task transcripts remain
 `var/task-transcripts/` — full executor replies, not the per-HTTP reasoning
-field.
+field. A refused reply changes no file. The built-in applier runs first, then
+`git apply` on a scratch copy, used only when each hunk's old lines occur
+exactly once. A reply whose edit cannot be applied is also kept, with the error,
+as
+`var/patches/<plan-slug>/s<step>-a<attempt>.{patch,err}` in the worktree (newest
+10 per step; the directory ignores itself in Git).
 
 ## The rule for the split
 
@@ -321,8 +329,8 @@ usage: anchor work [-h] [--root ROOT] [--json] [--non-interactive] [--list]
                    [--agent-id AGENT_ID] [--tier TIER] [--model MODEL]
                    [--effort EFFORT] [--endpoint ENDPOINT]
                    [--registry REGISTRY] [--no-fit-check] [--run] [--no-run]
-                   [--no-finish] [--no-commit] [--heartbeat SLUG]
-                   [--finish SLUG] [--return SLUG]
+                   [--no-finish] [--no-commit] [--no-resume]
+                   [--heartbeat SLUG] [--finish SLUG] [--return SLUG]
                    [slug]
 
 positional arguments:
@@ -338,8 +346,11 @@ options:
   --agent-id AGENT_ID  lease identity (default: anchor-$USER)
   --tier TIER          your fit tier: small|mid|reasoner|frontier
   --model MODEL        your model name, for Preferred-models matching
-  --effort EFFORT      current reasoning effort (Grok family maps it to a
-                       tier)
+  --effort EFFORT      current reasoning effort. Grok map (low->mid,
+                       medium/high->reasoner, xhigh->frontier) applies only
+                       when --model (or the endpoint's model) is a Grok name,
+                       e.g. --model 'Grok 4.6'; without a Grok --model effort
+                       is ignored for fit and --tier is used
   --endpoint ENDPOINT  take model+tier from this registry endpoint
   --registry REGISTRY  endpoints.yaml for --endpoint
   --no-fit-check       ignore Preferred models
@@ -349,6 +360,8 @@ options:
   --no-finish          with --run, leave the plan in in-progress/ even when
                        orchestrate exits 0
   --no-commit          with --run, skip commit-prep + feature-branch commit
+  --no-resume          do not retry orchestrate after FORMAT/NOOP or remote
+                       give-up (also ANCHOR_WORK_RESUME=0)
   --heartbeat SLUG     extend your lease on SLUG
   --finish SLUG        your in-progress SLUG → review-needed/
   --return SLUG        release your in-progress SLUG back to its ready lane

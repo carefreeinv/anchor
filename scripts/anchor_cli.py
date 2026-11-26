@@ -10,7 +10,9 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
 import sys
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -206,6 +208,44 @@ def _cell(value: Any) -> str:
 # --- delegation (injected into Ctx; critic/planner also run headless) ----------
 
 
+CRITIC_WALL_SECONDS = 900.0
+
+
+def critic_wall_seconds() -> float:
+    """Wall-clock cap for one critic chat; ``ANCHOR_CRITIC_WALL_SECONDS`` overrides."""
+    raw = os.environ.get("ANCHOR_CRITIC_WALL_SECONDS", "")
+    try:
+        val = float(raw)
+    except ValueError:
+        return CRITIC_WALL_SECONDS
+    return val if val > 0 else CRITIC_WALL_SECONDS
+
+
+def _chat_bounded(ep, msgs, *, wall: float, **kw) -> str:
+    """``ep.chat`` that fails closed after ``wall`` seconds instead of hanging.
+
+    The HTTP layer retries each request, so a stalled endpoint can hold a
+    review for tens of minutes. The worker is a daemon thread: on timeout it is
+    abandoned (it cannot be killed) and the critic is reported not delegated.
+    """
+    box: dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            box["text"] = ep.chat(msgs, **kw)
+        except BaseException as exc:  # noqa: BLE001 — re-raised on the caller's thread
+            box["exc"] = exc
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(wall)
+    if t.is_alive():
+        raise NotDelegated(f"{ep.name}: no reply within {wall:g}s (critic wait bound)")
+    if "exc" in box:
+        raise box["exc"]  # type: ignore[misc]
+    return str(box.get("text") or "")
+
+
 def delegate(
     mode: Mode,
     *,
@@ -264,11 +304,26 @@ def delegate(
             raise NotDelegated(f"doctrine {MYTHOS_CORE} not found: {exc}") from exc
     msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     try:
-        text = ep.chat(msgs, thinking=thinking, max_tokens=8192)
-        if role == "critic" and not (text or "").strip():
-            text = ep.chat(msgs, thinking=False, max_tokens=8192)
+        if role == "critic":
+            try:
+                text = _chat_bounded(
+                    ep, msgs, wall=critic_wall_seconds(), thinking=thinking, max_tokens=8192,
+                )
+            except anchor_client.EmptyAssistantText:
+                text = ""  # reasoning spent the budget; ask once more with thinking off
+            if not (text or "").strip():
+                text = _chat_bounded(
+                    ep, msgs, wall=critic_wall_seconds(), thinking=False, max_tokens=8192,
+                )
+        else:
+            text = ep.chat(msgs, thinking=thinking, max_tokens=8192)
+    except NotDelegated:
+        raise
     except Exception as exc:
-        raise NotDelegated(f"{ep.name}: {exc}") from exc
+        empty = isinstance(exc, anchor_client.EmptyAssistantText)
+        raise NotDelegated(f"{ep.name}: {exc}", empty=empty) from exc
+    if role == "critic" and not (text or "").strip():
+        raise NotDelegated(f"{ep.name}: empty critic reply", empty=True)
     return ep.name, text
 
 
@@ -318,7 +373,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--agent-id", help="lease identity (default: anchor-$USER)")
     p.add_argument("--tier", help="your fit tier: small|mid|reasoner|frontier")
     p.add_argument("--model", help="your model name, for Preferred-models matching")
-    p.add_argument("--effort", help="current reasoning effort (Grok family maps it to a tier)")
+    p.add_argument("--effort",
+                   help="current reasoning effort. Grok map (low->mid, medium/high->reasoner, "
+                        "xhigh->frontier) applies only when --model (or the endpoint's model) "
+                        "is a Grok name, e.g. --model 'Grok 4.6'; without a Grok --model "
+                        "effort is ignored for fit and --tier is used")
     p.add_argument("--endpoint", help="take model+tier from this registry endpoint")
     p.add_argument("--registry", help="endpoints.yaml for --endpoint")
     p.add_argument("--no-fit-check", action="store_true", help="ignore Preferred models")
@@ -331,6 +390,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "orchestrate exits 0")
     p.add_argument("--no-commit", action="store_true",
                    help="with --run, skip commit-prep + feature-branch commit")
+    p.add_argument("--no-resume", action="store_true",
+                   help="do not retry orchestrate after FORMAT/NOOP or remote "
+                        "give-up (also ANCHOR_WORK_RESUME=0)")
     p.add_argument("--heartbeat", metavar="SLUG", help="extend your lease on SLUG")
     p.add_argument("--finish", metavar="SLUG", help="your in-progress SLUG → review-needed/")
     p.add_argument("--return", dest="return_ready", metavar="SLUG",
@@ -551,7 +613,8 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
         return run("work.claim", WorkClaimParams(
             root=args.root, slug=args.slug, no_fit_check=args.no_fit_check,
             run=not args.no_run, no_finish=args.no_finish,
-            no_commit=getattr(args, "no_commit", False), **worker,
+            no_commit=getattr(args, "no_commit", False),
+            no_resume=getattr(args, "no_resume", False), **worker,
         ), answers, ctx)
     if verb == "models":
         if args.list or args.action == "list" or not args.alias:
@@ -689,7 +752,7 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
         return run("watch.loop", wp, answers, ctx)
     if args.promote:
         return run("draft.promote", DraftPromoteParams(root=args.root, slug=args.promote, to=args.to), answers, ctx)
-    words = tuple(getattr(args, "words", ()) or ())
+    words = _brief_after_delegate(args, tuple(getattr(args, "words", ()) or ()))
     if args.list or (not words and not getattr(args, "slug", None)):
         return run("draft.list", DraftListParams(root=args.root), answers, ctx)
     brief = " ".join(words)
@@ -702,6 +765,55 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
         root=args.root, slug=slug, title=args.title, goal=goal,
         local=local, delegate=delegate, registry=args.registry,
     ), answers, ctx)
+
+
+def _endpoint_known(name: str, registry: str | None, root: str) -> bool:
+    """True when ``name`` resolves in the registry, or the registry cannot say.
+
+    An unreadable registry keeps the old reading (``name`` is an endpoint) so
+    the real error surfaces at delegate time instead of being swallowed here.
+    """
+    try:
+        import anchor_client
+
+        reg = Path(registry) if registry else anchor_client.DEFAULT_REGISTRY
+        bound = plan_store.discover_project_root(Path(root)) or Path(root)
+        fleet = anchor_client.Fleet(reg, overlay_root=bound, probe_health=False)
+    except Exception:  # noqa: BLE001 — unreadable registry: leave it to delegate()
+        return True
+    try:
+        fleet.lookup(name)
+    except LookupError:
+        return False
+    return True
+
+
+def _brief_after_delegate(args: argparse.Namespace, words: tuple[str, ...]) -> tuple[str, ...]:
+    """``--delegate`` takes an optional ENDPOINT, so it can swallow the brief.
+
+    ``anchor draft --delegate "a short brief"`` parses the brief as the endpoint
+    and leaves no words. A value with whitespace, or one that names no registry
+    endpoint, is the brief's first word(s): put it back and use the default
+    planner. A single unknown word is announced on stderr, since it may be a
+    mistyped endpoint. With ``--no-delegate`` no endpoint is used, so the value
+    is always the brief and the registry is not consulted. Bare ``--delegate``,
+    ``--delegate <known endpoint> "brief"`` and ``--list`` keep their meaning.
+    """
+    value = getattr(args, "delegate", None)
+    if value in (None, "auto") or getattr(args, "list", False):
+        return words
+    if getattr(args, "no_delegate", False) or any(c.isspace() for c in value):
+        args.delegate = "auto"
+        return (value, *words)
+    if _endpoint_known(value, getattr(args, "registry", None), args.root):
+        return words
+    print(
+        f"anchor draft: --delegate {value!r} names no registry endpoint; "
+        "treating it as part of the brief (default planner)",
+        file=sys.stderr,
+    )
+    args.delegate = "auto"
+    return (value, *words)
 
 
 def main(
@@ -735,7 +847,9 @@ def main(
 
     ctx.run_orchestrate = run_orchestrate
     if mode.interactive and not as_json:
-        ctx.display = lambda msg: print(msg, file=sys.stderr)
+        # Same stream as Prompter.choose / input() so the critic (or skip
+        # reason) is visible above "Decision for …", not only on stderr.
+        ctx.display = lambda msg: print(msg, file=out, flush=True)
     try:
         res = _dispatch(args, Prompter(mode, read), ctx)
     except Passthrough as p:

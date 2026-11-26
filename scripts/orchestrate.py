@@ -28,22 +28,33 @@ the planner as a decomposition error rather than respawned again.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import subprocess
 import sys
 import time
+import warnings
 from pathlib import Path
 
 import plan_store
-from anchor_client import Endpoint, Fleet, has_required_footer, load_prompt
+from anchor_client import (
+    EmptyAssistantText,
+    Endpoint,
+    Fleet,
+    has_required_footer,
+    load_prompt,
+)
 from apply_executor_diff import (
     EDIT_FORMAT,
     ApplyError,
     NoApplyableHunks,
     apply_reply,
+    is_explore_only_reply,
     reply_has_applyable,
+    save_rejected_patch,
 )
+from commit_prep import PARTIAL_COMMIT_PREFIX, PARTIAL_RUN_EXIT
 from fleet_metrics import (
     DEFAULT_FOOTER_MAX_LINES,
     FIT_TIER_LADDER,
@@ -436,7 +447,12 @@ def task_touches_denied_plans(task: str) -> bool:
 FILES_INJECT_HEADER = (
     "FILES (read-only, emit a patch against these):"
 )
+CONTEXT_INJECT_HEADER = (
+    "CONTEXT FILES (read-only, named by the plan; do not edit, do not ask to read them):"
+)
 PER_FILE_INJECT_CHARS = 24_000
+_LIKELY_TOUCH_HEADING_RE = re.compile(r"(?im)^##\s+Likely touch points\s*$")
+_NEXT_HEADING_RE = re.compile(r"(?m)^##\s")
 _TOUCHES_HEADER_RE = re.compile(r"(?im)^\s*touches:\s*(.+)$")
 _PATH_TOKEN_RE = re.compile(r"^\.?[\w./+-]+(?:\.[\w.+-]+)*$")
 _INJECT_DENY_BASENAMES = frozenset({
@@ -464,6 +480,313 @@ def parse_task_touches(task: str) -> list[str]:
     return _dedupe_paths(_paths_from_touches_segment(_touches_segment(task)))
 
 
+def parse_plan_context_paths(plan: str, exclude: list[str] | None = None) -> list[str]:
+    """Backtick paths under the plan's ``## Likely touch points``, minus ``exclude``.
+
+    These are files the plan names for reading (patterns to copy, documents to
+    parse). The executor has no tools, so a path that is not inlined is a path it
+    cannot see; it answers "let me read the files" and produces no patch. Only
+    path-shaped tokens count, so prose such as ``pattern: x`` is not injected.
+    """
+    m = _LIKELY_TOUCH_HEADING_RE.search(plan or "")
+    if not m:
+        return []
+    body = plan[m.end():]
+    nxt = _NEXT_HEADING_RE.search(body)
+    if nxt:
+        body = body[:nxt.start()]
+    skip = {_norm_rel(e) for e in (exclude or [])}
+    tokens = [t.strip().split(":")[0].strip() for t in re.findall(r"`([^`\n]+)`", body)]
+    paths = [t for t in tokens if "/" in t or "." in Path(t).name]
+    return [p for p in _dedupe_paths(paths) if _looks_like_path(p) and p not in skip]
+
+
+def parse_plan_context_symbols(plan: str) -> dict[str, list[str]]:
+    """``{path: [symbol, ...]}`` from ``path: symbol()`` entries under Likely touch points."""
+    m = _LIKELY_TOUCH_HEADING_RE.search(plan or "")
+    if not m:
+        return {}
+    body = plan[m.end():]
+    nxt = _NEXT_HEADING_RE.search(body)
+    if nxt:
+        body = body[:nxt.start()]
+    out: dict[str, list[str]] = {}
+    for raw in re.findall(r"`([^`\n]+:[^`\n]+)`", body):
+        path, _, syms = raw.partition(":")
+        nested = 1
+        while nested:  # drop `(args)`, whose commas would read as more symbols
+            syms, nested = re.subn(r"\([^()]*\)", "", syms)
+        for sym in syms.split(","):  # `path: first(), second()`
+            sym = sym.strip()
+            if sym and re.fullmatch(r"[\w.]+", sym):
+                out.setdefault(_norm_rel(path.strip()), []).append(sym)
+    return out
+
+
+CONTEXT_EXCERPT_CHARS = 3_000
+TOUCHES_EXCERPT_CHARS = 8_000
+TOUCHES_READ_CHARS = 2_000_000
+CONTEXT_WINDOW_LINES = 4
+_STOP_TITLECASE = frozenset({"Assert", "Helper", "Test", "Write", "Add", "Make", "Run"})
+
+
+def _task_terms(task: str, symbols: list[str]) -> list[str]:
+    """Backticked tokens, Title-case words, and named symbols from the task text."""
+    terms = [t.strip() for t in re.findall(r"`([^`\n]+)`", task)]
+    terms += [w for w in re.findall(r"\b[A-Z][a-z]{4,}\b", task) if w not in _STOP_TITLECASE]
+    terms += symbols
+    seen: set[str] = set()
+    out: list[str] = []
+    for t in terms:
+        if len(t) >= 3 and "/" not in t.strip("/") and t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
+_PY_TOKEN_RE = re.compile(
+    r""" \"\"\" | ''' | "(?:\\.|[^"\\])*" | '(?:\\.|[^'\\])*' | \# """, re.VERBOSE,
+)
+
+
+def _strip_py_line(line: str, quote: str = "") -> tuple[str, str]:
+    """``line`` without strings and comments, plus the triple quote still open after it."""
+    code, pos = "", 0
+    while True:
+        if quote:
+            at = line.find(quote, pos)
+            if at < 0:
+                return code, quote
+            pos, quote = at + len(quote), ""
+        m = _PY_TOKEN_RE.search(line, pos)
+        if not m:
+            return code + line[pos:], ""
+        code += line[pos:m.start()]
+        if m.group() == "#":
+            return code, ""
+        code += '""'
+        pos = m.end()
+        if m.group() in ('"""', "'''"):
+            quote = m.group()
+
+
+def _scanned_span(lines: list[str], start: int, indent: int) -> tuple[int, int]:
+    """``(signature_end, end)`` of the definition at ``start``, for text ``ast`` rejects."""
+    sig_end, depth, quote, one_line = start, 0, "", False
+    found = False
+    while sig_end < len(lines) and not found:
+        code, quote = _strip_py_line(lines[sig_end], quote)
+        sig_end += 1
+        for i, char in enumerate(code):
+            depth += (char in "([{") - (char in ")]}")
+            if char == ":" and depth <= 0:
+                found, one_line = True, bool(code[i + 1:].strip())
+                break
+    end = sig_end
+    if one_line:
+        return sig_end, end
+    for j in range(sig_end, len(lines)):
+        in_string = bool(quote)
+        code, quote = _strip_py_line(lines[j], quote)
+        deeper = len(lines[j]) - len(lines[j].lstrip()) > indent
+        if in_string or (lines[j].strip() and deeper):
+            end = j + 1
+        elif code.strip():
+            break
+    return sig_end, end
+
+
+def _parsed_definitions(lines: list[str]) -> list[tuple[str, ast.AST]] | None:
+    """``(qualified name, node)`` for every definition, or None if ``ast`` rejects the text."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse("\n".join(lines))
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    found: list[tuple[str, ast.AST]] = []
+    stack: list[tuple[str, ast.AST]] = [("", tree)]
+    while stack:
+        outer, node = stack.pop()
+        if isinstance(node, kinds):
+            outer = f"{outer}.{node.name}" if outer else node.name
+            found.append((outer, node))
+        stack += [(outer, child) for child in ast.iter_child_nodes(node)]
+    return found
+
+
+def _parsed_spans(
+    lines: list[str], found: list[tuple[str, ast.AST]], symbol: str,
+) -> list[tuple[int, int, int]]:
+    """Spans of ``symbol`` among the parsed definitions.
+
+    ``Class.method`` means that class's method. A dotted prefix that names no
+    enclosing definition (a module, say) falls back to the last name.
+    """
+    last = symbol.rsplit(".", 1)[-1]
+    picked = [n for q, n in found if q == symbol or q.endswith(f".{symbol}")]
+    if not picked and not any(q.split(".")[-1] == symbol.split(".")[0] for q, _ in found):
+        picked = [n for _, n in found if n.name == last]
+    spans = []
+    for node in sorted(picked, key=lambda n: n.lineno):
+        start = min([node.lineno, *(d.lineno for d in node.decorator_list)]) - 1
+        body = node.body[0]
+        shared = lines[body.lineno - 1].encode()[:body.col_offset].strip()
+        sig_end = body.lineno if shared else body.lineno - 1
+        spans.append((start, sig_end, node.end_lineno))
+    return spans
+
+
+def _definition_spans(lines: list[str], symbols: list[str]) -> list[tuple[int, int, int]]:
+    """``(start, signature_end, end)`` line spans of Python ``def``/``class`` symbols."""
+    spans: list[tuple[int, int, int]] = []
+    found = _parsed_definitions(lines) if symbols else None
+    for sym in symbols:
+        if found is not None:
+            spans += _parsed_spans(lines, found, sym)
+            continue
+        name = re.escape(sym.rsplit(".", 1)[-1])
+        opening = re.compile(rf"^(\s*)(?:async\s+)?(?:def|class)\s+{name}\b")
+        for start, line in enumerate(lines):
+            m = opening.match(line)
+            if not m:
+                continue
+            sig_end, end = _scanned_span(lines, start, len(m.group(1)))
+            while start and lines[start - 1].startswith(m.group(1) + "@"):
+                start -= 1
+            spans.append((start, sig_end, end))
+    return spans
+
+
+def _term_windows(
+    lines: list[str], terms: list[str], radius: int,
+) -> list[tuple[int, int, int, int]]:
+    """``(-terms_covered, hit, lo, hi)`` around each line that mentions a term."""
+    windows = []
+    for i, line in enumerate(lines):
+        if any(t in line for t in terms):
+            lo, hi = max(0, i - radius), min(len(lines), i + radius + 1)
+            covered = sum(any(t in ln for ln in lines[lo:hi]) for t in terms)
+            windows.append((-covered, i, lo, hi))
+    return windows
+
+
+def excerpt_context_file(
+    text: str, task: str, symbols: list[str] | None = None,
+    *, budget: int = CONTEXT_EXCERPT_CHARS, radius: int = CONTEXT_WINDOW_LINES,
+    head_fallback: bool = False,
+) -> str:
+    """The relevant hunks of a read-only context file, not the whole file.
+
+    A named symbol defined in the file is kept whole when it fits the budget (its
+    signature at least), since a model shown part of a function invents the rest.
+    A quarter of the budget is first held for lines using the task's own terms, so
+    a large definition cannot hide them.
+    Windows of ``radius`` lines around lines that mention a task term are ranked
+    by how many distinct terms they cover and kept, best first, until ``budget``
+    chars; gaps are marked. A file already within budget, or one no term matches,
+    is returned whole (truncated by the caller's per-file cap) rather than guessed at.
+    With ``head_fallback`` a file no term matches is cut to its first ``budget`` chars
+    instead (right for "add an entry at the top" edits on a huge file).
+    """
+    if len(text) <= budget:
+        return text
+    terms = _task_terms(task, symbols or [])
+    lines = text.splitlines()
+    hits = [i for i, ln in enumerate(lines) if any(t in ln for t in terms)]
+    spans = _definition_spans(lines, symbols or [])
+    if not hits and not spans:
+        if not head_fallback:
+            return text
+        kept, used = [], 0
+        for ln in lines:
+            if used + len(ln) + 1 > budget:
+                break
+            kept.append(ln)
+            used += len(ln) + 1
+        if not kept:
+            return text[:budget] + f"\n... [truncated {len(text) - budget} chars]\n"
+        rest = len(lines) - len(kept)
+        return "\n".join(kept) + f"\n... [{rest} lines omitted]\n"
+    windows = _term_windows(lines, terms, radius)
+    keep: set[int] = set()
+    used = 0
+
+    def take(lo: int, hi: int, limit: int) -> bool:
+        nonlocal used
+        fresh = [j for j in range(lo, hi) if j not in keep]
+        cost = sum(len(lines[j]) + 1 for j in fresh)
+        if used + cost > limit:
+            return False
+        keep.update(fresh)
+        used += cost
+        return True
+
+    # Every signature first.
+    for lo, sig_end, _ in spans:
+        take(lo, sig_end, budget)
+    # Then the task's own terms (not the symbol names), rarest first, in a reserve.
+    names = {part for s in symbols or [] for part in (s, s.rsplit(".", 1)[-1])}
+    own = [t for t in _task_terms(task, []) if t.rstrip("()") not in names]
+    count = {t: sum(t in ln for ln in lines) for t in own}
+    reserve = used + budget // 4
+    for _, i, lo, hi in sorted(
+        _term_windows(lines, own, radius),
+        key=lambda w: (min(count[t] for t in own if t in lines[w[1]]), w[0], w[1]),
+    ):
+        if not take(lo, hi, min(reserve, budget)):
+            take(i, i + 1, min(reserve, budget))
+    # Then whole definitions, smallest first.
+    named = sorted(((lo, hi) for lo, _, hi in spans), key=lambda s: s[1] - s[0])
+    # Inside a named definition, lines using a hyphenated task word ("explore-only").
+    words = re.findall(r"\b[a-z]+(?:-[a-z]+)+\b", task)
+    inside = [
+        (max(lo, i - radius), min(hi, i + radius + 1))
+        for lo, _, hi in spans for i in range(lo, hi)
+        if any(w in lines[i] for w in words)
+    ]
+    # Budget left over goes to the start of a definition too long to keep whole.
+    rest = [(j, j + 1) for lo, _, hi in spans for j in range(lo, hi)]
+    for lo, hi in named + inside + [(lo, hi) for _, _, lo, hi in sorted(windows)] + rest:
+        take(lo, hi, budget)
+    if not keep:
+        j = min(hits or [lo for lo, _, _ in spans])
+        keep = {j}
+    out: list[str] = []
+    prev = -1
+    for j in sorted(keep):
+        if prev >= 0 and j != prev + 1:
+            out.append(f"... [{j - prev - 1} lines omitted]")
+        elif prev < 0 and j > 0:
+            out.append(f"... [{j} lines omitted]")
+        out.append(lines[j])
+        prev = j
+    if prev < len(lines) - 1:
+        out.append(f"... [{len(lines) - 1 - prev} lines omitted]")
+    return "\n".join(out) + "\n"
+
+
+def _excerpt_touches_body(rel: str, text: str, task: str, symbols: list[str] | None) -> str:
+    """A file the task edits: whole when small, else its relevant hunks plus a notice.
+
+    The notice tells the executor the text is partial, so it answers with a unified
+    diff against what it can see rather than a whole-file fence that would shrink the
+    file (the apply gate refuses that, but only after a wasted attempt).
+    """
+    cut = excerpt_context_file(
+        text, task, symbols, budget=TOUCHES_EXCERPT_CHARS, head_fallback=True,
+    )
+    if cut == text:
+        return text
+    notice = (
+        f"[excerpt of {rel}: {len(cut)} of {len(text)} chars; '... [N lines omitted]' marks "
+        "gaps. Reply with a unified diff against the visible text only; never a "
+        "whole-file fence, and never copy a gap marker into a diff]\n"
+    )
+    return notice + cut
+
+
 def _git_dirty(root: Path) -> bool:
     p = subprocess.run(
         ["git", "-C", str(root), "status", "--porcelain"],
@@ -473,7 +796,10 @@ def _git_dirty(root: Path) -> bool:
 
 
 def already_implemented_paths(root: Path, plan: str) -> list[str]:
-    """Touches paths already in ``integration...HEAD`` when the tree is clean."""
+    """Touches paths already in ``integration...HEAD`` when the tree is clean.
+
+    Empty when that range holds a partial-run commit: some Steps are unfinished.
+    """
     if _git_dirty(root):
         return []
     try:
@@ -483,6 +809,12 @@ def already_implemented_paths(root: Path, plan: str) -> list[str]:
     except Exception:
         return []
     if not integ:
+        return []
+    log = subprocess.run(
+        ["git", "-C", str(root), "log", "--format=%s", f"{integ}..HEAD"],
+        capture_output=True, text=True, check=False,
+    )
+    if any(s.startswith(PARTIAL_COMMIT_PREFIX) for s in log.stdout.splitlines()):
         return []
     p = subprocess.run(
         ["git", "-C", str(root), "diff", "--name-only", f"{integ}...HEAD"],
@@ -625,10 +957,11 @@ def read_touches_files(
 
 def format_files_block(
     bodies: list[tuple[str, str]], omitted: list[str],
+    *, header: str = FILES_INJECT_HEADER,
 ) -> str:
     if not bodies and not omitted:
         return ""
-    chunks = [FILES_INJECT_HEADER + "\n"]
+    chunks = [header + "\n"]
     for rel, text in bodies:
         body = text if text.endswith("\n") else text + "\n"
         chunks.append(f"--- {rel} ---\n{body}")
@@ -644,6 +977,7 @@ def fit_files_block_to_budget(
     bodies: list[tuple[str, str]],
     omitted: list[str],
     ep: Endpoint,
+    header: str = FILES_INJECT_HEADER,
 ) -> str:
     """Shrink the FILES block until ``check_budget`` passes.
 
@@ -655,7 +989,7 @@ def fit_files_block_to_budget(
     extra_omit = list(omitted)
 
     def block_for(files: list[tuple[str, str]], omit: list[str]) -> str:
-        return format_files_block(files, omit)
+        return format_files_block(files, omit, header=header)
 
     def prompt_fits(prompt: str) -> bool:
         pressure = budget_pressure(system + prompt, ep)
@@ -767,6 +1101,15 @@ def _fit_refuse_or_escalate(ep, plan: str, fleet):
     )
 
 
+# Added to every executor prompt when a resume follows an explore-only run: an
+# identical retry would repeat the same miss.
+NO_TOOLS_RETRY_NOTE = (
+    "RETRY NOTE: the previous run ended with explore-only replies and no patch. "
+    "You have no tools: you cannot run commands or open files. Answer with a "
+    "patch built from the text in this prompt, or name the file you are missing."
+)
+
+
 def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                  hold_on_fail: bool, insist: bool = False,
                  scope: ScopeConfig | None = None,
@@ -774,7 +1117,9 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                  task_slug: str | None = None,
                  outcome_sink: dict | None = None,
                  transcript_root: Path | None = None,
-                 worktree: Path | None = None) -> dict:
+                 worktree: Path | None = None,
+                 retry_note: str = "",
+                 step: int = 1) -> dict:
     if task_touches_denied_plans(task) and not insist:
         msg = (
             "EXECUTOR write-deny: task Touches `.plans/**`; escalate before chat"
@@ -858,18 +1203,44 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
         prompt = f"PLAN (context only):\n{plan}\n\nYOUR SINGLE TASK:\n{task}"
         if tree is not None:
             prompt += f"\n\n{EDIT_FORMAT}"
+        if retry_note:
+            prompt += f"\n\n{retry_note}"
         if history:
             prompt += f"\n\nPREVIOUS ATTEMPT FAILED. Verbatim failure output:\n{history[-1]}"
         if escalation_suffix:
             prompt += escalation_suffix
         if tree is not None:
-            bodies, omitted = read_touches_files(Path(tree), parse_task_touches(task))
+            touched = parse_task_touches(task)
+            bodies, omitted = read_touches_files(
+                Path(tree), touched, per_file_chars=TOUCHES_READ_CHARS,
+            )
+            touch_symbols = parse_plan_context_symbols(plan)
+            bodies = [
+                (rel, _excerpt_touches_body(rel, text, task, touch_symbols.get(rel)))
+                for rel, text in bodies
+            ]
             prompt += fit_files_block_to_budget(
                 system=system,
                 base_prompt=prompt,
                 bodies=bodies,
                 omitted=omitted,
                 ep=ep,
+            )
+            ctx_bodies, ctx_omitted = read_touches_files(
+                Path(tree), parse_plan_context_paths(plan, exclude=touched),
+            )
+            ctx_symbols = parse_plan_context_symbols(plan)
+            ctx_bodies = [
+                (rel, excerpt_context_file(text, task, ctx_symbols.get(rel)))
+                for rel, text in ctx_bodies
+            ]
+            prompt += fit_files_block_to_budget(
+                system=system,
+                base_prompt=prompt,
+                bodies=ctx_bodies,
+                omitted=ctx_omitted,
+                ep=ep,
+                header=CONTEXT_INJECT_HEADER,
             )
 
         # Budget gate: refuse dispatch rather than truncate when the prompt already
@@ -893,8 +1264,15 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                   file=sys.stderr)
             prompt += directive
 
-        out = ep.chat([{"role": "system", "content": system},
-                       {"role": "user", "content": prompt}], max_tokens=8192)
+        try:
+            out = ep.chat([{"role": "system", "content": system},
+                           {"role": "user", "content": prompt}], max_tokens=8192)
+        except EmptyAssistantText as exc:
+            # HTTP 200 with no text (finish_reason=length): a failed attempt, not a
+            # crash that discards every other task's result in this run.
+            print(f"[exec] {ep.name}: empty reply, not retrying blindly: {exc}", file=sys.stderr)
+            history.append(f"NOOP: empty reply from {ep.name} ({str(exc)[:120]})")
+            continue
         last_out = out
         after_chat_fp = worktree_fingerprint(tree) if tree is not None else None
 
@@ -959,6 +1337,15 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
             continue
 
         applyable = reply_has_applyable(out)
+        if not applyable and is_explore_only_reply(out):
+            # Rule-13 / fake-shell explore: the second attempt was the same
+            # checklist. Fail closed once instead of FORMAT-retry theatre.
+            print(f"[apply] {ep.name}: explore-only reply, not retrying", file=sys.stderr)
+            history.append(
+                "NOOP: explore-only reply (preflight / fake shell, no patch); "
+                "not retrying FORMAT"
+            )
+            break
         if not applyable:
             if not extract_footer(out).ok:
                 history.append(
@@ -988,6 +1375,13 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
             except ApplyError as exc:
                 print(f"[apply] {ep.name}: {exc}", file=sys.stderr)
                 history.append(f"APPLY: {exc}")
+                try:
+                    saved = save_rejected_patch(
+                        Path(tree), task_slug or "goal", step, attempt, out, str(exc),
+                    )
+                    print(f"[apply] rejected patch saved: {saved}", file=sys.stderr)
+                except OSError as save_exc:
+                    print(f"[apply] could not save rejected patch: {save_exc}", file=sys.stderr)
                 continue
 
         after_fp = worktree_fingerprint(tree) if tree is not None else None
@@ -1078,7 +1472,7 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
             scope_verdict=None, metrics_ledger=metrics_ledger, sink=outcome_sink,
             task_slug=task_slug,
         )
-    return {"task": task, "status": status, "attempts": MAX_ATTEMPTS, "history": history}
+    return {"task": task, "status": status, "attempts": attempt, "history": history}
 
 
 def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
@@ -1090,7 +1484,9 @@ def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: s
                                max_respawns: int = MAX_RESPAWNS,
                                events: list[dict] | None = None,
                                transcript_root: Path | None = None,
-                               worktree: Path | None = None) -> dict:
+                               worktree: Path | None = None,
+                               retry_note: str = "",
+                               step: int = 1) -> dict:
     """Run one task, respawning fresh contexts from handoffs up to the cap.
 
     Each continuation is a *new* context seeded with the handoff — never a longer
@@ -1113,7 +1509,7 @@ def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: s
             spec, plan, fleet, verify_cmd, hold_on_fail, insist, scope,
             metrics_ledger=metrics_ledger, task_slug=task_slug,
             outcome_sink=outcome_sink, transcript_root=transcript_root,
-            worktree=worktree,
+            worktree=worktree, retry_note=retry_note, step=step,
         )
         if result["status"] != "handoff":
             if windows:
@@ -1260,6 +1656,12 @@ def main() -> None:
              "Does not pin planner/critic.",
     )
     ap.add_argument(
+        "--no-tools-retry",
+        action="store_true",
+        help="tell the executor it has no tools and must answer with a patch "
+             "(anchor work adds this when resuming after an explore-only run)",
+    )
+    ap.add_argument(
         "--no-failover",
         action="store_true",
         help="do not try the next executor after a 0-ok pass (keep --endpoint "
@@ -1404,7 +1806,7 @@ def main() -> None:
 
     def run_executor_pass(exec_fleet: Fleet) -> list[dict]:
         pass_results: list[dict] = []
-        for t in tasks:
+        for step, t in enumerate(tasks, 1):
             before = snapshot_changes(root)
             outcome_sink: dict = {}
             r = execute_with_continuations(
@@ -1412,6 +1814,8 @@ def main() -> None:
                 metrics_ledger=metrics_ledger, task_slug=task_slug,
                 outcome_sink=outcome_sink, max_respawns=args.max_respawns, events=events,
                 transcript_root=transcript_root, worktree=root,
+                retry_note=NO_TOOLS_RETRY_NOTE if args.no_tools_retry else "",
+                step=step,
             )
             if r.get("status") == "human-report":
                 report_path = write_human_report(
@@ -1489,10 +1893,18 @@ def main() -> None:
         sys.exit(ROLE_VIOLATION_EXIT)
     if any(r.get("status") == "refused-fit" for r in results):
         sys.exit(2)
-    if any(r.get("status") == "failed-noop" for r in results):
-        sys.exit(FAILED_NOOP_EXIT)
-    if results and ok == 0:
-        sys.exit(FAILED_NOOP_EXIT)
+    not_ok = [r for r in results if r.get("status") != "ok"]
+    if not_ok:
+        statuses = ", ".join(str(r.get("status")) for r in not_ok)
+        print(
+            f"\n{len(not_ok)}/{len(results)} task(s) not ok ({statuses}); "
+            "the plan's Steps are not all done",
+            file=sys.stderr,
+        )
+        # Out-of-scope or out-of-role edits must not be committed as partial work.
+        unsafe = any(r.get("status") in ("failed-scope", "failed-role") for r in not_ok)
+        partial = len(not_ok) < len(results) and not unsafe
+        sys.exit(PARTIAL_RUN_EXIT if partial else FAILED_NOOP_EXIT)
 
 
 if __name__ == "__main__":

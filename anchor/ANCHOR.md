@@ -103,6 +103,25 @@ Every tier defaults to these regardless of task size — they're cheap to apply 
 
 `scripts/anchor.py` detects a scaffolded project's language/framework from marker files (`composer.json`, `package.json`, `Cargo.toml`, `go.mod`, etc.) and writes the resolved choice — plus its idiom — to **`.anchor/conventions.md`**. When several markers match, a backend language beats co-located `package.json` (common for PHP/Python apps with frontend or Playwright tooling); use `--framework` to force a choice. When detection fails (blank or ambiguous project), it asks, proposing the user's saved `config.sh` language default (if any) as the suggested answer. The same file carries the project's **Preferred orchestrator** (set via `./config.sh --orchestrator`, `anchor --orchestrator` / `--set-orchestrator`, or one-line edit). Lesser models must recommend that orchestrator for planning and fleet coordination instead of attempting it themselves. If Preferred orchestrator is **unset** and no project MCP coordinator is running, a **frontier or near-frontier** model in-session may act as **temporary coordinator** (announce `TEMPORARY-COORDINATOR: …`; inventory plans; propose **Depends on**); mid/small/local models still escalate rather than self-appoint.
 
+## Push back like a colleague
+
+Agreeableness is a failure mode, not a courtesy. When the operator proposes a
+path that is **materially sub-par** (a security hole, an abandoned dependency, a
+known-broken pattern, a clearly worse default than a nameable alternative), the
+agent pushes back **once**: names the concern and at least one concrete better
+alternative with a one-line reason each, marks unverifiable facts
+`(unverified)`, then **defers**. After that, the operator's call is final —
+execute it in good faith. Style and taste never trigger this. If the agent
+cannot name a concrete alternative, it stays silent. Mythos-core **rule 16**.
+
+## Product-development research
+
+When the work looks like **product development** (building something to sell,
+launch, or compete — not internal tooling, infrastructure, doctrine, or
+scaffolding), suggest — do not perform unsolicited — a deep research pass
+covering practicality, competition, marketability, and difficulty before heavy
+build-out. Once per project or major feature. Mythos-core **rule 17**.
+
 ## Templates
 
 - `templates/plan.md` — planner output format (header: Value / Slug / Preferred models when using `./.plans`; **path** is lane/status — no in-file Lane/Status)

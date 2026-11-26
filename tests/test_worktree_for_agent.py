@@ -11,6 +11,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 
 from worktree_for_agent import (  # noqa: E402
+    DirtyWorktreeError,
     WorktreeError,
     ensure_integration_branch,
     ensure_worktree,
@@ -168,3 +169,44 @@ def test_cli_ensure(tmp_path: Path):
     assert r.returncode == 0, r.stderr
     assert "WORKTREE=" in r.stdout
     assert "BRANCH=feature/demo" in r.stdout
+
+
+def test_ensure_worktree_refuses_dirty_tree_for_new_slug(tmp_path: Path):
+    root = _init_repo(tmp_path)
+    rec = ensure_worktree(root, "agent-a", slug="first")
+    wt = Path(rec.path)
+    (wt / "stray.txt").write_text("uncommitted\n", encoding="utf-8")
+    (wt / "README").write_text("edited\n", encoding="utf-8")
+
+    with pytest.raises(DirtyWorktreeError) as exc:
+        ensure_worktree(root, "agent-a", slug="second")
+
+    msg = str(exc.value)
+    assert "feature/first" in msg and "feature/second" in msg
+    assert "stray.txt" in msg and "README" in msg
+    assert (wt / "stray.txt").read_text(encoding="utf-8") == "uncommitted\n"
+    assert (wt / "README").read_text(encoding="utf-8") == "edited\n"
+    head = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=str(wt), capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert head == "feature/first"
+
+
+def test_ensure_worktree_same_slug_resume_with_dirty_tree(tmp_path: Path):
+    root = _init_repo(tmp_path)
+    rec = ensure_worktree(root, "agent-a", slug="first")
+    wt = Path(rec.path)
+    (wt / "wip.txt").write_text("wip\n", encoding="utf-8")
+
+    again = ensure_worktree(root, "agent-a", slug="first")
+    assert Path(again.path) == wt
+    assert again.branch == "feature/first"
+    assert (wt / "wip.txt").is_file()
+
+
+def test_ensure_worktree_clean_tree_switches_slug(tmp_path: Path):
+    root = _init_repo(tmp_path)
+    ensure_worktree(root, "agent-a", slug="first")
+    rec = ensure_worktree(root, "agent-a", slug="second")
+    assert rec.branch == "feature/second"

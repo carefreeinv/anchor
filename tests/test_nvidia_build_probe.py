@@ -130,3 +130,17 @@ def test_explain_local_reason_mentions_operator_override():
                             base_url=nbp.BUILD_BASE_URL)
     text = nbp.explain(probe, "local", prefer_local=True)
     assert "operator preference" in text
+
+
+def test_choose_build_model_honours_env_override_only_when_live(monkeypatch):
+    import nvidia_build_probe as nbp
+
+    ids = ["nvidia/nemotron-3.5-lightning-30b-a3b", "nvidia/nemotron-3-ultra-550b-a55b"]
+    monkeypatch.setenv("ANCHOR_BUILD_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
+    assert nbp.choose_build_model(ids) == "nvidia/nemotron-3-ultra-550b-a55b"
+    monkeypatch.setenv("ANCHOR_BUILD_MODEL", "nvidia/gone-model")
+    assert nbp.choose_build_model(ids) == nbp.DEFAULT_BUILD_MODEL
+    monkeypatch.setenv("ANCHOR_BUILD_MODEL", "nvidia/llama-3.3-nemotron-super-49b-v1")
+    assert nbp.choose_build_model(None) == nbp.DEFAULT_BUILD_MODEL
+    monkeypatch.delenv("ANCHOR_BUILD_MODEL")
+    assert nbp.choose_build_model(ids) == nbp.DEFAULT_BUILD_MODEL

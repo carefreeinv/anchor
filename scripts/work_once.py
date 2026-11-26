@@ -43,9 +43,11 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import plan_store
@@ -65,12 +67,14 @@ from plan_lease import (
 )
 from plan_parse import TriageAction, triage_plan
 from plan_select import (
+    IN_PROGRESS_LANE,
     REGISTRY_TIER_TO_FIT,
     Fit,
     Worker,
     format_list_table,
     inventory,
     inventory_in_progress,
+    lane_miss,
     normalize_fit_tier,
     plan_slug,
     plans_root_for,
@@ -255,20 +259,39 @@ def orchestrate_worktree_args(
     agent_id: str | None,
     slug: str | None,
 ) -> list[str]:
-    """``--worktree`` for a feature tree; never main/master/dev/develop."""
+    """``--worktree`` for a feature tree; never main/master/dev/develop.
+
+    Any failure to prepare the tree in a git project raises ``WorktreeError``
+    (a non-``WorktreeError`` is wrapped, cause chained): running without the tree
+    would let the executor write into the checkout it was started from. A
+    project that is not a git repository still runs with no worktree.
+    """
+    from worktree_for_agent import (
+        DirtyWorktreeError,
+        WorktreeError,
+        assert_git_repo,
+        ensure_worktree,
+    )
+
     path: Path | None = None
     if agent_id:
         try:
-            from worktree_for_agent import ensure_worktree
-
             rec = ensure_worktree(Path(root), agent_id, slug=slug)
             path = Path(rec.path)
-        except Exception as exc:  # noqa: BLE001 — WorktreeError or missing git
-            print(
-                f"[work_once] worktree ensure skipped: {exc}",
-                file=sys.stderr,
-            )
-            return []
+        except DirtyWorktreeError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — classified below
+            try:
+                assert_git_repo(Path(root))
+            except WorktreeError:
+                print(
+                    f"[work_once] worktree ensure skipped: {exc}",
+                    file=sys.stderr,
+                )
+                return []
+            if isinstance(exc, WorktreeError):
+                raise
+            raise WorktreeError(f"worktree ensure failed: {exc}") from exc
     if path is None:
         return []
     branch = _git_branch(path)
@@ -287,6 +310,157 @@ def run_orchestrate(plan_path: Path, extra: list[str]) -> int:
     cmd = [sys.executable, str(script), "--plan-file", str(plan_path), *extra]
     print(f"[work_once] running: {' '.join(cmd)}", file=sys.stderr)
     return subprocess.call(cmd)
+
+
+RESUME_CAP = 5
+CLASS_OK = "ok"
+CLASS_REMOTE = "remote-give-up"
+CLASS_HARD = "hard-stop"
+CLASS_OTHER = "other"
+_HARD_STOP_STATUSES = frozenset({"failed-scope", "failed-role", "refused-fit"})
+_GIVE_UP_STATUSES = frozenset({"escalate", "failed-noop", "hold", "human-report"})
+_NO_HEALTHY = "No healthy endpoint for role 'executor'"
+
+
+def resume_enabled(no_resume: bool = False, env: dict[str, str] | None = None) -> bool:
+    """False when ``--no-resume`` or ``ANCHOR_WORK_RESUME=0``."""
+    if no_resume:
+        return False
+    raw = (env if env is not None else os.environ).get("ANCHOR_WORK_RESUME", "1")
+    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _history_lines(results: list) -> list[str]:
+    lines: list[str] = []
+    for rec in results:
+        hist = rec.get("history") or []
+        if isinstance(hist, str):
+            lines.append(hist)
+        else:
+            lines.extend(str(item) for item in hist)
+    return lines
+
+
+def classify_orchestrate_run(
+    payload: dict | None, *, exit_code: int, stderr: str = ""
+) -> str:
+    """Same-issue class for an outer ``run_orchestrate`` attempt.
+
+    FORMAT/NOOP 0-ok and a missing executor (timeout / unreachable) are
+    ``remote-give-up``. ``failed-scope`` / ``failed-role`` / ``refused-fit``
+    are ``hard-stop``. Exit 0 is ``ok``.
+    """
+    if exit_code == 0:
+        return CLASS_OK
+    err = stderr or ""
+    if payload is None:
+        if _NO_HEALTHY in err or exit_code == 2:
+            return CLASS_REMOTE
+        return CLASS_OTHER
+    results = list(payload.get("results") or [])
+    statuses = [str(r.get("status") or "") for r in results]
+    if any(s in _HARD_STOP_STATUSES for s in statuses):
+        return CLASS_HARD
+    ok = sum(1 for s in statuses if s == "ok")
+    hist = _history_lines(results)
+    fmt_noop = any(h.startswith("FORMAT:") or h.startswith("NOOP:") for h in hist)
+    give = (
+        exit_code == 2
+        and ok == 0
+        and bool(statuses)
+        and (all(s in _GIVE_UP_STATUSES for s in statuses) or fmt_noop)
+    )
+    if give:
+        return CLASS_REMOTE
+    if _NO_HEALTHY in err:
+        return CLASS_REMOTE
+    return CLASS_OTHER
+
+
+_EXPLORE_ONLY_MARK = "NOOP: explore-only"
+
+
+def _is_explore_only_run(payload: dict | None) -> bool:
+    """True when every task in the run ended on the explore-only NOOP.
+
+    The executor fails closed on that reply, so a later resume has to tell it
+    something new: an identical prompt repeats the same miss.
+    """
+    results = list((payload or {}).get("results") or [])
+    return bool(results) and all(
+        any(str(h).startswith(_EXPLORE_ONLY_MARK) for h in (r.get("history") or []))
+        for r in results
+    )
+
+
+def load_run_json(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _strip_out(extra: list[str]) -> list[str]:
+    out: list[str] = []
+    skip = False
+    for tok in extra:
+        if skip:
+            skip = False
+            continue
+        if tok == "--out":
+            skip = True
+            continue
+        out.append(tok)
+    return out
+
+
+def run_orchestrate_with_resume(
+    run_fn,
+    dest: Path,
+    extra: list[str],
+    *,
+    resume: bool = True,
+    cap: int = RESUME_CAP,
+    out_dir: Path | None = None,
+) -> int:
+    """Call ``run_fn`` up to ``cap`` times on the same remote-give-up class.
+
+    Every resume after an explore-only run passes ``--no-tools-retry``.
+    """
+    extra = _strip_out(list(extra or []))
+    if not resume or cap <= 1:
+        return int(run_fn(dest, extra))
+    attempt_dir = Path(out_dir) if out_dir is not None else Path(
+        tempfile.mkdtemp(prefix="anchor-resume-")
+    )
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+    last_code = 2
+    first_class: str | None = None
+    explored = False
+    for i in range(cap):
+        out_path = attempt_dir / f"orchestration_run.resume-{i + 1}.json"
+        extra_i = extra + ["--out", str(out_path)]
+        if explored:
+            extra_i.append("--no-tools-retry")
+        last_code = int(run_fn(dest, extra_i))
+        payload = load_run_json(out_path) if out_path.is_file() else None
+        klass = classify_orchestrate_run(payload, exit_code=last_code)
+        if last_code == 0 or klass == CLASS_OK:
+            return 0
+        if klass != CLASS_REMOTE:
+            return last_code
+        if first_class is None:
+            first_class = klass
+        elif klass != first_class:
+            return last_code
+        explored = explored or _is_explore_only_run(payload)
+        if i + 1 < cap:
+            print(
+                f"[work] remote give-up; resume {i + 2}/{cap}",
+                file=sys.stderr,
+            )
+    return last_code
 
 
 def _in_progress_rel(
@@ -389,7 +563,14 @@ def pick_claim_one(
             print(f"[work_once] {exc}", file=sys.stderr)
             raise
         if rec is None:
-            print("[work_once] no matching plan for slug/path", file=sys.stderr)
+            miss = lane_miss(plans_root, args.slug) if args.slug else None
+            if miss is None:
+                print("[work_once] no matching plan for slug/path", file=sys.stderr)
+            else:
+                ref, hint = miss
+                if ref.lane == IN_PROGRESS_LANE:
+                    raise ValueError(f"no matching plan to claim: {hint}")
+                print(f"[work_once] no matching plan to claim: {hint}", file=sys.stderr)
             return None
         if not rec.agent_assignable and not args.allow_assigned:
             raise ValueError(
@@ -618,6 +799,12 @@ def main(argv: list[str] | None = None) -> int:
         "--no-commit",
         action="store_true",
         help="with --run, skip commit-prep + feature-branch commit (apply-only)",
+    )
+    ap.add_argument(
+        "--no-resume",
+        action="store_true",
+        help="do not retry orchestrate after a FORMAT/NOOP or remote-give-up "
+             "(also ANCHOR_WORK_RESUME=0)",
     )
     ap.add_argument(
         "--release",
@@ -893,26 +1080,49 @@ def _one_claim(root: Path, plans_root: Path, worker, args) -> tuple[int, int]:
                 return 2, 1
         extra = orchestrate_identity_args(args) + extra
         if "--worktree" not in extra:
-            extra = extra + orchestrate_worktree_args(root, args.agent_id, slug)
+            from worktree_for_agent import WorktreeError
+
+            try:
+                extra = extra + orchestrate_worktree_args(root, args.agent_id, slug)
+            except WorktreeError as exc:
+                print(
+                    f"[work_once] refuse --run: {exc}\n"
+                    f"[work_once] plan stays in in-progress/; lease left on plan",
+                    file=sys.stderr,
+                )
+                return 2, 1
             if "--worktree" in extra:
                 i = extra.index("--worktree")
                 if i + 1 < len(extra):
                     worktree_path = Path(extra[i + 1])
-        code = run_orchestrate(plan_path, extra)
-        if code != 0:
-            print(
-                f"[work_once] orchestrate exit {code}; lease left on plan "
-                f"(release with --release or wait for TTL)",
-                file=sys.stderr,
-            )
-            return code, 1
-        from commit_prep import after_run_success
+        code = run_orchestrate_with_resume(
+            run_orchestrate,
+            plan_path,
+            extra,
+            resume=resume_enabled(bool(getattr(args, "no_resume", False))),
+        )
+        from commit_prep import PARTIAL_RUN_EXIT, after_partial_run, after_run_success
 
         wt = worktree_path
         if wt is None and "--worktree" in extra:
             i = extra.index("--worktree")
             if i + 1 < len(extra):
                 wt = Path(extra[i + 1])
+        if code != 0:
+            if code == PARTIAL_RUN_EXIT:
+                kept = after_partial_run(
+                    wt,
+                    slug,
+                    plan_path,
+                    no_commit=bool(getattr(args, "no_commit", False)),
+                )
+                print(f"[work_once] {kept}", file=sys.stderr)
+            print(
+                f"[work_once] orchestrate exit {code}; lease left on plan "
+                f"(release with --release or wait for TTL)",
+                file=sys.stderr,
+            )
+            return (2 if code == PARTIAL_RUN_EXIT else code), 1
         prep = after_run_success(
             wt,
             slug,

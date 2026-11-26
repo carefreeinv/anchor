@@ -136,6 +136,27 @@ def test_plan_copy_dedupes_same_destination(tmp_path):
     assert len(dests) == len(set(dests))
 
 
+@pytest.mark.parametrize(
+    "gitignore", ["anchor/scaffold/plans/.gitignore", ".plans/.gitignore"]
+)
+def test_plans_gitignore_covers_plan_folder_var(git_repo, gitignore):
+    # A root `/var/` rule does not reach plan folders, so .plans/ must carry its own.
+    (git_repo / ".gitignore").write_text("/var/\n", encoding="utf-8")
+    plan = git_repo / ".plans" / "features" / "demo"
+    (plan / "var").mkdir(parents=True)
+    (git_repo / ".plans" / ".gitignore").write_text(
+        (anchor.REPO_ROOT / gitignore).read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (plan / "var" / "s1.patch").write_text("x\n", encoding="utf-8")
+    (plan / "README.md").write_text("x\n", encoding="utf-8")
+    untracked = subprocess.run(
+        ["git", "-C", str(git_repo), "ls-files", "--others", "--exclude-standard"],
+        capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    assert ".plans/features/demo/README.md" in untracked
+    assert ".plans/features/demo/var/s1.patch" not in untracked
+
+
 def test_plan_copy_includes_plans_tree_and_work_commands(tmp_path):
     plan = anchor.plan_copy(tmp_path, ["claude", "grok"], want_fleet=False)
     dests = {str(dest.relative_to(tmp_path)) for _, dest in plan}

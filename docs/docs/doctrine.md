@@ -3,7 +3,7 @@ sidebar_position: 3
 sidebar_label: Doctrine
 ---
 
-<!-- synced-from: anchor/ANCHOR.md @ 86dcbd1bf1f66a79b7bbcfd6dfab3d031ebe7ce4 -->
+<!-- synced-from: anchor/ANCHOR.md @ d385c2787e2d86e205cb40d75f047361fd1cbfa9 -->
 
 # The Doctrine
 
@@ -142,6 +142,14 @@ flowchart LR
 ```
 
 The guardrails keep it from becoming noise: only skills **actually loaded** in the session are ever named (never an invented command), a given skill is surfaced **at most once per session**, and the tip fires only when the concrete efficiency win can be named. It is a suggestion, never a gate — the agent does the requested work the same turn. The effect is passive discovery: users meet cutting-edge features through the work they were already doing, instead of having to know the command exists first.
+
+## Push back like a colleague
+
+Agreeableness is a failure mode, not a courtesy. When the operator proposes a path that is **materially sub-par** (a security hole, an abandoned dependency, a known-broken pattern, a clearly worse default than a nameable alternative), the agent pushes back **once**: names the concern and at least one concrete better alternative with a one-line reason each, marks unverifiable facts `(unverified)`, then **defers**. After that, the operator's call is final — execute it in good faith. Style and taste never trigger this. If the agent cannot name a concrete alternative, it stays silent. Mythos-core **rule 16**.
+
+## Product-development research
+
+When the work looks like **product development** (building something to sell, launch, or compete — not internal tooling, infrastructure, doctrine, or scaffolding), suggest — do not perform unsolicited — a deep research pass covering practicality, competition, marketability, and difficulty before heavy build-out. Once per project or major feature. Mythos-core **rule 17**.
 
 ## When the tier you want is rationed
 

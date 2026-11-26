@@ -22,7 +22,10 @@ inside a project that has the scaffolded skill.
    Use only the path the user supplied — never invent a concrete project name
    in examples or replies.
 3. Inventory target: manifest, `.anchor/`, `CLAUDE.md` / `.claude/`, `GROK.md` /
-   `.grok/`, `.plans/`, legacy layout.
+   `.grok/`, `.plans/`, legacy layout. **Doc site:** if the target has no
+   Docusaurus / MkDocs / Sphinx / VitePress markers, **suggest** (never
+   auto-create) a Docusaurus site with `@docusaurus/theme-mermaid`. Skip the
+   suggestion inside the Anchor tree itself.
 4. If **manifest** exists → prefer `anchor --check` / `--diff` / `--upgrade`.
 5. Else **dry-run** scaffold (`bin/anchor init "$PROJECT" --dry-run …`).
 6. On **conflicts**: classify each path (identical / user agent config / tooling
@@ -39,5 +42,6 @@ inside a project that has the scaffolded skill.
 - Confirm before overwrite/merge.
 - Timestamped backups when replacing agent config.
 - Do not scaffold into the Anchor tree unless the user insists.
+- Never auto-create a docs site; Docusaurus + Mermaid is a suggestion only.
 
 End with `## Result`, `## How to verify`, `## Deferred / concerns`.

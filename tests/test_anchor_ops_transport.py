@@ -175,7 +175,7 @@ def test_headless_runs_injected_delegate(project):
 
     def injected(endpoint, role, registry, user):
         calls.append(role)
-        return endpoint, "should not run"
+        return endpoint, "## Verdict\nACCEPT"
 
     ctx = ops.Ctx(
         mode=ops.Mode(False, "transport-test"),
@@ -248,3 +248,36 @@ def test_interactive_run_forwards_endpoint(project, tmp_path, monkeypatch):
     extra = seen[0]
     assert extra[:4] == ["--registry", str(reg), "--endpoint", "nemoclaw"]
     assert "--worktree" not in extra
+
+
+def test_partial_run_keeps_work_and_stays_in_progress(project, tmp_path, monkeypatch):
+    import commit_prep
+    import work_once
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    kept: list[tuple] = []
+    monkeypatch.setattr(
+        work_once, "orchestrate_worktree_args", lambda *_a: ["--worktree", str(wt)]
+    )
+
+    def fake_partial(worktree, slug, _plan, *, no_commit=False):
+        kept.append((worktree, slug, no_commit))
+        return "partial work committed"
+
+    monkeypatch.setattr(commit_prep, "after_partial_run", fake_partial)
+    ctx = ops.Ctx(
+        mode=ops.Mode(False, "transport-test"),
+        agent_id="t1",
+        run_orchestrate=lambda _d, _a: commit_prep.PARTIAL_RUN_EXIT,
+    )
+    res = ops.run(
+        "work.claim",
+        ops.WorkClaimParams(root=str(project), slug="f1", no_fit_check=True, run=True),
+        ops.NeverAnswers(),
+        ctx,
+    )
+    assert res.exit_code == ops.EXIT_ERROR
+    assert kept == [(wt, "f1", False)]
+    assert "partial work committed" in res.notes
+    assert (project / ".plans" / "in-progress" / "f1.md").is_file()

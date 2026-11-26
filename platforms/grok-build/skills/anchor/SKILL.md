@@ -128,6 +128,20 @@ ls -la "$PROJECT"/.plans 2>/dev/null | head
 | `.plans/` | May already use tracked plans |
 | Root `scripts/` / `mcp/` that look like Anchor fleet | Legacy fleet layout |
 
+### 3b. Doc site (suggest only)
+
+Detect an **existing docs site** in `$PROJECT` (any of):
+
+| Marker | Site |
+|--------|------|
+| `docusaurus.config.js` / `.ts` at root or under `docs/` | Docusaurus |
+| `package.json` (root or `docs/`) listing `@docusaurus/core` | Docusaurus |
+| `mkdocs.yml` / `mkdocs.yaml` | MkDocs |
+| `docs/conf.py` | Sphinx |
+| `.vitepress/` or `docs/.vitepress/` | VitePress |
+
+**If none of those markers exist** (a bare `docs/` folder without them still counts as none): **suggest** scaffolding a Docusaurus site with Mermaid enabled (`@docusaurus/theme-mermaid`) as the default recommendation. Print the suggestion once this `/anchor` run; do **not** create files, run `npx create-docusaurus`, or add a docs dependency unless the operator explicitly asks. **Skip** this suggestion when `$PROJECT` is the Anchor source tree itself (it already has `docs/`).
+
 ### 4. Choose mode
 
 | Situation | Mode |
@@ -217,7 +231,9 @@ ls -la "$PROJECT"/.anchor "$PROJECT"/.plans "$PROJECT"/.anchor-manifest.json
 ```
 
 4. Summarize: platforms, fleet, conventions (`.anchor/conventions.md`), backups,
-   leftover steps (`/install-anchor`, `/local-models`, MCP registration).
+   leftover steps (`/install-anchor`, `/local-models`, MCP registration). If step
+   3b found no docs-site markers, include the Docusaurus + Mermaid suggestion
+   (still never auto-create).
 
 ## Output footer
 
@@ -235,6 +251,7 @@ conflicts + resolutions, whether writes ran.
 - Implementing product features in the project
 - Force-push / history rewrite
 - Scaffolding the Anchor tree by accident
+- Auto-creating a docs site (Docusaurus/Mermaid is a **suggestion** only)
 - Silently deleting user agent instructions
 - Replacing `/install-anchor` (PATH only) or `/local-models` (hardware fit)
 

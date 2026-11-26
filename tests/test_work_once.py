@@ -1,8 +1,10 @@
 import argparse
+import json
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import work_once
 from plan_select import Worker
 
@@ -784,6 +786,69 @@ def test_run_exit_2_does_not_finish(tmp_path, monkeypatch):
     assert not (root / ".plans" / "review-needed" / "a.md").is_file()
 
 
+def _partial_payload() -> dict:
+    return {"time": "t", "results": [
+        {"task": "one", "status": "ok", "attempts": 1},
+        {"task": "two", "status": "escalate", "attempts": 2,
+         "history": ["apply: hunk context mismatch in docs/x.md"]},
+    ]}
+
+
+def test_partial_run_is_not_resumed_from_scratch(tmp_path):
+    from commit_prep import PARTIAL_RUN_EXIT
+
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        calls.append(1)
+        _write_out(extra, _partial_payload())
+        return PARTIAL_RUN_EXIT
+
+    code = work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=True, out_dir=tmp_path / "runs"
+    )
+    assert code == PARTIAL_RUN_EXIT and calls == [1]
+
+
+@pytest.mark.parametrize("tests_green", [True, False])
+def test_run_with_one_ok_and_one_failed_task_keeps_work_and_never_finishes(
+    git_repo, monkeypatch, tests_green
+):
+    import commit_prep
+
+    root = git_repo
+    for lane in ("features", "in-progress", "review-needed"):
+        (root / ".plans" / lane).mkdir(parents=True, exist_ok=True)
+    _plan(root / ".plans" / "features" / "a.md", preferred="mid")
+    worktrees: list[Path] = []
+
+    def fake_run(_plan, extra):
+        wt = Path(extra[extra.index("--worktree") + 1])
+        worktrees.append(wt)
+        (wt / "step_one.txt").write_text("done\n", encoding="utf-8")
+        _write_out(extra, _partial_payload())
+        return commit_prep.PARTIAL_RUN_EXIT
+
+    monkeypatch.setattr(work_once, "run_orchestrate", fake_run)
+    monkeypatch.setattr(commit_prep, "run_tests", lambda _r: (tests_green, "tests"))
+    code = work_once.main([
+        "--root", str(root), "--once", "--slug", "a", "--run",
+        "--tier", "mid", "--agent-id", "t", "--no-fit-check",
+    ])
+    assert code == 2
+    assert (root / ".plans" / "in-progress" / "a.md").is_file()
+    assert not (root / ".plans" / "review-needed" / "a.md").is_file()
+    wt = worktrees[0]
+    assert (wt / "step_one.txt").is_file()
+    committed = subprocess.run(
+        ["git", "log", "feature/a", "--format=%s", "--", "step_one.txt"],
+        cwd=root, capture_output=True, text=True, check=True,
+    ).stdout
+    assert committed.startswith("Partial run: ") if tests_green else committed == ""
+
+
 def test_run_exit_0_no_finish_flag(tmp_path, monkeypatch):
     root = _root(tmp_path)
     (root / ".plans" / "review-needed").mkdir()
@@ -816,6 +881,183 @@ def test_once_without_run_flag_still_orchestrates(tmp_path, monkeypatch):
     ])
     assert code == 0
     assert called == [1]
+    assert (root / ".plans" / "review-needed" / "a.md").is_file()
+
+
+def _write_out(extra, payload: dict) -> None:
+    if "--out" not in extra:
+        return
+    path = Path(extra[extra.index("--out") + 1])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _fmt_payload() -> dict:
+    return {
+        "time": "2026-11-23T16:37:47",
+        "results": [
+            {"status": "failed-noop", "history": ["NOOP: explore-only"]},
+            {"status": "failed-noop", "history": ["FORMAT: missing footer"]},
+            {"status": "escalate", "history": ["APPLY: missing file x"]},
+        ],
+    }
+
+
+def _scope_payload() -> dict:
+    return {"time": "t", "results": [{"status": "failed-scope", "history": []}]}
+
+
+def test_classify_format_noop_vs_failed_scope():
+    assert work_once.classify_orchestrate_run(
+        _fmt_payload(), exit_code=2
+    ) == work_once.CLASS_REMOTE
+    shuffled = _fmt_payload()
+    shuffled["results"] = list(reversed(shuffled["results"]))
+    shuffled["results"][0]["status"] = "escalate"
+    assert work_once.classify_orchestrate_run(
+        shuffled, exit_code=2
+    ) == work_once.CLASS_REMOTE
+    assert work_once.classify_orchestrate_run(
+        _scope_payload(), exit_code=2
+    ) == work_once.CLASS_HARD
+    assert work_once.classify_orchestrate_run(
+        None, exit_code=2, stderr="No healthy endpoint for role 'executor'"
+    ) == work_once.CLASS_REMOTE
+    assert work_once.classify_orchestrate_run(None, exit_code=0) == work_once.CLASS_OK
+
+
+def test_resume_loop_succeeds_on_attempt_3(tmp_path):
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    calls: list[int] = []
+    seq = [2, 2, 0]
+
+    def fake(_dest, extra):
+        i = len(calls)
+        calls.append(1)
+        code = seq[i]
+        _write_out(extra, _fmt_payload() if code != 0 else {"results": [{"status": "ok"}]})
+        return code
+
+    code = work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=True, out_dir=tmp_path / "runs"
+    )
+    assert code == 0 and calls == [1, 1, 1]
+
+
+def test_resume_loop_caps_at_five(tmp_path):
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        calls.append(1)
+        _write_out(extra, _fmt_payload())
+        return 2
+
+    code = work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=True, out_dir=tmp_path / "runs"
+    )
+    assert code == 2 and len(calls) == 5
+
+
+def _explore_only_payload() -> dict:
+    hist = ["NOOP: explore-only reply (preflight / fake shell, no patch); not retrying FORMAT"]
+    return {"time": "t", "results": [
+        {"status": "failed-noop", "history": list(hist)},
+        {"status": "failed-noop", "history": list(hist)},
+    ]}
+
+
+def test_resume_loop_uses_full_cap_on_explore_only_and_adds_retry_note(tmp_path):
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    noted: list[bool] = []
+
+    def fake(_dest, extra):
+        noted.append("--no-tools-retry" in extra)
+        _write_out(extra, _explore_only_payload())
+        return 2
+
+    code = work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=True, out_dir=tmp_path / "runs"
+    )
+    assert code == 2 and noted == [False, True, True, True, True]
+
+
+def test_resume_retry_note_stays_after_explore_only_and_success_stops(tmp_path):
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    seq = [(2, _fmt_payload()), (2, _explore_only_payload()), (2, _fmt_payload()),
+           (0, {"results": [{"status": "ok"}]})]
+    noted: list[bool] = []
+
+    def fake(_dest, extra):
+        code, payload = seq[len(noted)]
+        noted.append("--no-tools-retry" in extra)
+        _write_out(extra, payload)
+        return code
+
+    code = work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=True, out_dir=tmp_path / "runs"
+    )
+    assert code == 0 and noted == [False, False, True, True]
+
+
+def test_resume_loop_does_not_retry_failed_scope(tmp_path):
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        calls.append(1)
+        _write_out(extra, _scope_payload())
+        return 2
+
+    code = work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=True, out_dir=tmp_path / "runs"
+    )
+    assert code == 2 and calls == [1]
+
+
+def test_no_resume_flag_is_one_call(tmp_path):
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        calls.append(1)
+        _write_out(extra, _fmt_payload())
+        return 2
+
+    code = work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=False, out_dir=tmp_path / "runs"
+    )
+    assert code == 2 and calls == [1]
+
+
+def test_work_once_run_resumes_then_parks(tmp_path, monkeypatch):
+    root = _root(tmp_path)
+    (root / ".plans" / "review-needed").mkdir()
+    _plan(root / ".plans" / "features" / "a.md", preferred="mid")
+    seq = [2, 2, 0]
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        i = len(calls)
+        calls.append(1)
+        code = seq[i]
+        _write_out(extra, _fmt_payload() if code else {"results": [{"status": "ok"}]})
+        return code
+
+    monkeypatch.setattr(work_once, "run_orchestrate", fake)
+    from plan_finish_gate import FinishGate
+    monkeypatch.setattr(work_once, "check_finish", lambda *a, **k: FinishGate(True, "test"))
+    code = work_once.main([
+        "--root", str(root), "--once", "--slug", "a", "--run",
+        "--tier", "mid", "--agent-id", "t", "--no-fit-check",
+    ])
+    assert code == 0 and calls == [1, 1, 1]
     assert (root / ".plans" / "review-needed" / "a.md").is_file()
 
 
@@ -859,3 +1101,106 @@ def test_nick_effort_applies_unless_cli_effort_wins(tmp_path):
     ns.effort = "high"
     w2 = work_once.resolve_worker(ns)
     assert w2.tier == "reasoner"  # CLI --effort wins
+
+
+def test_orchestrate_worktree_args_propagates_dirty_refusal(monkeypatch, tmp_path: Path):
+    import worktree_for_agent
+
+    def boom(*a, **k):
+        raise worktree_for_agent.DirtyWorktreeError("dirty")
+
+    monkeypatch.setattr(worktree_for_agent, "ensure_worktree", boom)
+    import pytest
+
+    with pytest.raises(worktree_for_agent.DirtyWorktreeError):
+        work_once.orchestrate_worktree_args(tmp_path, "agent-a", "slug")
+
+
+def test_orchestrate_worktree_args_refuses_worktree_error_in_git_project(
+    monkeypatch, git_repo: Path
+):
+    import pytest
+    import worktree_for_agent
+
+    def boom(*a, **k):
+        raise worktree_for_agent.WorktreeError("path exists but is not a registered git worktree")
+
+    monkeypatch.setattr(worktree_for_agent, "ensure_worktree", boom)
+    with pytest.raises(worktree_for_agent.WorktreeError, match="not a registered"):
+        work_once.orchestrate_worktree_args(git_repo, "agent-a", "slug")
+
+
+def test_orchestrate_worktree_args_wraps_other_errors_in_git_project(
+    monkeypatch, git_repo: Path
+):
+    import pytest
+    import worktree_for_agent
+
+    for err in (
+        subprocess.CalledProcessError(128, ["git", "branch"], stderr="index.lock exists"),
+        PermissionError("registry.json"),
+        ValueError("corrupt registry"),
+    ):
+        def boom(*a, _err=err, **k):
+            raise _err
+
+        monkeypatch.setattr(worktree_for_agent, "ensure_worktree", boom)
+        with pytest.raises(worktree_for_agent.WorktreeError, match="worktree ensure failed") as info:
+            work_once.orchestrate_worktree_args(git_repo, "agent-a", "slug")
+        assert info.value.__cause__ is err
+
+
+def test_orchestrate_worktree_args_non_git_project_runs_without_worktree(
+    monkeypatch, tmp_path: Path, capsys
+):
+    import worktree_for_agent
+
+    def boom(*a, **k):
+        raise worktree_for_agent.WorktreeError(f"not a git repository: {tmp_path}")
+
+    monkeypatch.setattr(worktree_for_agent, "ensure_worktree", boom)
+    assert work_once.orchestrate_worktree_args(tmp_path, "agent-a", "slug") == []
+    assert "worktree ensure skipped" in capsys.readouterr().err
+
+
+def test_run_refuses_before_any_executor_call_when_worktree_path_is_stale(
+    monkeypatch, git_repo: Path, capsys
+):
+    root = _root(git_repo)
+    _plan(root / ".plans" / "features" / "a.md", preferred="mid")
+    stale = root / "var" / "worktrees" / "w"
+    stale.mkdir(parents=True)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        work_once, "run_orchestrate", lambda plan_path, extra: calls.append(extra) or 0
+    )
+    code = work_once.main([
+        "--root", str(root), "--once", "--run",
+        "--tier", "mid", "--agent-id", "w", "--slug", "a",
+    ])
+    assert code == 2
+    assert calls == []
+    assert stale.is_dir()
+    assert (root / ".plans" / "in-progress" / "a.md").is_file()
+    assert "not a registered git worktree" in capsys.readouterr().err
+
+
+def test_named_slug_in_review_needed_stderr_names_lane(tmp_path, capsys):
+    root = _root(tmp_path)
+    _plan(root / ".plans" / "review-needed" / "parked.md")
+    code = work_once.main(
+        ["--root", str(root), "--once", "--no-run", "--slug", "parked", "--agent-id", "t"]
+    )
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "no matching plan" in err
+    assert "review-needed/" in err and "anchor review parked" in err
+
+
+def test_named_slug_missing_stderr_has_no_lane(tmp_path, capsys):
+    root = _root(tmp_path)
+    work_once.main(
+        ["--root", str(root), "--once", "--no-run", "--slug", "ghost", "--agent-id", "t"]
+    )
+    err = capsys.readouterr().err
+    assert "no matching plan for slug/path" in err

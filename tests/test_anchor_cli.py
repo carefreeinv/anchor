@@ -7,16 +7,21 @@ asked; `--list` / `--no-run` do not. Merge still needs an operator decision
 """
 from __future__ import annotations
 
+import argparse
+import dataclasses
 import io
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import anchor_cli
 import plan_lease
+import plan_select
 import plan_store
 import pytest
+import work_once
 
 SCRIPTS = Path(anchor_cli.__file__).resolve().parent
 
@@ -420,6 +425,28 @@ def test_work_run_forwards_endpoint_interactive(project, monkeypatch, tmp_path):
     assert len(extra) >= 6
 
 
+def test_work_run_refuses_when_worktree_cannot_be_prepared(project, monkeypatch, capsys):
+    import work_once
+    import worktree_for_agent
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(work_once, "run_orchestrate", lambda _d, extra: seen.append(extra) or 0)
+
+    def boom(*a, **k):
+        raise worktree_for_agent.WorktreeError("path exists but is not a registered git worktree")
+
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", boom)
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--no-fit-check"],
+        interactive=True,
+    )
+    assert code != 0
+    assert seen == []
+    assert "not a registered git worktree" in capsys.readouterr().err
+    assert (project / ".plans" / "in-progress" / "f1.md").is_file()
+
+
 def test_work_run_interactive_extras_include_worktree(project, monkeypatch, tmp_path):
     import work_once
 
@@ -479,6 +506,65 @@ def test_work_run_interactive_exit_2_stays_in_progress(project, monkeypatch):
     assert (project / ".plans" / "in-progress" / "f1.md").is_file()
     assert not (project / ".plans" / "review-needed" / "f1.md").is_file()
     assert "Run `anchor work f1` to resume Plan: f1." in doc
+
+
+def test_work_run_format_noop_resumes_until_ok(project, monkeypatch, tmp_path):
+    import work_once
+
+    seq = [2, 2, 0]
+    calls: list[int] = []
+    payload = {
+        "results": [
+            {"status": "failed-noop", "history": ["FORMAT: missing footer"]},
+            {"status": "escalate", "history": ["NOOP: x"]},
+        ]
+    }
+
+    def fake(_dest, extra):
+        i = len(calls)
+        calls.append(1)
+        code = seq[i]
+        if "--out" in extra:
+            p = Path(extra[extra.index("--out") + 1])
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(payload if code else {"results": [{"status": "ok"}]}))
+        return code
+
+    monkeypatch.setattr(work_once, "run_orchestrate", fake)
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 0 and calls == [1, 1, 1]
+    assert doc["result"]["plan"] == "review-needed/f1.md"
+
+
+def test_work_run_no_resume_stops_after_one_give_up(project, monkeypatch):
+    import work_once
+
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        calls.append(1)
+        if "--out" in extra:
+            p = Path(extra[extra.index("--out") + 1])
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({
+                "results": [{"status": "failed-noop", "history": ["FORMAT: x"]}],
+            }))
+        return 2
+
+    monkeypatch.setattr(work_once, "run_orchestrate", fake)
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    write(project, "features", "f1")
+    code, _doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--no-resume"],
+        interactive=True,
+    )
+    assert code == 2 and calls == [1]
+    assert (project / ".plans" / "in-progress" / "f1.md").is_file()
 
 
 def test_work_run_interactive_no_finish_keeps_lease(project, monkeypatch):
@@ -977,6 +1063,133 @@ def test_draft_brief_kebabs_and_writes_planner_plan(project, stub_fleet):
     assert rel == "drafts/a-short-brief.local.md"
     text = (project / ".plans" / rel).read_text(encoding="utf-8")
     assert "## Goal" in text and "## Steps" in text and "## Done when" in text
+
+
+def _named_fleet(monkeypatch, tmp_path, name):
+    anchor_client = pytest.importorskip("anchor_client")
+    ep = _StubEndpoint(PLAN.format(slug="delegated", priority="P2"))
+    picked: list[str] = []
+
+    class NamedFleet:
+        def __init__(self, _path, **_kw):
+            self.endpoints = [ep]
+
+        def pick(self, _role):
+            picked.append("pick")
+            return ep
+
+        def lookup(self, got):
+            if got != name:
+                raise LookupError(got)
+            picked.append(got)
+            return ep
+
+    reg = tmp_path / "endpoints.yaml"
+    reg.write_text("endpoints: []\n", encoding="utf-8")
+    monkeypatch.setattr(anchor_client, "Fleet", NamedFleet)
+    return ep, reg, picked
+
+
+def test_draft_delegate_does_not_swallow_a_quoted_brief(project, monkeypatch, tmp_path):
+    ep, reg, picked = _named_fleet(monkeypatch, tmp_path, "h100-planner")
+    code, doc = cli([
+        "draft", "--delegate", "High-priority feature: ship it", "--root", str(project),
+        "--registry", str(reg), "--json",
+    ])
+    assert code == 0 and doc["action"] != "list"
+    assert doc["result"]["plan"] == "drafts/high-priority-feature-ship-it.local.md"
+    assert ep.calls == 1 and picked == ["pick"]
+
+
+def test_draft_delegate_single_unknown_word_is_the_brief(project, monkeypatch, tmp_path):
+    ep, reg, picked = _named_fleet(monkeypatch, tmp_path, "h100-planner")
+    code, doc = cli([
+        "draft", "--delegate", "refactor", "--root", str(project),
+        "--registry", str(reg), "--json",
+    ])
+    assert code == 0 and doc["action"] != "list"
+    assert doc["result"]["plan"] == "drafts/refactor.local.md"
+    assert picked == ["pick"]
+
+
+def test_draft_delegate_known_endpoint_then_brief_keeps_both(project, monkeypatch, tmp_path):
+    ep, reg, picked = _named_fleet(monkeypatch, tmp_path, "h100-planner")
+    code, doc = cli([
+        "draft", "--delegate", "h100-planner", "a", "short", "brief",
+        "--root", str(project), "--registry", str(reg), "--json",
+    ])
+    assert code == 0
+    assert doc["result"]["plan"] == "drafts/a-short-brief.local.md"
+    assert "h100-planner" in picked and "pick" not in picked
+
+
+def test_draft_delegate_typo_endpoint_with_words_is_announced(
+    project, monkeypatch, tmp_path, capsys
+):
+    ep, reg, picked = _named_fleet(monkeypatch, tmp_path, "h100-planner")
+    code, doc = cli([
+        "draft", "--delegate", "h100-plannr", "a", "brief", "--root", str(project),
+        "--registry", str(reg), "--json",
+    ])
+    assert code == 0
+    assert doc["result"]["plan"] == "drafts/h100-plannr-a-brief.local.md"
+    assert picked == ["pick"]
+    assert "names no registry endpoint" in capsys.readouterr().err
+
+
+def test_draft_delegate_brief_with_tab_or_newline_is_the_brief(project, monkeypatch, tmp_path):
+    ep, reg, picked = _named_fleet(monkeypatch, tmp_path, "h100-planner")
+    code, doc = cli([
+        "draft", "--delegate", "ship\tit\nnow", "--root", str(project),
+        "--registry", str(reg), "--json",
+    ])
+    assert code == 0 and doc["action"] != "list"
+    assert picked == ["pick"]
+
+
+def test_draft_delegate_brief_with_no_delegate_still_slugs_from_brief(
+    project, monkeypatch, tmp_path
+):
+    ep, reg, picked = _named_fleet(monkeypatch, tmp_path, "h100-planner")
+    code, doc = cli([
+        "draft", "--delegate", "High-priority feature: x", "--no-delegate",
+        "--root", str(project), "--registry", str(reg), "--json",
+    ])
+    assert code == 0 and doc["action"] != "list"
+    assert doc["result"]["plan"] == "drafts/high-priority-feature-x.local.md"
+    assert ep.calls == 0 and picked == []
+
+
+def test_draft_delegate_malformed_registry_keeps_endpoint_reading(
+    project, monkeypatch, tmp_path
+):
+    anchor_client = pytest.importorskip("anchor_client")
+
+    class BadFleet:
+        def __init__(self, *_a, **_kw):
+            raise KeyError("name")  # a registry row without `name`
+
+    monkeypatch.setattr(anchor_client, "Fleet", BadFleet)
+    reg = tmp_path / "endpoints.yaml"
+    reg.write_text("endpoints: []\n", encoding="utf-8")
+    import anchor_cli as cli_mod
+
+    ns = argparse.Namespace(
+        delegate="refactor", list=False, no_delegate=False,
+        registry=str(reg), root=str(project),
+    )
+    assert cli_mod._brief_after_delegate(ns, ()) == ()
+    assert ns.delegate == "refactor"
+
+
+def test_draft_list_with_delegate_stays_a_list(project, monkeypatch, tmp_path):
+    ep, reg, _picked = _named_fleet(monkeypatch, tmp_path, "h100-planner")
+    write(project, "drafts", "d1")
+    code, doc = cli([
+        "draft", "--list", "--delegate", "--root", str(project),
+        "--registry", str(reg), "--json",
+    ])
+    assert code == 0 and doc["action"] == "list" and ep.calls == 0
 
 
 def test_draft_list_from_inner_skeleton_cwd(tmp_path, monkeypatch):
@@ -1695,24 +1908,64 @@ def test_diff_chunks_split_on_file_boundaries():
     assert diff_chunks("short") == ["short"]
 
 
-def test_delegate_critic_banner_on_stderr_before_first_prompt(project, critic_fleet, capsys):
-    """H1: interactive non-JSON --delegate shows the critic before Approve."""
-    write(project, "review-needed", "r1")
+def _stdout_before_first_prompt(argv):
+    """Run interactive review; capture stdout at the first Decision prompt."""
+    stdout = TTY()
     seen: list[str] = []
 
     def read(_prompt: str) -> str:
-        seen.append(capsys.readouterr().err)
+        seen.append(stdout.getvalue())
         return "skip"
 
     code = anchor_cli.main(
+        argv, stdin=TTY(), stdout=stdout, env={}, read=read,
+    )
+    return code, seen
+
+
+def test_delegate_critic_banner_on_stdout_before_first_prompt(project, critic_fleet):
+    """Interactive non-JSON review shows the critic on stdout before Decision."""
+    write(project, "review-needed", "r1")
+    code, seen = _stdout_before_first_prompt(
         ["review", "r1", "--root", str(project), "--delegate",
          "--registry", str(critic_fleet)],
-        stdin=TTY(), stdout=TTY(), env={}, read=read,
     )
     assert code == 0
     assert seen, "decision prompt never ran"
     assert "--- critic" in seen[0]
     assert "REVISE" in seen[0]
+
+
+def test_review_not_delegated_prints_skip_before_prompt(project):
+    write(project, "review-needed", "r1")
+    missing = project / "no-such-endpoints.yaml"
+    code, seen = _stdout_before_first_prompt(
+        ["review", "r1", "--root", str(project), "--delegate",
+         "--registry", str(missing)],
+    )
+    assert code == 0
+    assert seen, "decision prompt never ran"
+    assert "critic not delegated" in seen[0]
+
+
+def test_review_no_delegate_prints_skip_before_prompt(project):
+    write(project, "review-needed", "r1")
+    code, seen = _stdout_before_first_prompt(
+        ["review", "r1", "--root", str(project), "--no-delegate"],
+    )
+    assert code == 0
+    assert seen, "decision prompt never ran"
+    assert "critic not delegated" in seen[0]
+
+
+def test_review_json_skip_needs_no_tty_banner(project, critic_fleet):
+    write(project, "review-needed", "r1")
+    code, doc = cli(
+        ["review", "r1", "--root", str(project), "--json", "--skip",
+         "--registry", str(critic_fleet)],
+    )
+    assert code == 0
+    assert doc["result"]["decision"] == "skip"
 
 
 def test_scaffold_collision_hint_on_platform_flag():
@@ -2066,3 +2319,686 @@ def test_git_ff_pull_ignores_untracked_plans(tmp_path):
     (work / "scratch.local.md").write_text("local\n", encoding="utf-8")
     pulled = ops.git_ff_pull(work)
     assert pulled["ok"] is True
+
+
+@pytest.mark.parametrize(
+    "text,truncated",
+    [
+        ("- [x] Done when holds\n- [x] No dead", True),
+        ("", False),
+        ("   \n", False),
+        ("## Verdict\nACCEPT", False),
+        ("## Verdict\n", False),
+        ("### Verdict\nmaybe", False),
+        ("Findings: none. Verdict: ACCEPT", False),
+    ],
+)
+def test_critic_last_truncated(text, truncated):
+    import anchor_ops
+
+    assert anchor_ops.critic_last_truncated(text) is truncated
+
+
+def _critic_retry_run(project, monkeypatch, tmp_path, replies):
+    pytest.importorskip("anchor_client")
+    import anchor_client
+
+    ep = _StubEndpoint(replies)
+
+    class StubFleet:
+        def __init__(self, _path, **_kw):
+            self.endpoints = [ep]
+
+        def pick(self, _role):
+            return ep
+
+        def lookup(self, _name):
+            return ep
+
+    reg = tmp_path / "endpoints.yaml"
+    reg.write_text("endpoints: []\n", encoding="utf-8")
+    monkeypatch.setattr(anchor_client, "Fleet", StubFleet)
+    write(project, "review-needed", "r1")
+    code, doc = cli(
+        ["review", "r1", "--root", str(project), "--json", "--delegate",
+         "--critic-passes", "1", "--registry", str(reg)],
+        interactive=True, answers=["skip"],
+    )
+    assert code == 0
+    return ep, doc["result"]["critic"]
+
+
+def test_critic_truncated_last_chunk_retries_succinctly_then_accepts(
+    project, monkeypatch, tmp_path
+):
+    ep, critic = _critic_retry_run(
+        project, monkeypatch, tmp_path,
+        ["- [x] Done when holds\n- [x] No dead", "## Verdict\nACCEPT"],
+    )
+    assert critic["verdict"] == "ACCEPT"
+    assert ep.calls == 2
+    assert "cut off before the verdict" in ep.users[1]
+    assert len(ep.users[1]) < len(ep.users[0])
+    assert "TEMPLATE:" not in ep.users[1] and "DIFF:" not in ep.users[1]
+
+
+def test_critic_truncated_last_chunk_stays_unknown_after_cap(
+    project, monkeypatch, tmp_path
+):
+    import anchor_ops
+
+    ep, critic = _critic_retry_run(
+        project, monkeypatch, tmp_path, ["- [x] No dead"],
+    )
+    assert critic["verdict"] == "UNKNOWN"
+    assert ep.calls == 1 + anchor_ops.CRITIC_TRUNC_RETRIES
+
+
+def test_critic_untruncated_reply_is_not_retried(project, monkeypatch, tmp_path):
+    ep, critic = _critic_retry_run(
+        project, monkeypatch, tmp_path, ["Findings: none.\n\n## Verdict\nREVISE"],
+    )
+    assert critic["verdict"] == "REVISE"
+    assert ep.calls == 1
+
+
+def test_critic_empty_last_slice_retries_succinctly_then_accepts(
+    project, monkeypatch, tmp_path
+):
+    import anchor_client
+
+    class Empty(anchor_client.EmptyAssistantText):
+        pass
+
+    class Ep(_StubEndpoint):
+        def chat(self, messages, **kw):
+            self.calls += 1
+            user = next(m["content"] for m in messages if m["role"] == "user")
+            self.users.append(user)
+            if "was empty" in user:
+                return "## Verdict\nACCEPT"
+            raise Empty("nemotron-build: empty assistant content after HTTP 200 "
+                        "(finish_reason='length')")
+
+    ep, critic = _critic_retry_run_with(project, monkeypatch, tmp_path, Ep(""))
+    assert critic["verdict"] == "ACCEPT"
+    assert any("was empty" in u and "TEMPLATE:" not in u for u in ep.users)
+
+
+def test_critic_empty_last_slice_stays_not_delegated_after_cap(
+    project, monkeypatch, tmp_path
+):
+    import anchor_client
+
+    class Ep(_StubEndpoint):
+        def chat(self, messages, **kw):
+            self.calls += 1
+            raise anchor_client.EmptyAssistantText("empty (finish_reason='length')")
+
+    write(project, "review-needed", "r1")
+    reg = _stub_registry(monkeypatch, tmp_path, Ep(""))
+    code, doc = cli(
+        ["review", "r1", "--root", str(project), "--json", "--delegate",
+         "--critic-passes", "1", "--registry", str(reg)],
+        interactive=True, answers=["skip"],
+    )
+    assert "critic" not in doc["result"]
+    assert any("critic not delegated" in n for n in doc["notes"])
+
+
+def test_critic_raised_empty_reply_is_retried_with_thinking_off(
+    project, monkeypatch, tmp_path
+):
+    import anchor_client
+
+    class Ep(_StubEndpoint):
+        def chat(self, messages, **kw):
+            self.calls += 1
+            self.users.append(next(m["content"] for m in messages if m["role"] == "user"))
+            self.kws = [*getattr(self, "kws", []), kw]
+            if kw.get("thinking", True):
+                raise anchor_client.EmptyAssistantText("empty (finish_reason='length')")
+            return "## Verdict\nACCEPT"
+
+    ep = Ep("")
+    ep, critic = _critic_retry_run_with(project, monkeypatch, tmp_path, ep)
+    assert critic["verdict"] == "ACCEPT"
+    assert [k.get("thinking", True) for k in ep.kws] == [True, False]
+
+
+def _two_slice_critic(project, monkeypatch, tmp_path, ep):
+    import anchor_ops
+
+    monkeypatch.setattr(anchor_ops, "diff_chunks", lambda _d, limit=0: ["slice-one", "slice-two"])
+    write(project, "review-needed", "r1")
+    reg = _stub_registry(monkeypatch, tmp_path, ep)
+    return cli(
+        ["review", "r1", "--root", str(project), "--json", "--delegate",
+         "--critic-passes", "1", "--registry", str(reg)],
+        interactive=True, answers=["skip"],
+    )
+
+
+def test_critic_empty_earlier_slice_is_retried_then_continues(
+    project, monkeypatch, tmp_path
+):
+    import anchor_client
+
+    class Ep(_StubEndpoint):
+        def chat(self, messages, **kw):
+            self.calls += 1
+            user = next(m["content"] for m in messages if m["role"] == "user")
+            self.users.append(user)
+            if "slice-one" in user and self.calls <= 2:  # both modes of the first ask
+                raise anchor_client.EmptyAssistantText("empty (finish_reason='length')")
+            return "## Verdict\nACCEPT" if "slice-two" in user else "no defects here"
+
+    ep = Ep("")
+    code, doc = _two_slice_critic(project, monkeypatch, tmp_path, ep)
+    assert doc["result"]["critic"]["verdict"] == "ACCEPT"
+    assert sum("slice-one" in u for u in ep.users) == 3
+    assert any("critic slice was empty" in n for n in doc["notes"])
+
+
+def test_critic_empty_earlier_slice_stays_not_delegated_after_cap(
+    project, monkeypatch, tmp_path
+):
+    import anchor_client
+    import anchor_ops
+
+    class Ep(_StubEndpoint):
+        def chat(self, messages, **kw):
+            self.calls += 1
+            raise anchor_client.EmptyAssistantText("empty (finish_reason='length')")
+
+    ep = Ep("")
+    code, doc = _two_slice_critic(project, monkeypatch, tmp_path, ep)
+    assert "critic" not in doc["result"]
+    assert any("critic not delegated" in n for n in doc["notes"])
+    assert ep.calls == 2 * (1 + anchor_ops.CRITIC_TRUNC_RETRIES)  # thinking on + off per ask
+
+
+def test_critic_hung_endpoint_fails_closed_within_bound(project, monkeypatch, tmp_path):
+    import threading as _t
+
+    gate = _t.Event()
+
+    class Ep(_StubEndpoint):
+        def chat(self, messages, **kw):
+            self.calls += 1
+            gate.wait(5)
+            return "## Verdict\nACCEPT"
+
+    monkeypatch.setenv("ANCHOR_CRITIC_WALL_SECONDS", "0.2")
+    t0 = time.monotonic()
+    write(project, "review-needed", "r1")
+    reg = _stub_registry(monkeypatch, tmp_path, Ep(""))
+    try:
+        code, doc = cli(
+            ["review", "r1", "--root", str(project), "--json", "--delegate",
+             "--critic-passes", "1", "--registry", str(reg)],
+            interactive=True, answers=["skip"],
+        )
+    finally:
+        gate.set()
+    assert "critic" not in doc["result"]
+    assert any("critic wait bound" in n for n in doc["notes"])
+    assert time.monotonic() - t0 < 3
+
+
+def test_critic_wall_seconds_env(monkeypatch):
+    monkeypatch.delenv("ANCHOR_CRITIC_WALL_SECONDS", raising=False)
+    assert anchor_cli.critic_wall_seconds() == anchor_cli.CRITIC_WALL_SECONDS
+    monkeypatch.setenv("ANCHOR_CRITIC_WALL_SECONDS", "12")
+    assert anchor_cli.critic_wall_seconds() == 12.0
+    monkeypatch.setenv("ANCHOR_CRITIC_WALL_SECONDS", "junk")
+    assert anchor_cli.critic_wall_seconds() == anchor_cli.CRITIC_WALL_SECONDS
+    for bad in ("0", "-5"):
+        monkeypatch.setenv("ANCHOR_CRITIC_WALL_SECONDS", bad)
+        assert anchor_cli.critic_wall_seconds() == anchor_cli.CRITIC_WALL_SECONDS
+
+
+def test_critic_empty_retry_reply_keeps_revise_and_endpoint_name(
+    project, monkeypatch, tmp_path
+):
+    import anchor_client
+
+    class Ep(_StubEndpoint):
+        name = "retry-ep"
+
+        def chat(self, messages, **kw):
+            self.calls += 1
+            user = next(m["content"] for m in messages if m["role"] == "user")
+            if "was empty" in user:
+                return "## Verdict\nREVISE"
+            raise anchor_client.EmptyAssistantText("empty (finish_reason='length')")
+
+    _ep, critic = _critic_retry_run_with(project, monkeypatch, tmp_path, Ep(""))
+    assert critic["verdict"] == "REVISE"
+    assert critic["endpoint"] == "retry-ep"
+
+
+def _stub_registry(monkeypatch, tmp_path, ep):
+    pytest.importorskip("anchor_client")
+    import anchor_client
+
+    class StubFleet:
+        def __init__(self, _path, **_kw):
+            self.endpoints = [ep]
+
+        def pick(self, _role):
+            return ep
+
+        def lookup(self, _name):
+            return ep
+
+    reg = tmp_path / "endpoints.yaml"
+    reg.write_text("endpoints: []\n", encoding="utf-8")
+    monkeypatch.setattr(anchor_client, "Fleet", StubFleet)
+    return reg
+
+
+def _critic_retry_run_with(project, monkeypatch, tmp_path, ep):
+    write(project, "review-needed", "r1")
+    reg = _stub_registry(monkeypatch, tmp_path, ep)
+    code, doc = cli(
+        ["review", "r1", "--root", str(project), "--json", "--delegate",
+         "--critic-passes", "1", "--registry", str(reg)],
+        interactive=True, answers=["skip"],
+    )
+    assert code == 0
+    return ep, doc["result"]["critic"]
+
+
+def _list_fit(project, *extra):
+    code, doc = cli(["work", "--list", "--root", str(project), *extra])
+    assert code == 0, doc
+    (row,) = doc["result"]["plans"]
+    return row["fit"]
+
+
+def _plan_fit_fit(project, *extra):
+    import plan_fit
+
+    args = plan_fit.argparse.Namespace(
+        endpoint=None, registry=None, tier="mid", model=None, effort=None,
+    )
+    for k, v in zip(extra[::2], extra[1::2]):
+        setattr(args, k, v)
+    worker = plan_fit._resolve_worker(args)
+    (rec,) = plan_fit.inventory_ready(project / ".plans", worker)
+    return rec.fit.value
+
+
+def test_work_list_grok_effort_high_matches_plan_fit(project):
+    write(project, "bugs", "b1")  # Preferred: mid
+    got = _list_fit(project, "--tier", "mid", "--model", "Grok 4.6", "--effort", "high")
+    assert got == "overqualified"
+    assert got == _plan_fit_fit(project, "model", "Grok 4.6", "effort", "high")
+
+
+def test_work_list_effort_without_model_stays_mid(project):
+    """Documented rule: the Grok effort map needs a Grok --model."""
+    write(project, "bugs", "b1")
+    assert _list_fit(project, "--effort", "high") == "good"
+    assert _list_fit(project, "--tier", "mid", "--effort", "high") == "good"
+
+
+def test_work_list_non_grok_model_effort_does_not_change_fit(project):
+    write(project, "bugs", "b1")
+    assert _list_fit(project, "--tier", "mid", "--model", "gpt-5", "--effort", "high") == "good"
+
+
+def test_work_help_mentions_grok_effort_map(capsys):
+    with pytest.raises(SystemExit):
+        anchor_cli.main(["work", "--help"], stdin=io.StringIO(), stdout=io.StringIO(), env={})
+    out = capsys.readouterr().out
+    assert "Grok" in out and "--model" in out and "xhigh" in out
+
+
+def test_work_named_slug_in_review_needed_names_lane_and_verb(project):
+    write(project, "review-needed", "parked")
+    code, doc = cli(["work", "--no-run", "--json", "--root", str(project), "parked"])
+    assert code == 1
+    data = doc["result"]
+    assert data["lane"] == "review-needed"
+    assert data["rel"] == "review-needed/parked.md"
+    assert "anchor review parked" in data["hint"]
+
+
+def test_work_named_slug_missing_has_no_false_lane(project):
+    code, doc = cli(["work", "--no-run", "--json", "--root", str(project), "ghost"])
+    assert code == 1
+    assert "lane" not in doc["result"]
+    assert "hint" not in doc["result"]
+
+
+@pytest.mark.parametrize(
+    ("lane", "verb"),
+    [
+        ("blocked", "unblock it by hand"),
+        ("completed", "already done"),
+        ("drafts", "/draft --load"),
+        ("ambiguous", "clarify it by hand"),
+    ],
+)
+def test_work_named_slug_names_lane_and_next_verb(project, lane, verb):
+    write(project, lane, "parked")
+    code, doc = cli(["work", "--no-run", "--json", "--root", str(project), "parked"])
+    assert code == 1
+    assert doc["result"]["lane"] == lane
+    assert f"{lane}/" in doc["result"]["hint"]
+    assert f"next: {verb}" in doc["result"]["hint"]
+
+
+def test_work_named_slug_foreign_in_progress_is_hard_refuse(project):
+    write(project, "in-progress", "theirs")
+    code, doc = cli(["work", "--no-run", "--json", "--root", str(project), "theirs"])
+    assert code == 2
+    text = json.dumps(doc)
+    assert "in-progress/theirs.md" in text
+    assert "no active lease" in text
+    assert "owned by another agent" not in text
+
+
+def test_work_named_slug_live_lease_names_holder_without_recover(project):
+    write(project, "in-progress", "theirs")
+    plan_lease.claim(project / ".plans", "in-progress/theirs.md", "agent-other")
+    code, doc = cli(["work", "--no-run", "--json", "--root", str(project), "theirs"])
+    assert code == 2
+    text = json.dumps(doc)
+    assert "agent-other" in text
+    assert "leave it alone" in text
+    assert "recover" not in text
+
+
+def test_work_named_slug_expired_lease_suggests_recover(project):
+    write(project, "in-progress", "theirs")
+    plans = project / ".plans"
+    plan_lease.claim(plans, "in-progress/theirs.md", "agent-other")
+    stale = plan_lease.read_lease(plans, "in-progress/theirs.md")
+    stale = dataclasses.replace(stale, expires_at=stale.claimed_at - 1)
+    plan_lease._write_lease_force(plan_lease.lease_path(plans, stale.plan_rel), stale)
+    code, doc = cli(["work", "--no-run", "--json", "--root", str(project), "theirs"])
+    assert code == 2
+    text = json.dumps(doc)
+    assert "no active lease" in text
+    assert "recover it explicitly" in text
+    assert "agent-other" not in text
+
+
+def test_lane_miss_ranks_live_lanes_above_completed(project):
+    write(project, "completed", "twin")
+    write(project, "review-needed", "twin")
+    ref, hint = plan_select.lane_miss(project / ".plans", "twin")
+    assert ref.lane == "review-needed"
+    assert "anchor review twin" in hint
+    write(project, "in-progress", "twin")
+    ref, _hint = plan_select.lane_miss(project / ".plans", "twin")
+    assert ref.lane == "in-progress"
+
+
+def test_lane_miss_is_none_for_ready_lane_slug(project):
+    write(project, "bugs", "live")
+    write(project, "completed", "live")
+    assert plan_select.lane_miss(project / ".plans", "live") is None
+
+
+def test_work_claim_error_on_ready_plan_adds_no_lane_hint(project, monkeypatch):
+    write(project, "bugs", "busy")
+
+    def refuse(*_a, **_k):
+        raise plan_lease.ClaimError("held elsewhere")
+
+    monkeypatch.setattr(work_once, "claim_and_move", refuse)
+    code, doc = cli(["work", "--no-run", "--json", "--root", str(project), "busy"])
+    assert code == 1
+    assert "hint" not in doc["result"]
+    assert "not a ready lane" not in json.dumps(doc)
+
+
+# --- critic plan core / per-slice excerpts -------------------------------------
+
+_LONG_PLAN = """# Plan: long
+
+- **Priority:** P2
+- **Preferred models:** mid
+
+## Goal
+Ship the long thing.
+
+## Context read
+{filler}
+- `scripts/foo.py` — the entry point
+
+## Constraints
+- keep it small
+
+## Steps
+| # | Task | Touches | Verify by |
+|---|------|---------|-----------|
+| 1 | edit foo | `scripts/foo.py` | pytest |
+| 2 | edit bar | `scripts/bar.py` | pytest |
+
+## Done when
+- ACCEPTANCE-MARKER holds
+"""
+
+
+def _long_plan(filler_lines: int = 400) -> str:
+    return _LONG_PLAN.format(filler="\n".join(f"- filler line {i} " + "x" * 40
+                                              for i in range(filler_lines)))
+
+
+def test_plan_core_keeps_done_when_past_the_old_8000_cut():
+    import anchor_ops
+
+    text = _long_plan()
+    assert len(text) > 8000 and text.index("ACCEPTANCE-MARKER") > 8000
+    core = anchor_ops.plan_core(text)
+    assert "ACCEPTANCE-MARKER" in core
+    assert "Ship the long thing." in core and "keep it small" in core
+    assert "filler line 5 " not in core and len(core) < 5000
+    assert core.rstrip().endswith("ACCEPTANCE-MARKER holds")
+
+
+def test_plan_core_falls_back_to_head_without_goal_or_done_when():
+    import anchor_ops
+
+    text = "# Plan: odd\n\njust prose " * 2000
+    assert anchor_ops.plan_core(text) == text[:8000]
+
+
+def test_plan_core_caps_an_oversized_done_when_but_keeps_its_start():
+    import anchor_ops
+
+    text = "## Goal\ng\n\n## Done when\n" + "\n".join(f"- ac {i}" for i in range(2000))
+    core = anchor_ops.plan_core(text)
+    assert "- ac 0" in core and len(core) <= anchor_ops.CRITIC_PLAN_DONE_CAP + 200
+
+
+def test_plan_excerpt_matches_only_slice_files():
+    import anchor_ops
+
+    text = _long_plan(5)
+    got = anchor_ops.plan_excerpt(text, ["scripts/foo.py"])
+    assert "edit foo" in got and "the entry point" in got
+    assert "edit bar" not in got
+    assert anchor_ops.plan_excerpt(text, []) == ""
+    assert anchor_ops.plan_excerpt(text, ["docs/unrelated.md"]) == ""
+
+
+def test_diff_paths_reads_both_sides_once():
+    import anchor_ops
+
+    chunk = "diff --git a/x/a.py b/x/a.py\n+1\ndiff --git a/old.py b/new.py\n"
+    assert anchor_ops.diff_paths(chunk) == ["x/a.py", "new.py", "old.py"]
+    assert anchor_ops.diff_paths("@@ hard-sliced tail") == []
+
+
+def test_collapse_noise_diff_keeps_lockfile_header_but_drops_hunks():
+    import anchor_ops
+
+    diff = (
+        "diff --git a/scripts/a.py b/scripts/a.py\n+real change\n"
+        "diff --git a/package-lock.json b/package-lock.json\n" + "+x\n" * 500
+    )
+    got = anchor_ops.collapse_noise_diff(diff)
+    assert "+real change" in got
+    assert "diff --git a/package-lock.json" in got and "+x\n+x" not in got
+    assert "lockfile hunks omitted" in got
+    assert anchor_ops.collapse_noise_diff("") == ""
+
+
+def test_critic_slice_prompt_carries_done_when_beyond_old_cut(
+    project, monkeypatch, tmp_path
+):
+    path = write(project, "review-needed", "r1")
+    path.write_text(_long_plan(), encoding="utf-8")
+    ep = _StubEndpoint("## Verdict\nACCEPT")
+    reg = _stub_registry(monkeypatch, tmp_path, ep)
+    code, _doc = cli(
+        ["review", "r1", "--root", str(project), "--json", "--delegate",
+         "--critic-passes", "1", "--registry", str(reg)],
+        interactive=True, answers=["skip"],
+    )
+    assert code == 0 and ep.users
+    assert "ACCEPTANCE-MARKER" in ep.users[0]
+    assert len(ep.users[0]) < 8000  # no 8000-char plan head; diff is empty here
+
+
+def test_plan_core_does_not_split_done_when_at_a_heading_inside_a_fence():
+    import anchor_ops
+
+    for fence in ("```", "~~~"):
+        text = (f"## Goal\ng\n\n## Done when\n- one\n{fence}\n## Verdict\nACCEPT\n{fence}\n"
+                f"- two-after-fence\n\n## Notes\nn\n")
+        core = anchor_ops.plan_core(text)
+        assert "two-after-fence" in core and "## Notes" not in core
+
+
+def test_plan_core_falls_back_to_head_when_goal_exists_but_done_when_does_not():
+    import anchor_ops
+
+    text = "## Goal\ng\n\n## Acceptance criteria\n- AC-MARKER\n" + "pad\n" * 3000
+    assert anchor_ops.plan_core(text) == text[:8000]
+    assert "AC-MARKER" in anchor_ops.plan_core(text)
+
+
+def test_plan_core_marks_every_cut_and_leaves_short_sections_unmarked():
+    import anchor_ops
+
+    long_goal = "## Goal\n" + "g" * 4000
+    text = f"{long_goal}\n\n## Constraints\n" + "c" * 4000 + "\n\n## Done when\n- ok"
+    core = anchor_ops.plan_core(text)
+    assert core.count(anchor_ops.CRITIC_PLAN_CUT.strip()) == 2
+    assert core.rstrip().endswith("- ok")
+    assert anchor_ops.CRITIC_PLAN_CUT.strip() not in anchor_ops.plan_core(
+        "## Goal\ng\n\n## Done when\n- ok")
+
+
+def test_plan_sections_handle_crlf_plans():
+    import anchor_ops
+
+    text = "## Goal\r\ng\r\n\r\n## Done when\r\n- crlf-ac\r\n"
+    assert "crlf-ac" in anchor_ops.plan_core(text)
+
+
+def test_plan_excerpt_matches_on_path_boundaries_and_directories():
+    import anchor_ops
+
+    text = ("## Steps\n| 1 | edit | `x/metadata.py` | t |\n| 2 | edit | `scripts/a.py` | t |\n"
+            "| 3 | sweep | `tests/` | t |\n")
+    got = anchor_ops.plan_excerpt(text, ["scripts/a.py"])
+    assert "scripts/a.py" in got and "metadata.py" not in got
+    assert "`tests/`" not in got
+    assert "`tests/`" in anchor_ops.plan_excerpt(text, ["tests/test_a.py"])
+
+
+def test_diff_paths_reads_git_quoted_paths():
+    import anchor_ops
+
+    chunk = 'diff --git "a/docs/caf\\303\\251.md" "b/docs/caf\\303\\251.md"\n+1\n'
+    assert anchor_ops.diff_paths(chunk) == ["docs/caf\\303\\251.md"]
+
+
+def test_each_slice_gets_its_own_excerpt_and_a_smaller_plan_block_than_the_old_head():
+    import anchor_ops
+
+    text = _long_plan()
+    core = anchor_ops.plan_core(text)
+    one = anchor_ops.plan_block_for_slice(core, text, "diff --git a/scripts/foo.py b/scripts/foo.py\n")
+    two = anchor_ops.plan_block_for_slice(core, text, "diff --git a/scripts/bar.py b/scripts/bar.py\n")
+    assert "edit foo" in one and "edit bar" not in one
+    assert "edit bar" in two and "edit foo" not in two
+    assert "ACCEPTANCE-MARKER" in one and "ACCEPTANCE-MARKER" in two
+    assert len(one) < len(text[:8000]) and len(two) < len(text[:8000])
+
+
+def test_collapsed_lockfile_still_names_its_path_in_the_critic_diff():
+    import anchor_ops
+
+    diff = "diff --git a/package-lock.json b/package-lock.json\n" + "+x\n" * 50
+    got = anchor_ops.collapse_noise_diff(diff)
+    assert anchor_ops.diff_paths(got) == ["package-lock.json"]
+
+
+def test_plan_sections_track_fence_length_and_kind():
+    import anchor_ops
+
+    four = "## Goal\ng\n\n````\n## Fake\n```\n## Fake2\n````\n## Done when\n- ok\n"
+    assert list(anchor_ops._plan_sections(four)[1]) == ["goal", "done when"]
+    mixed = "## Goal\ng\n\n```\n~~~\n## Fake\n~~~\n```\n## Done when\n- ok\n"
+    assert list(anchor_ops._plan_sections(mixed)[1]) == ["goal", "done when"]
+    closer_with_text = "## Goal\ng\n```\n## Fake\n``` not-a-closer\n## Fake2\n```\n## Done when\n- ok\n"
+    assert list(anchor_ops._plan_sections(closer_with_text)[1]) == ["goal", "done when"]
+    indented = "## Goal\ng\n\n    ```\n## Done when\n- ok\n"
+    assert "done when" in anchor_ops._plan_sections(indented)[1]
+
+
+def test_unterminated_fence_cannot_hide_done_when():
+    import anchor_ops
+
+    text = "## Goal\ng\n\n## Context read\n```\nnever closed\n\n## Done when\n- UNCLOSED-AC\n"
+    assert "done when" in anchor_ops._plan_sections(text)[1]
+    assert "UNCLOSED-AC" in anchor_ops.plan_core(text + "pad\n" * 3000)
+
+
+def test_plan_core_accepts_done_when_aliases():
+    import anchor_ops
+
+    for head in ("Done-when", "Definition of done", "Done when (all)"):
+        text = f"## Goal\ng\n\n## {head}\n- ALIAS-AC\n" + "pad\n" * 3000
+        core = anchor_ops.plan_core(text)
+        assert "ALIAS-AC" in core and core != text[:8000]
+
+
+def test_diff_paths_strip_carriage_returns():
+    import anchor_ops
+
+    chunk = "diff --git a/a.py b/a.py\r\n+x\r\n"
+    assert anchor_ops.diff_paths(chunk) == ["a.py"]
+    crlf = "diff --git a/package-lock.json b/package-lock.json\r\n" + "+x\r\n" * 5
+    assert "lockfile hunks omitted" in anchor_ops.collapse_noise_diff(crlf)
+
+
+def test_plan_excerpt_basename_under_another_directory_does_not_match():
+    import anchor_ops
+
+    text = "## Steps\n| 1 | edit | `docs/__init__.py` | t |\n| 2 | edit | `__init__.py` | t |\n"
+    got = anchor_ops.plan_excerpt(text, ["scripts/__init__.py"])
+    assert "docs/__init__.py" not in got and "`__init__.py`" in got
+
+
+def test_plan_excerpt_with_hundreds_of_paths_is_fast():
+    import time
+
+    import anchor_ops
+
+    paths = [f"pkg{i}/mod{i}.py" for i in range(500)]
+    lines = "\n".join(f"| {i} | edit | `other/file{i}.py` | t |" for i in range(3000))
+    text = f"## Steps\n{lines}\n| x | edit | `pkg7/mod7.py` | t |\n"
+    t0 = time.monotonic()
+    got = anchor_ops.plan_excerpt(text, paths)
+    assert time.monotonic() - t0 < 5
+    assert "pkg7/mod7.py" in got and "other/file1.py" not in got

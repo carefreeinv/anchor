@@ -100,7 +100,15 @@ class CliError(Exception):
 
 
 class NotDelegated(Exception):
-    """Delegation did not happen; the message says why (never a silent skip)."""
+    """Delegation did not happen; the message says why (never a silent skip).
+
+    ``empty`` marks an endpoint that answered HTTP 200 with no usable text (the
+    caller may re-ask for a bare verdict); a hang or transport error is not empty.
+    """
+
+    def __init__(self, *args: object, empty: bool = False) -> None:
+        super().__init__(*args)
+        self.empty = empty
 
 
 class Passthrough(Exception):
@@ -242,6 +250,7 @@ class WorkClaimParams:
     run: bool = False
     no_finish: bool = False
     no_commit: bool = False
+    no_resume: bool = False
     tier: str | None = None
     model: str | None = None
     effort: str | None = None
@@ -724,6 +733,7 @@ def op_work_return(params: WorkSlugParams, _answers: Answers, ctx: Ctx) -> Resul
 def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Result:
     import argparse
 
+    from plan_select import lane_miss
     from work_once import pick_claim_one
 
     plans = plans_root(params.root)
@@ -754,6 +764,11 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
     if dest is None:
         res.exit_code = EXIT_NOTHING
         res.notes.append("nothing claimed (see stderr for why)")
+        miss = lane_miss(plans, params.slug) if params.slug else None
+        if miss is not None:
+            miss_ref, hint = miss
+            res.data.update(rel=miss_ref.rel, lane=miss_ref.lane, hint=hint)
+            res.notes.append(f"no matching plan to claim: {hint}")
         return res
     ref = plan_store.ref_for_path(plans, dest)
     rel = ref.rel if ref else str(dest)
@@ -771,14 +786,49 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
             res.notes.append("execute skipped: no orchestrate hook on this transport")
             res.need("execute", NEEDS_MODEL, detail)
             return res
-        from work_once import orchestrate_identity_args, orchestrate_worktree_args, plan_slug
+        from work_once import (
+            orchestrate_identity_args,
+            orchestrate_worktree_args,
+            plan_slug,
+            resume_enabled,
+            run_orchestrate_with_resume,
+        )
+        from worktree_for_agent import WorktreeError
 
         extra = orchestrate_identity_args(params)
         slug = (ref.slug if ref else None) or params.slug or plan_slug(dest)
-        extra = extra + orchestrate_worktree_args(params.root, ctx.agent_id, slug)
-        code = ctx.run_orchestrate(dest, extra)
+        try:
+            extra = extra + orchestrate_worktree_args(
+                params.root, ctx.agent_id, slug
+            )
+        except WorktreeError as exc:
+            res.exit_code = EXIT_ERROR
+            res.error = f"{exc}; plan stays in in-progress/"
+            res.need(
+                "execute",
+                NEEDS_MODEL,
+                next_command(f"anchor work {slug}", f"resume {title} once the worktree problem is fixed"),
+            )
+            return res
+        code = run_orchestrate_with_resume(
+            ctx.run_orchestrate,
+            dest,
+            extra,
+            resume=resume_enabled(bool(params.no_resume)),
+        )
         res.data["orchestrate_exit"] = code
+        from commit_prep import PARTIAL_RUN_EXIT, after_partial_run, after_run_success
+
+        wt = None
+        if "--worktree" in extra:
+            i = extra.index("--worktree")
+            if i + 1 < len(extra):
+                wt = Path(extra[i + 1])
         if code != 0:
+            if code == PARTIAL_RUN_EXIT:
+                res.notes.append(
+                    after_partial_run(wt, slug, dest, no_commit=params.no_commit)
+                )
             res.exit_code = EXIT_ERROR
             res.error = f"orchestrate.py exited {code}; plan stays in in-progress/"
             res.need(
@@ -787,13 +837,6 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
                 next_command(f"anchor work {slug}", f"resume {title}"),
             )
             return res
-        from commit_prep import after_run_success
-
-        wt = None
-        if "--worktree" in extra:
-            i = extra.index("--worktree")
-            if i + 1 < len(extra):
-                wt = Path(extra[i + 1])
         prep = after_run_success(
             wt,
             slug,
@@ -1153,6 +1196,7 @@ def op_review(params: ReviewParams, answers: Answers, ctx: Ctx) -> Result:
     else:
         _critic(params, ctx, ref, pkg, root, res)
 
+    _present_critic(ctx, res)
     try:
         return _decide(res, answers, root, plans, ref, pkg, params)
     except NeedsOperator as exc:
@@ -1161,7 +1205,10 @@ def op_review(params: ReviewParams, answers: Answers, ctx: Ctx) -> Result:
         return res
 
 
-def _decide(res: Result, answers: Answers, root: Path, plans: Path, ref, pkg, params: ReviewParams | None = None) -> Result:
+def _decide(
+    res: Result, answers: Answers, root: Path, plans: Path, ref, pkg,
+    params: ReviewParams | None = None,
+) -> Result:
     params = params or ReviewParams(root=str(root))
     if params.decision:
         choice = params.decision
@@ -1212,6 +1259,15 @@ CRITIC_DIFF_CHUNK = 8000
 CRITIC_VERIFY_CAP = 2000
 CRITIC_PRIOR_CAP = 2500
 CRITIC_PYTEST_TIMEOUT = 60.0
+CRITIC_TRUNC_RETRIES = 2
+CRITIC_TRUNC_TAIL = 1500
+CRITIC_TRUNC_DONE_CAP = 1500
+CRITIC_PLAN_HEAD_FALLBACK = 8000
+CRITIC_PLAN_HEADER_CAP = 800
+CRITIC_PLAN_GOAL_CAP = 1500
+CRITIC_PLAN_CONSTRAINTS_CAP = 2000
+CRITIC_PLAN_DONE_CAP = 3500
+CRITIC_PLAN_EXCERPT_CAP = 1500
 
 
 def diff_chunks(diff: str, limit: int = CRITIC_DIFF_CHUNK) -> list[str]:
@@ -1464,6 +1520,214 @@ def critic_instruct(
     )
 
 
+_VERDICT_HEADING = re.compile(r"^#{2,3}\s*verdict\b", re.IGNORECASE | re.MULTILINE)
+
+
+def critic_last_truncated(text: str) -> bool:
+    """True for a non-empty last-slice reply that never reached a Verdict.
+
+    Empty bodies are the thinking-off retry's job in ``delegate()``; a reply
+    with a ``## Verdict`` heading was not cut off before the verdict, even when
+    its word is unparsable.
+    """
+    if not (text or "").strip():
+        return False
+    return not _VERDICT_HEADING.search(text) and critic_verdict(text) == "UNKNOWN"
+
+
+_PLAN_SECTION = re.compile(r"(?m)^##\s+(.+?)\s*$")
+_DIFF_PATH = re.compile(r'(?m)^diff --git "?a/(.+?)"? "?b/(.+?)"?\r?$')
+# CommonMark fence: up to 3 spaces of indent, then 3+ backticks or tildes.
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+CRITIC_PLAN_CUT = "\n…[truncated]"
+# Most diff paths one slice's excerpt matcher considers (bounds the regex size).
+CRITIC_PLAN_MAX_PATHS = 200
+# Normalized headings that carry the acceptance criteria.
+_DONE_HEADINGS = ("done when", "definition of done")
+_LOCKFILE = re.compile(
+    r"(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|Cargo\.lock|"
+    r"Gemfile\.lock|composer\.lock|uv\.lock)$"
+)
+
+
+def _scan_headings(lines: list[str], not_fence: set[int]) -> tuple[list[tuple[int, str]], int]:
+    """Heading marks outside fences, and the line index of a fence left open (or -1).
+
+    A fence closes only on the same character, at least as long as the opener,
+    with nothing but whitespace after it. Lines in ``not_fence`` are plain text.
+    """
+    marks: list[tuple[int, str]] = []
+    fence = ""
+    opened = -1
+    pos = 0
+    for i, line in enumerate(lines):
+        body = line.rstrip("\r\n")
+        f = _FENCE.match(body) if i not in not_fence else None
+        if fence:
+            if f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) \
+                    and not f.group(2).strip():
+                fence = ""
+        elif f and not (f.group(1)[0] == "`" and "`" in f.group(2)):
+            fence, opened = f.group(1), i
+        else:
+            m = _PLAN_SECTION.match(body)
+            if m:
+                marks.append((pos, m.group(1).strip().lower()))
+        pos += len(line)
+    return marks, (opened if fence else -1)
+
+
+def _plan_sections(text: str) -> tuple[str, dict[str, str]]:
+    """Split plan markdown into (preamble, {lowercased heading: full section}).
+
+    A ``## `` line inside a fenced code block is content, not a heading. A fence
+    still open at EOF is treated as plain text (rescanned), so it cannot swallow
+    a later real heading such as Done when.
+    """
+    lines = text.splitlines(keepends=True)
+    not_fence: set[int] = set()
+    while True:
+        marks, open_at = _scan_headings(lines, not_fence)
+        if open_at < 0:
+            break
+        not_fence.add(open_at)
+    if not marks:
+        return text, {}
+    sections: dict[str, str] = {}
+    for i, (start, title) in enumerate(marks):
+        end = marks[i + 1][0] if i + 1 < len(marks) else len(text)
+        sections.setdefault(title, text[start:end].rstrip())
+    return text[: marks[0][0]], sections
+
+
+def _capped(section: str, cap: int) -> str:
+    return section if len(section) <= cap else section[:cap].rstrip() + CRITIC_PLAN_CUT
+
+
+def plan_core(text: str) -> str:
+    """Header + Goal + Constraints + Done when, for every critic slice.
+
+    Done when is never cut below ``CRITIC_PLAN_DONE_CAP`` and is placed last so a
+    long plan cannot push the acceptance criteria out of the prompt. A plan with
+    no Done-when heading falls back to its first 8000 chars, so criteria under
+    another heading are not silently dropped. Every cut is marked.
+    """
+    pre, secs = _plan_sections(text)
+    done = next((v for k, v in secs.items()
+                 if " ".join(k.replace("-", " ").split()).startswith(_DONE_HEADINGS)), "")
+    if not done:
+        return text[:CRITIC_PLAN_HEAD_FALLBACK]
+    cons = next((v for k, v in secs.items() if k.startswith("constraints")), "")
+    parts = [_capped(pre.strip(), CRITIC_PLAN_HEADER_CAP),
+             _capped(secs.get("goal", ""), CRITIC_PLAN_GOAL_CAP),
+             _capped(cons, CRITIC_PLAN_CONSTRAINTS_CAP),
+             _capped(done, CRITIC_PLAN_DONE_CAP)]
+    return "\n\n".join(p for p in parts if p)
+
+
+def diff_paths(chunk: str) -> list[str]:
+    """Files named in a diff slice (a hard-sliced tail may name none)."""
+    seen: list[str] = []
+    for m in _DIFF_PATH.finditer(chunk):
+        for path in (m.group(2), m.group(1)):
+            if path not in seen:
+                seen.append(path)
+    return seen
+
+
+def _path_matcher(paths: list[str]) -> re.Pattern[str]:
+    """One alternation over the slice's path, basename and directory needles.
+
+    Path needles use ``(?<![\\w.-])…(?![\\w-])``; a basename additionally must not
+    follow a ``/`` (so ``docs/__init__.py`` does not name ``scripts/__init__.py``);
+    a directory needs a trailing ``/``. Needles are escaped and built once.
+    """
+    full: set[str] = set()
+    bases: set[str] = set()
+    dirs: set[str] = set()
+    for p in paths[:CRITIC_PLAN_MAX_PATHS]:
+        full.add(p)
+        bases.add(p.rsplit("/", 1)[-1])
+        if "/" in p:
+            dirs.add(p.rsplit("/", 1)[0])
+
+    def alt(names: set[str]) -> str:
+        return "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+
+    parts = [rf"(?<![\w.-])(?:{alt(full)})(?![\w-])",
+             rf"(?<![\w./-])(?:{alt(bases)})(?![\w-])"]
+    if dirs:
+        parts.append(rf"(?<![\w.-])(?:{alt(dirs)})/(?![\w.-])")
+    return re.compile("|".join(parts))
+
+
+def plan_excerpt(text: str, paths: list[str], cap: int = CRITIC_PLAN_EXCERPT_CAP) -> str:
+    """Steps, touch-point and context lines that name one of the slice's files.
+
+    A line matches a file by path or basename on a path boundary (``a.py`` does
+    not match ``metadata.py``; a basename under another directory does not
+    match), or names the file's directory (``scripts/``, which is deliberately
+    broad: a bare ``tests/`` line reaches every tests file in the slice). At most
+    ``CRITIC_PLAN_MAX_PATHS`` paths are considered. Advisory context only: it
+    never replaces ``plan_core`` and may be empty.
+    """
+    if not paths:
+        return ""
+    matcher = _path_matcher(paths)
+    _pre, secs = _plan_sections(text)
+    out: list[str] = []
+    for key, body in secs.items():
+        if not key.startswith(("steps", "likely touch points", "context read")):
+            continue
+        for line in body.splitlines()[1:]:
+            s = line.rstrip()
+            if s.strip() and s not in out and matcher.search(s):
+                out.append(s)
+    joined = "\n".join(out)
+    if len(joined) > cap:
+        joined = joined[:cap].rsplit("\n", 1)[0] + CRITIC_PLAN_CUT
+    return joined
+
+
+def plan_block_for_slice(core: str, text: str, chunk: str) -> str:
+    excerpt = plan_excerpt(text, diff_paths(chunk))
+    if not excerpt:
+        return core
+    return f"{core}\n\nPLAN LINES THAT NAME FILES IN THIS SLICE:\n{excerpt}"
+
+
+def collapse_noise_diff(diff: str) -> str:
+    """Replace lockfile hunks with a one-line note; the file stays in CHANGED FILES."""
+    if not diff or "diff --git" not in diff:
+        return diff
+    parts = re.split(r"(?m)(?=^diff --git )", diff)
+    out: list[str] = []
+    for part in parts:
+        m = _DIFF_PATH.match(part)
+        if m and _LOCKFILE.search(m.group(2)):
+            n = part.count("\n")
+            out.append(f"diff --git a/{m.group(1)} b/{m.group(2)}\n"
+                       f"(lockfile hunks omitted from critic diff: {n} lines)\n")
+        else:
+            out.append(part)
+    return "".join(out)
+
+
+def build_truncated_verdict_user(plan_body: str, truncated: str) -> str:
+    """Succinct re-request; deliberately omits the plan/diff/template envelope."""
+    m = re.search(r"^##\s*(?:done[ -]when|definition of done)\b.*?(?=^##\s|\Z)", plan_body, re.S | re.M | re.I)
+    done = (m.group(0) if m else "")[:CRITIC_TRUNC_DONE_CAP]
+    tail = truncated.strip()[-CRITIC_TRUNC_TAIL:]
+    what = "was cut off before the verdict" if tail else "was empty"
+    ending = f"\n\nEND OF YOUR TRUNCATED REPLY:\n{tail}" if tail else ""
+    return (
+        f"Your previous critic reply {what}. Do not "
+        "repeat the review. Reply with ONLY:\n\n## Verdict\n<exactly one word: "
+        "ACCEPT or REVISE or ESCALATE>\n\nOptionally one line under ## Notes. "
+        f"Verdict the WHOLE plan.\n\n{done}{ending}"
+    )
+
+
 def build_critic_user(
     *,
     instruct: str,
@@ -1477,6 +1741,33 @@ def build_critic_user(
         f"{instruct}\n\nTEMPLATE:\n{template}\n\nPLAN:\n{plan_body}\n\n"
         f"VERIFICATION:\n{verification}\n{prior}\n\nDIFF:\n{chunk}"
     )
+
+
+def _retry_empty_slice(
+    ctx: Ctx, params: ReviewParams, user: str, first: NotDelegated, res: Result,
+    what: str,
+) -> tuple[str, str]:
+    """Re-ask an empty critic slice with ``user``; give up as not-delegated.
+
+    Each ask is a full ``delegate`` call (thinking on, then off), so one slice can
+    cost up to ``CRITIC_TRUNC_RETRIES`` x 2 x ``critic_wall_seconds``; slices and
+    passes multiply that. A slice that stays empty after the cap re-raises the
+    original error, so an empty body is never an ACCEPT.
+    """
+    for _ in range(CRITIC_TRUNC_RETRIES):
+        try:
+            name, out = _try_delegate(
+                ctx, endpoint=params.delegate or "auto", role="critic",
+                registry=params.registry, user=user,
+            )
+        except NotDelegated as exc:
+            if not exc.empty:
+                raise
+            continue
+        if (out or "").strip():
+            res.notes.append(f"critic {what} was empty; recovered by retry ({first})")
+            return name, out
+    raise first
 
 
 def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -> None:
@@ -1494,7 +1785,9 @@ def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -
         template = anchor_client.load_prompt("anchor/templates/review.md")
     except (ImportError, OSError):
         template = ""
-    plan_body = (text or "")[:8000]
+    plan_text = text or ""
+    plan_body = plan_core(plan_text)
+    diff = collapse_noise_diff(diff)
     verification = critic_verification_block(root, pkg, diff)
     pick_order = critic_pick_order_note(diff) is not None
     chunks = diff_chunks(diff)
@@ -1522,16 +1815,38 @@ def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -
                         i, len(chunks), last=last, pick_order=pick_order,
                     ),
                     template=template,
-                    plan_body=plan_body,
+                    plan_body=plan_block_for_slice(plan_body, plan_text, chunk),
                     verification=verification,
                     prior=prior,
                     chunk=chunk,
                 )
-                name, out = _try_delegate(
-                    ctx, endpoint=params.delegate or "auto", role="critic",
-                    registry=params.registry, user=user,
-                )
+                try:
+                    name, out = _try_delegate(
+                        ctx, endpoint=params.delegate or "auto", role="critic",
+                        registry=params.registry, user=user,
+                    )
+                except NotDelegated as exc:
+                    if not exc.empty:
+                        raise
+                    if last:
+                        name, out = _retry_empty_slice(
+                            ctx, params, build_truncated_verdict_user(plan_body, ""),
+                            exc, res, "last slice",
+                        )
+                    else:
+                        name, out = _retry_empty_slice(
+                            ctx, params, user, exc, res, "slice",
+                        )
                 pieces.append(out)
+            for _retry in range(CRITIC_TRUNC_RETRIES):
+                if not pieces or not critic_last_truncated(pieces[-1]):
+                    break
+                name, again = _try_delegate(
+                    ctx, endpoint=params.delegate or "auto", role="critic",
+                    registry=params.registry,
+                    user=build_truncated_verdict_user(plan_body, pieces[-1]),
+                )
+                pieces[-1] = pieces[-1].rstrip() + "\n\n" + again
             last_text = pieces[-1] if pieces else ""
             pass_verdicts.append(critic_verdict(last_text))
             if len(pieces) > 1:
@@ -1564,8 +1879,27 @@ def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -
         "chunks": len(chunks),
         "passes": pass_verdicts,
     }
-    if ctx.display is not None:
-        ctx.display(f"--- critic ({name}) ---\n{out}\n---")
+
+
+def _present_critic(ctx: Ctx, res: Result) -> None:
+    """Print critic text or skip reason before the operator survey.
+
+    Interactive ``anchor review`` asks ``Decision for …`` on stdout. The
+    critic used to land on stderr (or only in ``res.notes`` after the
+    survey when ``NotDelegated`` skipped ``display``). Same stream, before
+    ``answers.choose``.
+    """
+    if ctx.display is None:
+        return
+    critic = res.data.get("critic")
+    if isinstance(critic, dict):
+        name = critic.get("endpoint") or "auto"
+        body = critic.get("text") or ""
+        ctx.display(f"--- critic ({name}) ---\n{body}\n---")
+        return
+    skip = [n for n in res.notes if str(n).startswith("critic not delegated")]
+    if skip:
+        ctx.display("\n".join(skip))
 
 
 def _approve(res: Result, root: Path, plans: Path, ref, pkg: dict[str, Any]) -> Result:

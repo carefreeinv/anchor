@@ -10,7 +10,7 @@ sidebar_label: /work · execute plans
 
 Execute the next (or named) ready plan from **`.plans/`**. Same contract on every platform — only install paths and “no shell” adaptations differ.
 
-**Prefer the CLI for the plan loop** when `anchor` is on PATH (or `./bin/anchor`): **`anchor work`** (pick+execute; `--no-run` claims only), **`anchor review`**, **`anchor draft "<desc>"`**. Also `anchor work --list|--finish|--return`, `anchor models list|nick`, `anchor fleet-watch`, `anchor plans`. Probe **once** this session (`anchor work --help` or `--list --json`); last-known-good CLI wins over re-implementation in later turns. Unattended `python scripts/work_once.py --once --ensure-worktree --endpoint …` is the fallback when `anchor` is missing. Slash **`/work`** stays the operator-facing skill for in-session implementation; do not re-implement lane moves in chat when the CLI can do them. Missing `anchor` → `python scripts/…`, then mention [`/install-anchor`](/skills/install-anchor). Full verb contract: [Plan workflow verbs](/tooling/plan-verbs).
+**Prefer the CLI for the plan loop** when `anchor` is on PATH (or `./bin/anchor`): **`anchor work`** (pick+execute; `--no-run` claims only), **`anchor review`**, **`anchor draft "<desc>"`**. Also `anchor work --list|--finish|--return`, `anchor models list|nick`, `anchor fleet-watch`, `anchor plans`. Probe **once** this session (`anchor work --help` or `--list --json`); last-known-good CLI wins over re-implementation in later turns. Unattended `python scripts/work_once.py --once --ensure-worktree --endpoint …` is the fallback when `anchor` is missing. A **runtime CLI failure** (crash, empty `--run`, hang) files `.plans/bugs/<slug>.local.md` and falls back immediately to `work_once.py` then in-session execution — it does not wait for the operator. Idle/usage (empty queue, missing slug) does not file. Slash **`/work`** stays the operator-facing skill for in-session implementation; do not re-implement lane moves in chat when the CLI can do them. Missing `anchor` → `python scripts/…`, then mention [`/install-anchor`](/skills/install-anchor). Full verb contract: [Plan workflow verbs](/tooling/plan-verbs).
 
 | Intent | argv |
 |--------|------|
@@ -18,7 +18,7 @@ Execute the next (or named) ready plan from **`.plans/`**. Same contract on ever
 | Pick + execute | `anchor work` (default `--run`; interactive **and** headless) |
 | Named execute | `anchor work <slug>` |
 | Claim only | `anchor work --no-run` (`anchor work --no-run <slug>` when named) |
-| Finish / return | `anchor work --finish|--return <slug> --agent-id <id>` |
+| Finish / return | `anchor work --finish|--return &lt;slug&gt; --agent-id &lt;id&gt;` |
 
 To **create** a plan first, use [**`/draft`**](/skills/draft) (writes under `.plans/drafts/`; optional `--local`).
 

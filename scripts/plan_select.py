@@ -145,6 +145,10 @@ RELEASE_RE = re.compile(r"^\s*-\s*\*\*Release:\*\*\s*(\S+)", re.MULTILINE | re.I
 # ...` in prose. A bracket/paren/space means "not a slug," not "not tagged."
 _RELEASE_SLUG_SHAPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _RELEASE_NONE_TOKENS = frozenset({"none", "n/a", "-", "nil", "null"})
+# Header/detail tokens that mean "no dependencies", including a trailing
+# period (`none.`) or a bare `No` bullet that DEPENDS_BULLET_RE otherwise
+# treats as a slug. Hyphenated slugs such as `no-empty-work-…` stay slugs.
+_DEPENDS_NONE_TOKENS = frozenset({"none", "n/a", "-", "nil", "null", "no"})
 
 
 def parse_release_field(text: str) -> str | None:
@@ -302,18 +306,24 @@ def parse_title(text: str, fallback: str) -> str:
     return m.group(1).strip() if m else fallback
 
 
+def _depends_token(raw: str) -> str:
+    """Strip fences and trailing sentence punctuation from a Depends-on token."""
+    return raw.strip().strip("`").strip().rstrip(".,;:")
+
+
 def parse_depends_on(text: str) -> list[str]:
     """Parse Depends on header and optional ## Depends on detail bullets → slugs."""
     slugs: list[str] = []
     seen: set[str] = set()
 
     def _add(raw: str) -> None:
-        s = raw.strip().strip("`").strip()
-        if not s or s.lower() in {"none", "n/a", "-", "nil", "null"}:
+        s = _depends_token(raw)
+        if not s or s.lower() in _DEPENDS_NONE_TOKENS:
             return
         # header may be "slug — note" or "slug (note)"
-        s = re.split(r"\s+[—–-]\s+|\s+\(", s, maxsplit=1)[0].strip().strip("`")
-        if not s or s.lower() in {"none", "n/a"}:
+        s = re.split(r"\s+[—–-]\s+|\s+\(", s, maxsplit=1)[0]
+        s = _depends_token(s)
+        if not s or s.lower() in _DEPENDS_NONE_TOKENS:
             return
         # drop path prefixes if someone wrote features/foo
         if "/" in s:
@@ -341,6 +351,66 @@ def parse_depends_on(text: str) -> list[str]:
 def find_slug_paths(plans_root: Path, slug: str) -> list[tuple[str, Path]]:
     """Return (lane, path) for every plan file whose slug matches."""
     return [(ref.lane, ref.path) for ref in plan_store.find_slug(plans_root, slug)]
+
+
+_LANE_NEXT_VERB = {
+    REVIEW_LANE: "anchor review {slug}",
+    "drafts": "/draft --load {slug}",
+    "blocked": "unblock it by hand, then move it to bugs/ or features/",
+    "ambiguous": "clarify it by hand, then move it to bugs/ or features/",
+    "completed": "already done; nothing to work",
+    IN_PROGRESS_LANE: "no active lease for you; leave it alone or recover it explicitly",
+}
+# Live lanes outrank history so a dated completed/ copy never hides the plan a
+# human can still act on; unknown lanes sort after every listed one.
+_LANE_MISS_RANK = (
+    IN_PROGRESS_LANE,
+    REVIEW_LANE,
+    "ambiguous",
+    "blocked",
+    "drafts",
+    "completed",
+)
+
+
+def _live_lease_holder(plans_root: Path, ref: PlanRef) -> str | None:
+    """Agent id holding an unexpired lease on ``ref``; ``None`` if none or unreadable."""
+    try:
+        from plan_lease import active_lease
+
+        lease = active_lease(plans_root, ref.rel)
+    except Exception:
+        return None
+    return lease.agent_id if lease else None
+
+
+def lane_miss(plans_root: Path, slug: str) -> tuple[PlanRef, str] | None:
+    """Locate a named slug that work cannot claim, in any other lane.
+
+    Returns ``(ref, hint)`` where ``hint`` is a one-line explanation naming the
+    lane and next verb, or ``None`` when the slug exists nowhere or is still in
+    a ready lane (nothing to explain: the claim failed for another reason).
+    """
+    refs = plan_store.find_slug(plans_root, slug)
+    if not refs or any(r.lane in READY_LANES for r in refs):
+        return None
+    ref = min(
+        refs,
+        key=lambda r: _LANE_MISS_RANK.index(r.lane)
+        if r.lane in _LANE_MISS_RANK
+        else len(_LANE_MISS_RANK),
+    )
+    holder = _live_lease_holder(plans_root, ref) if ref.lane == IN_PROGRESS_LANE else None
+    if holder:
+        return ref, (
+            f"{ref.rel} is in {ref.lane}/, held by {holder} (lease active); "
+            "leave it alone"
+        )
+    verb = _LANE_NEXT_VERB.get(ref.lane, "not a ready lane")
+    hint = f"{ref.rel} is in {ref.lane}/, not a ready lane; next: " + verb.format(
+        slug=ref.slug
+    )
+    return ref, hint
 
 
 def _git_completed_evidence(project_root: Path, slug: str) -> tuple[bool, str]:

@@ -1,0 +1,987 @@
+{
+ "date": "2026-11-26",
+ "runs_per_model": 10,
+ "source": "scripts/executor_model_probe.py",
+ "models": [
+  {
+   "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+   "trials": [
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 56.53471879698918
+    },
+    {
+     "task": "edit-large",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 20.623877826001262
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 4.278482744004577
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 5.673593519983115
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 7.523059174010996
+    },
+    {
+     "task": "edit-large",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 18.074847123993095
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 4.447799824003596
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 11.321639989007963
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 30.08252968499437
+    },
+    {
+     "task": "edit-large",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 37.02794693902251
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 6.251273628004128
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 6.7278530610201415
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 30.368412723997608
+    },
+    {
+     "task": "edit-large",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 48.99888234300306
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 2.9345529830025043
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.0632532449963037
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 33.17555156099843
+    },
+    {
+     "task": "edit-large",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 15.645938344998285
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 4.502575035003247
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.951717667019693
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "escalate",
+     "seconds": 39.92540409398498
+    },
+    {
+     "task": "edit-large",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 20.79522327502491
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 5.017249166005058
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 2.5807549720047973
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 41.288813613995444
+    },
+    {
+     "task": "edit-large",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 15.681112746009603
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 6.531349908997072
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 2.9225172629812732
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 15.690157131000888
+    },
+    {
+     "task": "edit-large",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 46.49303990701446
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 20.43007642502198
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 2.4561143339960836
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 15.446689738018904
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 61.16485347598791
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 5.209583980991738
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 2.534069469984388
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 26.09075057701557
+    },
+    {
+     "task": "edit-large",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 15.905936139984988
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 9.026496084989049
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 2.4209054420061875
+    }
+   ]
+  },
+  {
+   "model": "nvidia/nemotron-3-ultra-550b-a55b",
+   "trials": [
+    {
+     "task": "new-file",
+     "ok": true,
+     "failure": null,
+     "seconds": 4.78418740601046
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 4.966090017987881
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.5171325689880177
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.477941719989758
+    },
+    {
+     "task": "new-file",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.032938070013188
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 4.401827924011741
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.822743521013763
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.3171253480250016
+    },
+    {
+     "task": "new-file",
+     "ok": true,
+     "failure": null,
+     "seconds": 4.659149568993598
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.250852315017255
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 2.9708912060013972
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 2.8907846169895492
+    },
+    {
+     "task": "new-file",
+     "ok": true,
+     "failure": null,
+     "seconds": 2.853721344989026
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 4.626264258986339
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.870615170977544
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.8368181029800326
+    },
+    {
+     "task": "new-file",
+     "ok": true,
+     "failure": null,
+     "seconds": 5.7958464339899365
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 4.458247697009938
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.7502478290116414
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 2.6743999120080844
+    },
+    {
+     "task": "new-file",
+     "ok": true,
+     "failure": null,
+     "seconds": 5.416438737011049
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 11.974081588996341
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 5.088803877995815
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 2.7021504230215214
+    },
+    {
+     "task": "new-file",
+     "ok": true,
+     "failure": null,
+     "seconds": 6.035061198985204
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 10.822520601999713
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 9.55683190698619
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 6.000562647008337
+    },
+    {
+     "task": "new-file",
+     "ok": true,
+     "failure": null,
+     "seconds": 5.685125941992737
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 6.8770489240123425
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 2.675765159976436
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.9588711879914626
+    },
+    {
+     "task": "new-file",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.626981132023502
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 10.429071588994702
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.2154828690108843
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.8507554180105217
+    },
+    {
+     "task": "new-file",
+     "ok": true,
+     "failure": null,
+     "seconds": 6.006046011985745
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 9.33417389402166
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.469282711012056
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 3.173643241985701
+    }
+   ]
+  },
+  {
+   "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+   "trials": [
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 4.7558494030090515
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 63.46252777898917
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 6.2839994539972395
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 56.65421249301289
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 12.692426886991598
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 60.29280474601546
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 21.731268039991846
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 11.368172157992376
+    },
+    {
+     "task": "new-file",
+     "ok": true,
+     "failure": null,
+     "seconds": 11.035442874999717
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 15.5383836189867
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 65.21963780801161
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 12.368365030997666
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 10.737793514010264
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 66.81996463701944
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 9.783578047994524
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 22.423407889989903
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 5.588796775002265
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 5.614318651991198
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 5.624099258973729
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 26.250678062991938
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 57.74896876901039
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 21.8084518169926
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 8.139324914984172
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 6.223104324977612
+    },
+    {
+     "task": "new-file",
+     "ok": true,
+     "failure": null,
+     "seconds": 5.77595260401722
+    },
+    {
+     "task": "edit-large",
+     "ok": false,
+     "failure": "mismatch",
+     "seconds": 37.482756405021064
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 4.706410784012405
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 14.675287685997318
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 17.31839390701498
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 20.348926506005228
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 10.016393788013374
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 6.893559991003713
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 5.867215019010473
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 17.78126603999408
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 4.675152765004896
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 14.952180712018162
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 5.9697349359921645
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 4.071220215992071
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 7.431402090005577
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 9.176151419000234
+    }
+   ]
+  },
+  {
+   "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+   "trials": [
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 24.27462717599701
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 98.34606199001428
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 26.901006434985902
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 22.82357405597577
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 37.556090245983796
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 48.69486901498749
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 13.980641712987563
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 17.751266908016987
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 24.29605254001217
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 17.719693188002566
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 21.386824857996544
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 13.130904480989557
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 14.520807672990486
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 51.567836394009646
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 18.271039857994765
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 19.550909783982206
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 12.136099233990535
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 29.15890811299323
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 20.099511000997154
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 24.333978963986738
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 15.288583320012549
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 65.59909085801337
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 18.049157062981976
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 5.961791701003676
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 8.635149628011277
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 52.59849960601423
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 8.934353274002206
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 23.57338385199546
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 8.778703313000733
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 31.35155491900514
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 7.1582929019932635
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 13.403331701993011
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 18.198632398998598
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 20.988529440015554
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 25.155760127992835
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 15.579210265015718
+    },
+    {
+     "task": "new-file",
+     "ok": false,
+     "failure": "explore-only",
+     "seconds": 17.004415805015014
+    },
+    {
+     "task": "edit-large",
+     "ok": true,
+     "failure": null,
+     "seconds": 30.760384539986262
+    },
+    {
+     "task": "critic-defect",
+     "ok": true,
+     "failure": null,
+     "seconds": 11.559043307992397
+    },
+    {
+     "task": "critic-clean",
+     "ok": true,
+     "failure": null,
+     "seconds": 32.60197644302389
+    }
+   ]
+  }
+ ]
+}

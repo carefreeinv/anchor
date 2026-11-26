@@ -2,6 +2,10 @@
 # Tracked plans use <slug>.md (no .local). See README.md.
 **/*.local.md
 
+# Local-only files inside a plan folder (.plans/<lane>/<slug>/var/), whatever
+# the project's root .gitignore says about var/.
+*/*/var/
+
 # Plan claim leases (required ownership of in-progress plans; local coordination
 # state, not tracked). Written atomically with the move into in-progress/.
 .leases/

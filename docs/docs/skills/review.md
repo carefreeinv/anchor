@@ -21,12 +21,18 @@ This is **not** free-form “code review any PR.” Ad-hoc diffs belong to the
 platform’s code-review tools. `/review` owns **`review-needed/`** sign-off and
 the empty-queue **dev → main** gate. CLI: **`anchor review`** picks the top
 `review-needed/` plan and runs the critic (headless too). `anchor review <slug>`
-names one. `--list` lists. `--no-delegate` skips. Empty queue with integration
+names one. Interactive non-JSON review prints the critic (or `critic not
+delegated: …`) on stdout before `Decision for …`. `--list` lists. `--no-delegate`
+skips the chat (still prints the skip line before the survey). Empty queue with integration
 ahead of mainline: exit 2 names **`anchor review --promote`** (operator required;
 never auto-promote). Probe once this session (`anchor review --help`);
 last-known-good CLI wins over re-implementing the critic in chat. When the CLI
 owns the critic this session, that is the **only** AI pass — do not also spawn a
-Grok/Claude reviewer unless the operator asks for a second opinion. Survey and
+Grok/Claude reviewer unless the operator asks for a second opinion. If that CLI
+critic **fails at runtime** (empty body, hang, crash, critic not delegated), the
+skill files `.plans/bugs/<slug>.local.md` and falls back immediately to a harness
+reviewer — it does not wait for the operator to say “do it yourself.” Idle/usage
+(empty queue, missing slug) does not file. Survey and
 merge stay in the skill. Dual ACCEPT is not a merge gate.
 
 | Intent | argv |
@@ -50,7 +56,7 @@ merge stay in the skill. Dual ACCEPT is not a merge gate.
 
 | Invocation | Behavior |
 |------------|----------|
-| `/review` | On `main`/`dev` with both a queue **and** `dev` ahead of `main`: asks which to review. Else **batch mode if 2+ eligible plans are queued** (the default), plan mode for a single plan; else promotion mode if `dev` ahead of `main` |
+| `/review` | With a non-empty queue (any branch, even if `dev` is also ahead of `main`): no ask — **batch mode if 2+ eligible plans are queued** (the default), plan mode for a single plan; empty queue: promotion mode if `dev` ahead of `main`. Use `--promote` to review `dev` instead of a queued plan |
 | `/review <slug>` | Session for that plan only (must be under `review-needed/`) |
 | `/review --list` | Inventory queue + ahead-of-mainline advisory; no merge |
 | `/review --skip-ai` | Evidence + survey only (still one decision) |
@@ -114,15 +120,16 @@ select → checkout (if safe) → evidence + optional launch
 
 Human-assisted only. **Never** move to `completed/` or open a PR on critic **REVISE**. The autonomous critic loop (work → review → review → PR) lives in [`/work`](/skills/work), not here.
 
-1. **Select** — run from `main`/`dev` while a review queue coexists with an
-   unpromoted `dev`, the skill first asks whether to review `dev` for promotion
-   or pick a feature branch from the queue. Otherwise the bare pick uses
+1. **Select** — with a non-empty review queue, bare `/review` goes straight to
+   plan review (no promotion-vs-feature ask), even from `main`/`dev` with an
+   unpromoted `dev`; `/review --promote` reviews `dev` instead. The bare pick uses
    Priority → Value → oldest mtime → filename.
 2. **Checkout** — `feature/<slug>` only when the tree is clean (or after confirm);
    dirty trees get a worktree offer, not a silent switch.
 3. **Launch** — low-risk local servers only; confirm Docker/migrations/deploy.
 4. **AI critic** — **one** engine: `anchor review` when the CLI is configured
-   this session; otherwise a fresh harness subagent. Format from
+   this session; otherwise a fresh harness subagent (also the fallback after a
+   CLI runtime failure, once a bug plan is filed). Format from
    `templates/review.md` (ACCEPT | REVISE | ESCALATE). **Advisory** for merges
    and human lane moves. Autonomous `/work` treats **ACCEPT** as a hard gate for
    archive-on-branch + PR.
