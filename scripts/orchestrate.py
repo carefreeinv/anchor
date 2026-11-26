@@ -931,6 +931,15 @@ def _fit_refuse_or_escalate(ep, plan: str, fleet):
     )
 
 
+# Added to every executor prompt when a resume follows an explore-only run: an
+# identical retry would repeat the same miss.
+NO_TOOLS_RETRY_NOTE = (
+    "RETRY NOTE: the previous run ended with explore-only replies and no patch. "
+    "You have no tools: you cannot run commands or open files. Answer with a "
+    "patch built from the text in this prompt, or name the file you are missing."
+)
+
+
 def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                  hold_on_fail: bool, insist: bool = False,
                  scope: ScopeConfig | None = None,
@@ -938,7 +947,8 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                  task_slug: str | None = None,
                  outcome_sink: dict | None = None,
                  transcript_root: Path | None = None,
-                 worktree: Path | None = None) -> dict:
+                 worktree: Path | None = None,
+                 retry_note: str = "") -> dict:
     if task_touches_denied_plans(task) and not insist:
         msg = (
             "EXECUTOR write-deny: task Touches `.plans/**`; escalate before chat"
@@ -1022,6 +1032,8 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
         prompt = f"PLAN (context only):\n{plan}\n\nYOUR SINGLE TASK:\n{task}"
         if tree is not None:
             prompt += f"\n\n{EDIT_FORMAT}"
+        if retry_note:
+            prompt += f"\n\n{retry_note}"
         if history:
             prompt += f"\n\nPREVIOUS ATTEMPT FAILED. Verbatim failure output:\n{history[-1]}"
         if escalation_suffix:
@@ -1294,7 +1306,8 @@ def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: s
                                max_respawns: int = MAX_RESPAWNS,
                                events: list[dict] | None = None,
                                transcript_root: Path | None = None,
-                               worktree: Path | None = None) -> dict:
+                               worktree: Path | None = None,
+                               retry_note: str = "") -> dict:
     """Run one task, respawning fresh contexts from handoffs up to the cap.
 
     Each continuation is a *new* context seeded with the handoff — never a longer
@@ -1317,7 +1330,7 @@ def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: s
             spec, plan, fleet, verify_cmd, hold_on_fail, insist, scope,
             metrics_ledger=metrics_ledger, task_slug=task_slug,
             outcome_sink=outcome_sink, transcript_root=transcript_root,
-            worktree=worktree,
+            worktree=worktree, retry_note=retry_note,
         )
         if result["status"] != "handoff":
             if windows:
@@ -1462,6 +1475,12 @@ def main() -> None:
         help="first executor try (named registry row). Remaining healthy "
              "executor-role endpoints are failover unless --no-failover. "
              "Does not pin planner/critic.",
+    )
+    ap.add_argument(
+        "--no-tools-retry",
+        action="store_true",
+        help="tell the executor it has no tools and must answer with a patch "
+             "(anchor work adds this when resuming after an explore-only run)",
     )
     ap.add_argument(
         "--no-failover",
@@ -1616,6 +1635,7 @@ def main() -> None:
                 metrics_ledger=metrics_ledger, task_slug=task_slug,
                 outcome_sink=outcome_sink, max_respawns=args.max_respawns, events=events,
                 transcript_root=transcript_root, worktree=root,
+                retry_note=NO_TOOLS_RETRY_NOTE if args.no_tools_retry else "",
             )
             if r.get("status") == "human-report":
                 report_path = write_human_report(

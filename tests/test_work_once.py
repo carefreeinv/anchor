@@ -969,20 +969,39 @@ def _explore_only_payload() -> dict:
     ]}
 
 
-def test_resume_loop_stops_after_two_explore_only_runs(tmp_path):
+def test_resume_loop_uses_full_cap_on_explore_only_and_adds_retry_note(tmp_path):
     dest = tmp_path / "plan.md"
     dest.write_text("# p\n", encoding="utf-8")
-    calls: list[int] = []
+    noted: list[bool] = []
 
     def fake(_dest, extra):
-        calls.append(1)
+        noted.append("--no-tools-retry" in extra)
         _write_out(extra, _explore_only_payload())
         return 2
 
     code = work_once.run_orchestrate_with_resume(
         fake, dest, [], resume=True, out_dir=tmp_path / "runs"
     )
-    assert code == 2 and len(calls) == 2
+    assert code == 2 and noted == [False, True, True, True, True]
+
+
+def test_resume_retry_note_stays_after_explore_only_and_success_stops(tmp_path):
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    seq = [(2, _fmt_payload()), (2, _explore_only_payload()), (2, _fmt_payload()),
+           (0, {"results": [{"status": "ok"}]})]
+    noted: list[bool] = []
+
+    def fake(_dest, extra):
+        code, payload = seq[len(noted)]
+        noted.append("--no-tools-retry" in extra)
+        _write_out(extra, payload)
+        return code
+
+    code = work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=True, out_dir=tmp_path / "runs"
+    )
+    assert code == 0 and noted == [False, False, True, True]
 
 
 def test_resume_loop_does_not_retry_failed_scope(tmp_path):

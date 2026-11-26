@@ -383,8 +383,8 @@ _EXPLORE_ONLY_MARK = "NOOP: explore-only"
 def _is_explore_only_run(payload: dict | None) -> bool:
     """True when every task in the run ended on the explore-only NOOP.
 
-    The executor fails closed on that reply because a retry gets the same
-    checklist; resuming the whole run repeats the same miss.
+    The executor fails closed on that reply, so a later resume has to tell it
+    something new: an identical prompt repeats the same miss.
     """
     results = list((payload or {}).get("results") or [])
     return bool(results) and all(
@@ -424,7 +424,10 @@ def run_orchestrate_with_resume(
     cap: int = RESUME_CAP,
     out_dir: Path | None = None,
 ) -> int:
-    """Call ``run_fn`` up to ``cap`` times on the same remote-give-up class."""
+    """Call ``run_fn`` up to ``cap`` times on the same remote-give-up class.
+
+    Every resume after an explore-only run passes ``--no-tools-retry``.
+    """
     extra = _strip_out(list(extra or []))
     if not resume or cap <= 1:
         return int(run_fn(dest, extra))
@@ -434,10 +437,12 @@ def run_orchestrate_with_resume(
     attempt_dir.mkdir(parents=True, exist_ok=True)
     last_code = 2
     first_class: str | None = None
-    prev_explore_only = False
+    explored = False
     for i in range(cap):
         out_path = attempt_dir / f"orchestration_run.resume-{i + 1}.json"
         extra_i = extra + ["--out", str(out_path)]
+        if explored:
+            extra_i.append("--no-tools-retry")
         last_code = int(run_fn(dest, extra_i))
         payload = load_run_json(out_path) if out_path.is_file() else None
         klass = classify_orchestrate_run(payload, exit_code=last_code)
@@ -449,14 +454,7 @@ def run_orchestrate_with_resume(
             first_class = klass
         elif klass != first_class:
             return last_code
-        explore_only = _is_explore_only_run(payload)
-        if explore_only and prev_explore_only:
-            print(
-                "[work] explore-only replies twice running; not resuming again",
-                file=sys.stderr,
-            )
-            return last_code
-        prev_explore_only = explore_only
+        explored = explored or _is_explore_only_run(payload)
         if i + 1 < cap:
             print(
                 f"[work] remote give-up; resume {i + 2}/{cap}",

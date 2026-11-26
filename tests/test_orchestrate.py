@@ -1799,3 +1799,27 @@ def test_noop_retry_mentions_fence_and_unified_diff():
     src = inspect.getsource(orchestrate.execute_task)
     assert "unified diff" in src
     assert "whole-file fence" in src
+
+
+@pytest.mark.parametrize("flag", [(), ("--no-tools-retry",)])
+def test_main_no_tools_retry_adds_note_to_executor_prompt(monkeypatch, git_repo, flag):
+    import orchestrate
+
+    class Recording(FakeEndpoint):
+        def __init__(self):
+            super().__init__([PLAN_TEXT, GOOD_OUTPUT, "review: ok"])
+            self.prompts: list[str] = []
+
+        def chat(self, messages, **kwargs):
+            self.prompts.append(messages[-1]["content"])
+            return super().chat(messages, **kwargs)
+
+    fleet = FakeFleet([])
+    fleet.ep = Recording()
+    _run_main(monkeypatch, git_repo, fleet, flag)
+    with pytest.raises(SystemExit):
+        orchestrate.main()
+
+    executor = [p for p in fleet.ep.prompts if "YOUR SINGLE TASK" in p]
+    assert executor
+    assert all((orchestrate.NO_TOOLS_RETRY_NOTE in p) is bool(flag) for p in executor)
