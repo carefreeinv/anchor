@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from commit_prep import PARTIAL_COMMIT_PREFIX
 from orchestrate import (
@@ -1910,3 +1912,90 @@ def test_excerpt_fills_the_budget_inside_an_oversized_definition():
     assert "step_25 = 'explore-only'" in got
     assert "    step_0 = 0\n    step_1 = 1\n" in got
     assert len(got) < 600
+
+
+def test_definition_spans_match_ast_on_every_tracked_python_file():
+    import ast
+    import subprocess
+
+    from orchestrate import _definition_spans
+
+    root = Path(__file__).resolve().parents[1]
+    tracked = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "*.py"],
+        capture_output=True, text=True, check=True,
+    ).stdout.split()
+    assert tracked
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    for rel in tracked:
+        lines = (root / rel).read_text(encoding="utf-8").splitlines()
+        want: dict[str, list[tuple[int, int]]] = {}
+        for node in ast.walk(ast.parse("\n".join(lines))):
+            if isinstance(node, defs):
+                first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+                want.setdefault(node.name, []).append((first - 1, node.end_lineno))
+        got = sorted((lo, hi) for lo, _, hi in _definition_spans(lines, list(want)))
+        assert got == sorted(span for spans in want.values() for span in spans), rel
+
+
+@pytest.mark.parametrize("tail", ["", "    def broken(:\n"], ids=["parsed", "text-fallback"])
+@pytest.mark.parametrize(
+    "source",
+    [
+        'def target(): return 1\n',
+        'def target(\n    a="(",  # ]\n) -> str:\n    return a\n',
+        'def target():\n    text = """\nflush left\n"""\n# dedented comment\n    return text\n',
+    ],
+    ids=["one-line", "bracket-in-string", "dedented-text"],
+)
+def test_definition_span_ends_with_the_definition(source, tail):
+    from orchestrate import _definition_spans
+
+    lines = (source + "\n\nOTHER = [\n    1,\n]\nif OTHER:\n    pass\n" + tail).splitlines()
+
+    [(lo, _, hi)] = _definition_spans(lines, ["target"])
+
+    assert (lo, hi) == (0, len(source.splitlines()))
+
+
+def test_excerpt_shows_a_task_term_outside_a_large_named_definition():
+    from orchestrate import excerpt_context_file
+
+    big = "class Big:\n"
+    while len(big) < 7_950:
+        big += f"    field_{len(big):05} = 0\n"
+    text = big + "\n" + "Z = 0\n" * 300 + "LIMIT_VALUE = 5\n" + "Z = 0\n" * 50
+    assert len(big) < 8_000
+
+    got = excerpt_context_file(
+        text, "Change `LIMIT_VALUE` on `Big` to 6", ["Big"], budget=8_000, head_fallback=True,
+    )
+
+    assert "LIMIT_VALUE = 5" in got
+    assert "class Big:" in got
+
+
+def test_touch_symbols_ignore_call_arguments():
+    from orchestrate import parse_plan_context_symbols
+
+    plan = "## Likely touch points\n- `a.py: run(task, plan=f(x, y)), stop()`\n"
+
+    assert parse_plan_context_symbols(plan) == {"a.py": ["run", "stop"]}
+
+
+@pytest.mark.parametrize("head_fallback", [True, False])
+def test_excerpt_shows_the_named_method_of_the_named_class(head_fallback):
+    from orchestrate import excerpt_context_file
+
+    def cls(name):
+        return f"class {name}:\n    def go(self):\n        return '{name}'\n\n"
+
+    text = "V = 0\n" * 200 + cls("Other") + "V = 0\n" * 200 + cls("Wanted") + "V = 0\n" * 200
+
+    got = excerpt_context_file(
+        text, "fix it", ["Wanted.go"], budget=200, head_fallback=head_fallback,
+    )
+
+    assert "return 'Wanted'" in got
+    assert "return 'Other'" not in got
+

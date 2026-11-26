@@ -39,7 +39,10 @@ Newest first.
 ### Fixed
 
 - **Executors are shown the functions a plan names.** `## Likely touch points` entries such as `path.py: first(), second()` now count every symbol, and a large file's excerpt keeps a named Python definition whole when it fits. A longer one is shown by its signature, the lines that use the task's hyphenated words, and as much more as fits.
+  `Class.method` shows that class's method, and a quarter of the excerpt is
+  first held for lines using the task's own terms.
 - **A refused hunk says why.** The `hunk context mismatch` message, which the retry prompt carries, now names a copied excerpt marker, the first line missing from the file with its closest match, or lines that are not consecutive.
+  It also says when a hunk's old lines are missing or all blank.
 - **A refused executor reply no longer leaves some files changed.** Every file is checked and patched before any is written. A reply is also refused when two paths name the same file, a parent is a file, a target is a directory, or a file is not UTF-8.
 - **Executor replies are checked against the file a path resolves to.** Replies can no longer write under `.git/`, and a symlink no longer gets around the `.plans/` or task-spec write blocks.
 - **`anchor work --run` uses all 5 resumes on explore-only give-ups.** It no longer stops after two explore-only runs in a row. Once a run ends with every task on an explore-only reply, later resumes pass the new `orchestrate.py --no-tools-retry` flag, which tells the executor it has no tools and must answer with a patch or name the missing file. Each extra resume spends executor quota; `--no-resume` or `ANCHOR_WORK_RESUME=0` still gives one attempt.

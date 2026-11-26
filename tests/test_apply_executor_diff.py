@@ -613,3 +613,20 @@ def test_mismatch_says_why(tmp_path: Path, old, message):
 
     with pytest.raises(ApplyError, match=message):
         apply_reply(f"--- a/f.py\n+++ b/f.py\n@@ -1 +1 @@\n{hunk}+new\n", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("expected", "reason"),
+    [
+        (["", ""], "all blank"),
+        ([], "past the end of the file"),
+    ],
+)
+def test_mismatch_reason_for_hunks_that_cannot_be_searched(expected, reason):
+    from apply_executor_diff import ApplyError, _locate_hunk
+
+    with pytest.raises(ApplyError, match=reason) as err:
+        _locate_hunk(["a", "", "", "b"], expected, 9, "p")
+
+    assert "consecutive" not in str(err.value)
+

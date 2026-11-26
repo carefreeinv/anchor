@@ -28,11 +28,13 @@ the planner as a decomposition error rather than respawned again.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import subprocess
 import sys
 import time
+import warnings
 from pathlib import Path
 
 import plan_store
@@ -511,8 +513,11 @@ def parse_plan_context_symbols(plan: str) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for raw in re.findall(r"`([^`\n]+:[^`\n]+)`", body):
         path, _, syms = raw.partition(":")
+        nested = 1
+        while nested:  # drop `(args)`, whose commas would read as more symbols
+            syms, nested = re.subn(r"\([^()]*\)", "", syms)
         for sym in syms.split(","):  # `path: first(), second()`
-            sym = sym.strip().rstrip("()").strip()
+            sym = sym.strip()
             if sym and re.fullmatch(r"[\w.]+", sym):
                 out.setdefault(_norm_rel(path.strip()), []).append(sym)
     return out
@@ -539,35 +544,132 @@ def _task_terms(task: str, symbols: list[str]) -> list[str]:
     return out
 
 
+_PY_TOKEN_RE = re.compile(
+    r""" \"\"\" | ''' | "(?:\\.|[^"\\])*" | '(?:\\.|[^'\\])*' | \# """, re.VERBOSE,
+)
+
+
+def _strip_py_line(line: str, quote: str = "") -> tuple[str, str]:
+    """``line`` without strings and comments, plus the triple quote still open after it."""
+    code, pos = "", 0
+    while True:
+        if quote:
+            at = line.find(quote, pos)
+            if at < 0:
+                return code, quote
+            pos, quote = at + len(quote), ""
+        m = _PY_TOKEN_RE.search(line, pos)
+        if not m:
+            return code + line[pos:], ""
+        code += line[pos:m.start()]
+        if m.group() == "#":
+            return code, ""
+        code += '""'
+        pos = m.end()
+        if m.group() in ('"""', "'''"):
+            quote = m.group()
+
+
+def _scanned_span(lines: list[str], start: int, indent: int) -> tuple[int, int]:
+    """``(signature_end, end)`` of the definition at ``start``, for text ``ast`` rejects."""
+    sig_end, depth, quote, one_line = start, 0, "", False
+    found = False
+    while sig_end < len(lines) and not found:
+        code, quote = _strip_py_line(lines[sig_end], quote)
+        sig_end += 1
+        for i, char in enumerate(code):
+            depth += (char in "([{") - (char in ")]}")
+            if char == ":" and depth <= 0:
+                found, one_line = True, bool(code[i + 1:].strip())
+                break
+    end = sig_end
+    if one_line:
+        return sig_end, end
+    for j in range(sig_end, len(lines)):
+        in_string = bool(quote)
+        code, quote = _strip_py_line(lines[j], quote)
+        deeper = len(lines[j]) - len(lines[j].lstrip()) > indent
+        if in_string or (lines[j].strip() and deeper):
+            end = j + 1
+        elif code.strip():
+            break
+    return sig_end, end
+
+
+def _parsed_definitions(lines: list[str]) -> list[tuple[str, ast.AST]] | None:
+    """``(qualified name, node)`` for every definition, or None if ``ast`` rejects the text."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse("\n".join(lines))
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    found: list[tuple[str, ast.AST]] = []
+    stack: list[tuple[str, ast.AST]] = [("", tree)]
+    while stack:
+        outer, node = stack.pop()
+        if isinstance(node, kinds):
+            outer = f"{outer}.{node.name}" if outer else node.name
+            found.append((outer, node))
+        stack += [(outer, child) for child in ast.iter_child_nodes(node)]
+    return found
+
+
+def _parsed_spans(
+    lines: list[str], found: list[tuple[str, ast.AST]], symbol: str,
+) -> list[tuple[int, int, int]]:
+    """Spans of ``symbol`` among the parsed definitions.
+
+    ``Class.method`` means that class's method. A dotted prefix that names no
+    enclosing definition (a module, say) falls back to the last name.
+    """
+    last = symbol.rsplit(".", 1)[-1]
+    picked = [n for q, n in found if q == symbol or q.endswith(f".{symbol}")]
+    if not picked and not any(q.split(".")[-1] == symbol.split(".")[0] for q, _ in found):
+        picked = [n for _, n in found if n.name == last]
+    spans = []
+    for node in sorted(picked, key=lambda n: n.lineno):
+        start = min([node.lineno, *(d.lineno for d in node.decorator_list)]) - 1
+        body = node.body[0]
+        shared = lines[body.lineno - 1].encode()[:body.col_offset].strip()
+        sig_end = body.lineno if shared else body.lineno - 1
+        spans.append((start, sig_end, node.end_lineno))
+    return spans
+
+
 def _definition_spans(lines: list[str], symbols: list[str]) -> list[tuple[int, int, int]]:
     """``(start, signature_end, end)`` line spans of Python ``def``/``class`` symbols."""
     spans: list[tuple[int, int, int]] = []
+    found = _parsed_definitions(lines) if symbols else None
     for sym in symbols:
+        if found is not None:
+            spans += _parsed_spans(lines, found, sym)
+            continue
         name = re.escape(sym.rsplit(".", 1)[-1])
         opening = re.compile(rf"^(\s*)(?:async\s+)?(?:def|class)\s+{name}\b")
         for start, line in enumerate(lines):
             m = opening.match(line)
             if not m:
                 continue
-            indent = len(m.group(1))
-            sig_end, depth = start, 0
-            while sig_end < len(lines):
-                code = lines[sig_end].split("#", 1)[0].rstrip()
-                depth += sum(code.count(c) for c in "([{") - sum(code.count(c) for c in ")]}")
-                sig_end += 1
-                if depth <= 0 and code.endswith(":"):
-                    break
-            end = sig_end
-            for j in range(sig_end, len(lines)):
-                if not lines[j].strip():
-                    continue
-                if len(lines[j]) - len(lines[j].lstrip()) <= indent:
-                    break
-                end = j + 1
+            sig_end, end = _scanned_span(lines, start, len(m.group(1)))
             while start and lines[start - 1].startswith(m.group(1) + "@"):
                 start -= 1
             spans.append((start, sig_end, end))
     return spans
+
+
+def _term_windows(
+    lines: list[str], terms: list[str], radius: int,
+) -> list[tuple[int, int, int, int]]:
+    """``(-terms_covered, hit, lo, hi)`` around each line that mentions a term."""
+    windows = []
+    for i, line in enumerate(lines):
+        if any(t in line for t in terms):
+            lo, hi = max(0, i - radius), min(len(lines), i + radius + 1)
+            covered = sum(any(t in ln for ln in lines[lo:hi]) for t in terms)
+            windows.append((-covered, i, lo, hi))
+    return windows
 
 
 def excerpt_context_file(
@@ -579,6 +681,8 @@ def excerpt_context_file(
 
     A named symbol defined in the file is kept whole when it fits the budget (its
     signature at least), since a model shown part of a function invents the rest.
+    A quarter of the budget is first held for lines using the task's own terms, so
+    a large definition cannot hide them.
     Windows of ``radius`` lines around lines that mention a task term are ranked
     by how many distinct terms they cover and kept, best first, until ``budget``
     chars; gaps are marked. A file already within budget, or one no term matches,
@@ -592,7 +696,7 @@ def excerpt_context_file(
     lines = text.splitlines()
     hits = [i for i, ln in enumerate(lines) if any(t in ln for t in terms)]
     spans = _definition_spans(lines, symbols or [])
-    if not hits:
+    if not hits and not spans:
         if not head_fallback:
             return text
         kept, used = [], 0
@@ -605,16 +709,36 @@ def excerpt_context_file(
             return text[:budget] + f"\n... [truncated {len(text) - budget} chars]\n"
         rest = len(lines) - len(kept)
         return "\n".join(kept) + f"\n... [{rest} lines omitted]\n"
-    windows = []
-    for i in hits:
-        lo, hi = max(0, i - radius), min(len(lines), i + radius + 1)
-        covered = {t for t in terms if any(t in ln for ln in lines[lo:hi])}
-        windows.append((-len(covered), i, lo, hi))
+    windows = _term_windows(lines, terms, radius)
     keep: set[int] = set()
     used = 0
-    # Every signature first, then whole definitions, smallest first.
-    named = [(lo, sig_end) for lo, sig_end, _ in spans]
-    named += sorted(((lo, hi) for lo, _, hi in spans), key=lambda s: s[1] - s[0])
+
+    def take(lo: int, hi: int, limit: int) -> bool:
+        nonlocal used
+        fresh = [j for j in range(lo, hi) if j not in keep]
+        cost = sum(len(lines[j]) + 1 for j in fresh)
+        if used + cost > limit:
+            return False
+        keep.update(fresh)
+        used += cost
+        return True
+
+    # Every signature first.
+    for lo, sig_end, _ in spans:
+        take(lo, sig_end, budget)
+    # Then the task's own terms (not the symbol names), rarest first, in a reserve.
+    names = {part for s in symbols or [] for part in (s, s.rsplit(".", 1)[-1])}
+    own = [t for t in _task_terms(task, []) if t.rstrip("()") not in names]
+    count = {t: sum(t in ln for ln in lines) for t in own}
+    reserve = used + budget // 4
+    for _, i, lo, hi in sorted(
+        _term_windows(lines, own, radius),
+        key=lambda w: (min(count[t] for t in own if t in lines[w[1]]), w[0], w[1]),
+    ):
+        if not take(lo, hi, min(reserve, budget)):
+            take(i, i + 1, min(reserve, budget))
+    # Then whole definitions, smallest first.
+    named = sorted(((lo, hi) for lo, _, hi in spans), key=lambda s: s[1] - s[0])
     # Inside a named definition, lines using a hyphenated task word ("explore-only").
     words = re.findall(r"\b[a-z]+(?:-[a-z]+)+\b", task)
     inside = [
@@ -625,14 +749,9 @@ def excerpt_context_file(
     # Budget left over goes to the start of a definition too long to keep whole.
     rest = [(j, j + 1) for lo, _, hi in spans for j in range(lo, hi)]
     for lo, hi in named + inside + [(lo, hi) for _, _, lo, hi in sorted(windows)] + rest:
-        fresh = [j for j in range(lo, hi) if j not in keep]
-        cost = sum(len(lines[j]) + 1 for j in fresh)
-        if used + cost > budget:
-            continue
-        keep.update(fresh)
-        used += cost
+        take(lo, hi, budget)
     if not keep:
-        j = min(hits)
+        j = min(hits or [lo for lo, _, _ in spans])
         keep = {j}
     out: list[str] = []
     prev = -1

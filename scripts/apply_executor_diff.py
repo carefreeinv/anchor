@@ -374,6 +374,13 @@ def _quote(line: str, start: int = 0) -> str:
 
 def _why_no_match(body: list[str], expected: list[str]) -> str:
     """What stops the old lines of a hunk from being found, for the retry prompt."""
+    if not expected:
+        return "it has no old lines and its position is past the end of the file"
+    if not any(line.strip() for line in expected):
+        return (
+            f"its {len(expected)} old lines are all blank and do not match at the stated "
+            f"line, so they cannot locate it; include a non-blank line"
+        )
     for line in expected:
         if _GAP_MARKER_RE.match(line.strip()) and line not in body:
             return (
@@ -391,7 +398,7 @@ def _why_no_match(body: list[str], expected: list[str]) -> str:
             return f"{reason}{_quote(line, at)}; the closest line is {_quote(close[0], at)}"
     return (
         f"all {len(expected)} old lines occur in the file, but not as one consecutive "
-        f"block starting {_quote(expected[0] if expected else '')}"
+        f"block starting {_quote(expected[0])}"
     )
 
 
