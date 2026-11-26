@@ -817,7 +817,18 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
             resume=resume_enabled(bool(params.no_resume)),
         )
         res.data["orchestrate_exit"] = code
+        from commit_prep import PARTIAL_RUN_EXIT, after_partial_run, after_run_success
+
+        wt = None
+        if "--worktree" in extra:
+            i = extra.index("--worktree")
+            if i + 1 < len(extra):
+                wt = Path(extra[i + 1])
         if code != 0:
+            if code == PARTIAL_RUN_EXIT:
+                res.notes.append(
+                    after_partial_run(wt, slug, dest, no_commit=params.no_commit)
+                )
             res.exit_code = EXIT_ERROR
             res.error = f"orchestrate.py exited {code}; plan stays in in-progress/"
             res.need(
@@ -826,13 +837,6 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
                 next_command(f"anchor work {slug}", f"resume {title}"),
             )
             return res
-        from commit_prep import after_run_success
-
-        wt = None
-        if "--worktree" in extra:
-            i = extra.index("--worktree")
-            if i + 1 < len(extra):
-                wt = Path(extra[i + 1])
         prep = after_run_success(
             wt,
             slug,

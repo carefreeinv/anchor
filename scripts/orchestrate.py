@@ -51,6 +51,7 @@ from apply_executor_diff import (
     is_explore_only_reply,
     reply_has_applyable,
 )
+from commit_prep import PARTIAL_RUN_EXIT
 from fleet_metrics import (
     DEFAULT_FOOTER_MAX_LINES,
     FIT_TIER_LADDER,
@@ -1683,10 +1684,18 @@ def main() -> None:
         sys.exit(ROLE_VIOLATION_EXIT)
     if any(r.get("status") == "refused-fit" for r in results):
         sys.exit(2)
-    if any(r.get("status") == "failed-noop" for r in results):
-        sys.exit(FAILED_NOOP_EXIT)
-    if results and ok == 0:
-        sys.exit(FAILED_NOOP_EXIT)
+    not_ok = [r for r in results if r.get("status") != "ok"]
+    if not_ok:
+        statuses = ", ".join(str(r.get("status")) for r in not_ok)
+        print(
+            f"\n{len(not_ok)}/{len(results)} task(s) not ok ({statuses}); "
+            "the plan's Steps are not all done",
+            file=sys.stderr,
+        )
+        # Out-of-scope or out-of-role edits must not be committed as partial work.
+        unsafe = any(r.get("status") in ("failed-scope", "failed-role") for r in not_ok)
+        partial = len(not_ok) < len(results) and not unsafe
+        sys.exit(PARTIAL_RUN_EXIT if partial else FAILED_NOOP_EXIT)
 
 
 if __name__ == "__main__":

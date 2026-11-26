@@ -4,6 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import work_once
 from plan_select import Worker
 
@@ -783,6 +784,69 @@ def test_run_exit_2_does_not_finish(tmp_path, monkeypatch):
     assert code == 2
     assert (root / ".plans" / "in-progress" / "a.md").is_file()
     assert not (root / ".plans" / "review-needed" / "a.md").is_file()
+
+
+def _partial_payload() -> dict:
+    return {"time": "t", "results": [
+        {"task": "one", "status": "ok", "attempts": 1},
+        {"task": "two", "status": "escalate", "attempts": 2,
+         "history": ["apply: hunk context mismatch in docs/x.md"]},
+    ]}
+
+
+def test_partial_run_is_not_resumed_from_scratch(tmp_path):
+    from commit_prep import PARTIAL_RUN_EXIT
+
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        calls.append(1)
+        _write_out(extra, _partial_payload())
+        return PARTIAL_RUN_EXIT
+
+    code = work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=True, out_dir=tmp_path / "runs"
+    )
+    assert code == PARTIAL_RUN_EXIT and calls == [1]
+
+
+@pytest.mark.parametrize("tests_green", [True, False])
+def test_run_with_one_ok_and_one_failed_task_keeps_work_and_never_finishes(
+    git_repo, monkeypatch, tests_green
+):
+    import commit_prep
+
+    root = git_repo
+    for lane in ("features", "in-progress", "review-needed"):
+        (root / ".plans" / lane).mkdir(parents=True, exist_ok=True)
+    _plan(root / ".plans" / "features" / "a.md", preferred="mid")
+    worktrees: list[Path] = []
+
+    def fake_run(_plan, extra):
+        wt = Path(extra[extra.index("--worktree") + 1])
+        worktrees.append(wt)
+        (wt / "step_one.txt").write_text("done\n", encoding="utf-8")
+        _write_out(extra, _partial_payload())
+        return commit_prep.PARTIAL_RUN_EXIT
+
+    monkeypatch.setattr(work_once, "run_orchestrate", fake_run)
+    monkeypatch.setattr(commit_prep, "run_tests", lambda _r: (tests_green, "tests"))
+    code = work_once.main([
+        "--root", str(root), "--once", "--slug", "a", "--run",
+        "--tier", "mid", "--agent-id", "t", "--no-fit-check",
+    ])
+    assert code == 2
+    assert (root / ".plans" / "in-progress" / "a.md").is_file()
+    assert not (root / ".plans" / "review-needed" / "a.md").is_file()
+    wt = worktrees[0]
+    assert (wt / "step_one.txt").is_file()
+    committed = subprocess.run(
+        ["git", "log", "feature/a", "--format=%s", "--", "step_one.txt"],
+        cwd=root, capture_output=True, text=True, check=True,
+    ).stdout
+    assert committed.startswith("Partial run: ") if tests_green else committed == ""
 
 
 def test_run_exit_0_no_finish_flag(tmp_path, monkeypatch):

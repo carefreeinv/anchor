@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 PROTECTED_BRANCHES = frozenset({"main", "master", "dev", "develop"})
+# orchestrate.py exit: some tasks ok, others not. Keep the work, do not finish.
+PARTIAL_RUN_EXIT = 5
 
 
 @dataclass
@@ -203,3 +205,26 @@ def after_run_success(
         message_from_plan(plan_path),
         no_commit=no_commit,
     )
+
+
+def after_partial_run(
+    worktree: Path | None,
+    slug: str,
+    plan_path: Path | None,
+    *,
+    no_commit: bool = False,
+) -> str:
+    """Prep and commit a partial run's work for a resume. Returns one status line."""
+    if worktree is None or not worktree.is_dir():
+        return "partial run: no worktree, nothing committed"
+    prep = commit_on_feature(
+        worktree,
+        slug,
+        f"Partial run: {message_from_plan(plan_path)}",
+        no_commit=no_commit,
+    )
+    if not prep.ok:
+        return f"partial work left uncommitted in {worktree}: {prep.error}"
+    if prep.sha:
+        return f"partial work committed {prep.sha} on feature/{slug}"
+    return f"partial run, nothing committed: {prep.notes[-1]}"

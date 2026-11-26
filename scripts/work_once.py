@@ -1103,20 +1103,28 @@ def _one_claim(root: Path, plans_root: Path, worker, args) -> tuple[int, int]:
             extra,
             resume=resume_enabled(bool(getattr(args, "no_resume", False))),
         )
-        if code != 0:
-            print(
-                f"[work_once] orchestrate exit {code}; lease left on plan "
-                f"(release with --release or wait for TTL)",
-                file=sys.stderr,
-            )
-            return code, 1
-        from commit_prep import after_run_success
+        from commit_prep import PARTIAL_RUN_EXIT, after_partial_run, after_run_success
 
         wt = worktree_path
         if wt is None and "--worktree" in extra:
             i = extra.index("--worktree")
             if i + 1 < len(extra):
                 wt = Path(extra[i + 1])
+        if code != 0:
+            if code == PARTIAL_RUN_EXIT:
+                kept = after_partial_run(
+                    wt,
+                    slug,
+                    plan_path,
+                    no_commit=bool(getattr(args, "no_commit", False)),
+                )
+                print(f"[work_once] {kept}", file=sys.stderr)
+            print(
+                f"[work_once] orchestrate exit {code}; lease left on plan "
+                f"(release with --release or wait for TTL)",
+                file=sys.stderr,
+            )
+            return (2 if code == PARTIAL_RUN_EXIT else code), 1
         prep = after_run_success(
             wt,
             slug,

@@ -1209,7 +1209,9 @@ def test_main_all_escalate_exits_nonzero(git_repo, monkeypatch):
     assert fleet.ep.calls == 1  # planner only; critic not chatted
 
 
-def test_main_mixed_ok_and_escalate_exits_zero(git_repo, monkeypatch):
+def test_main_mixed_ok_and_escalate_exits_nonzero_but_still_reviews(
+    git_repo, monkeypatch, capsys
+):
     import json
 
     import orchestrate
@@ -1220,7 +1222,10 @@ def test_main_mixed_ok_and_escalate_exits_zero(git_repo, monkeypatch):
         (None, "review: ok"),
     ])
     out = _run_main(monkeypatch, git_repo, fleet)
-    orchestrate.main()
+    with pytest.raises(SystemExit) as exc:
+        orchestrate.main()
+    assert exc.value.code == orchestrate.PARTIAL_RUN_EXIT
+    assert "1/2 task(s) not ok (escalate)" in capsys.readouterr().err
     run = json.loads(out.read_text())
     statuses = [r["status"] for r in run["results"]]
     assert "ok" in statuses
