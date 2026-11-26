@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ 8a31570d314b50614f1144146d9f009bae1a313c -->
+<!-- synced-from: anchor/cli.md @ 63db96dc8694ad4638bff1ebaac44ea881852607 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -25,7 +25,7 @@ keeps the skeleton). No decision flag still needs a TTY (or those flags).
 **`anchor watch`** (alias **`anchor --watch`**) is the harness-free lifecycle
 daemon: ff-only git pull, work one ready plan, critic one `review-needed/`
 plan, every 10 minutes and on `.plans/` inotify. It does not merge unless
-`--land` is on the argv. It logs one `[watch]` line each on stderr (stdout in an interactive terminal without `--json`): the start settings, every poll and its trigger, the pull result, work, critic, promote and release steps before and after they run, errors, and the stop. A step that does not happen says why. A plan is reviewed again only after its branch head, plan file or critic settings change. `--release` runs the tests (when `tests/` or `pytest.ini` exists), commits only `CHANGELOG.md` and `pyproject.toml`, and refuses uncommitted tracked changes; a failed test or commit leaves no tag. Off the release base it is skipped. Pushes are atomic. SIGINT or SIGTERM ends a wait at once; during a tick, the tick finishes first. `--quiet` turns the lines off. The JSON result stays on stdout.
+`--land` is on the argv. It logs one `[watch]` line each on stderr (stdout in an interactive terminal without `--json`): the start settings, every poll and its trigger, the pull result, work, critic, promote and release steps before and after they run, errors, and the stop. A step that does not happen says why. A plan is reviewed again only after its branch head, plan file or critic settings change. `--release` runs the tests (when `tests/` or `pytest.ini` exists), commits only `CHANGELOG.md` and `pyproject.toml`, and refuses uncommitted tracked changes; a failed test or commit leaves no tag. Off the release base it is skipped. Pushes are atomic. `--land` only fast-forwards: when `.plans/` is tracked, watch's own plan commit on the integration branch usually prevents that, so the line says why and you land with `/review`. SIGINT or SIGTERM ends a wait at once; during a tick, the tick finishes first. `--quiet` turns the lines off. The JSON result stays on stdout.
 
 **Operator loop** (any directory inside a tree that has `.plans/`; `anchor` on PATH is the install wrapper; `--root` is optional — parents are walked; nested project B inside A binds B from cwd under B, even when B's `.plans/` is still a lane-only skeleton; a linked git worktree of the same checkout still skips an empty worktree `.plans/` so gitignored plans on the primary stay visible; `anchor --help` is still the scaffolder):
 
