@@ -3555,3 +3555,175 @@ def test_watch_bad_root_leaves_signal_handlers(tmp_path):
 
     assert code == 2 and signal.getsignal(signal.SIGTERM) is before
 
+
+def _feature_with_target(repo):
+    write(repo, "review-needed", "done-one")
+    _git(repo, "add", ".plans")
+    _git(repo, "commit", "-m", "plan")
+
+
+def _child(repo, parent, name):
+    return _git(repo, "commit-tree", f"{parent}^{{tree}}", "-p", parent, "-m", name)
+
+
+def test_watch_reviews_again_when_the_target_is_rewound(git_repo, monkeypatch):
+    _feature_with_target(git_repo)
+    older = _git(git_repo, "rev-parse", "HEAD")
+    extra = _child(git_repo, older, "on dev")
+    _git(git_repo, "branch", "dev", extra)
+    _git(git_repo, "branch", "feature/done-one", _child(git_repo, extra, "work"))
+    runs = _critic_stub(monkeypatch, "ACCEPT")
+    tick = ["watch", "--once", "--no-run", "--json", "--root", str(git_repo)]
+
+    cli(tick)
+    _git(git_repo, "branch", "-f", "dev", _child(git_repo, extra, "dev moves on"))
+    cli(tick)
+    assert len(runs) == 1
+    _git(git_repo, "branch", "-f", "dev", older)
+    cli(tick)
+    assert len(runs) == 2
+
+
+def test_watch_reviews_again_once_a_target_exists(git_repo, monkeypatch):
+    _feature_with_target(git_repo)
+    base = _git(git_repo, "rev-parse", "HEAD")
+    _git(git_repo, "branch", "feature/done-one", _child(git_repo, base, "work"))
+    runs = _critic_stub(monkeypatch, "ACCEPT")
+    tick = ["watch", "--once", "--no-run", "--json", "--root", str(git_repo)]
+
+    cli(tick)
+    cli(tick)
+    assert len(runs) == 1
+    _git(git_repo, "branch", "dev", base)
+    cli(tick)
+    assert len(runs) == 2
+
+
+@pytest.mark.parametrize(
+    "state", ['{"done-one": "x"}', '{"done-one": [1]}', "KEY-ONLY", "BAD-CRITIC"],
+)
+def test_watch_ignores_a_corrupt_review_record(git_repo, monkeypatch, state):
+    _feature_with_target(git_repo)
+    runs = _critic_stub(monkeypatch, "ACCEPT")
+    tick = ["watch", "--once", "--no-run", "--json", "--root", str(git_repo)]
+    cli(tick)
+    path = git_repo / ".git" / "anchor-watch-reviews.json"
+    entry = json.loads(path.read_text())["done-one"]
+    if state == "KEY-ONLY":
+        state = json.dumps({"done-one": {"key": entry["key"]}})
+    elif state == "BAD-CRITIC":
+        state = json.dumps({"done-one": {"key": entry["key"], "critic": "ACCEPT"}})
+    path.write_text(state)
+
+    code, _ = cli(tick)
+
+    assert code == 0 and len(runs) == 2
+
+
+def _release_with_test(repo, body):
+    _watch_release_repo(repo)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_x.py").write_text(body, encoding="utf-8")
+    _git(repo, "add", "tests")
+    _git(repo, "commit", "-m", "tests")
+
+
+@pytest.mark.parametrize("change", ["commit", "checkout"])
+def test_release_stops_when_head_moves_during_the_tests(git_repo, change):
+    args = {
+        "commit": ["commit", "--allow-empty", "-m", "untested"],
+        "checkout": ["checkout", "-q", "-b", "feature/x"],
+    }[change]
+    _release_with_test(
+        git_repo,
+        f"import subprocess\n\ndef test_x():\n    subprocess.run(['git', *{args!r}], check=True)\n",
+    )
+
+    code, doc = _watch_release(git_repo)
+
+    assert code == 2 and "changed while the tests ran" in doc["result"]["release"]["error"]
+    assert _tags(git_repo) == ["v0.1.0"]
+    assert _git(git_repo, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, UnicodeError])
+def test_release_restores_files_however_the_tests_end(git_repo, monkeypatch, error):
+    import commit_prep
+
+    _release_with_test(git_repo, "def test_x():\n    pass\n")
+
+    def boom(_root):
+        raise error()
+
+    monkeypatch.setattr(commit_prep, "run_tests", boom)
+    try:
+        _watch_release(git_repo)
+    except KeyboardInterrupt:
+        pass
+
+    assert _tags(git_repo) == ["v0.1.0"]
+    assert _git(git_repo, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_release_with_no_python_tests_says_so_and_tags(git_repo):
+    _watch_release_repo(git_repo)
+    (git_repo / "tests").mkdir()
+    (git_repo / "tests" / "a.test.js").write_text("x\n", encoding="utf-8")
+    _git(git_repo, "add", "tests")
+    _git(git_repo, "commit", "-m", "js tests")
+
+    _, doc = _watch_release(git_repo)
+
+    assert doc["result"]["release"]["tag"] == "v0.1.1"
+    assert "release tests skipped" in " ".join(doc["result"]["release"]["notes"])
+
+
+def test_release_leaves_an_untracked_changelog_alone(git_repo):
+    _watch_release_repo(git_repo)
+    _git(git_repo, "rm", "--cached", "-q", "CHANGELOG.md")
+    _git(git_repo, "commit", "-m", "untrack")
+    text = (git_repo / "CHANGELOG.md").read_text(encoding="utf-8")
+
+    _watch_release(git_repo)
+
+    assert (git_repo / "CHANGELOG.md").read_text(encoding="utf-8") == text
+
+
+def test_rejected_release_push_is_still_reported_after_head_moves(git_repo, tmp_path):
+    origin = _released_with_origin(git_repo, tmp_path)
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    _watch_release(git_repo, "--push")
+    _git(git_repo, "commit", "--allow-empty", "-m", "plans: p to completed")
+    hook.unlink()
+
+    code, doc = _watch_release(git_repo, "--push")
+
+    assert code == 2 and "v0.1.1 is not pushed" in doc["result"]["release"]["error"]
+    assert _git(origin, "for-each-ref") == ""
+    _git(git_repo, "push", "-q", "--atomic", "origin", "v0.1.1^{commit}:refs/heads/main", "v0.1.1")
+    _, doc = _watch_release(git_repo, "--push")
+    assert doc["result"]["release"]["skipped"] == "unreleased-empty"
+
+
+def test_release_push_refuses_a_tag_behind_the_base(git_repo, tmp_path):
+    origin = _released_with_origin(git_repo, tmp_path)
+    _watch_release(git_repo)
+    _git(git_repo, "commit", "--allow-empty", "-m", "later")
+
+    code, doc = cli(
+        ["release", "--push", "--tag", "v0.1.1", "--no-delegate", "--non-interactive",
+         "--json", "--root", str(git_repo)],
+    )
+
+    assert code != 0 and _tags(origin) == [], doc
+
+
+def test_watch_release_outside_git_is_recorded(project):
+    (project / "CHANGELOG.md").write_text("## [Unreleased]\n\n- x\n", encoding="utf-8")
+
+    code, doc = _watch_release(project)
+
+    assert code == 2 and doc["result"]["release"]["error"]
+

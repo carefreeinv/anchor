@@ -2419,7 +2419,8 @@ WATCH_LINE_CAP = 600
 # Endpoint errors quote URLs: drop user:password@ and key-like query values.
 _URL_USERINFO_RE = re.compile(r"([A-Za-z][\w+.-]*://)[^/\s?#]*@")
 _SECRET_QUERY_RE = re.compile(
-    r"([?&][\w-]*(?:key|token|secret|password|sig|auth)[\w-]*=)[^&\s'\")]+", re.IGNORECASE,
+    r"([?&][\w-]*(?:key|token|secret|password|pwd|sig|auth)[\w-]*=|\bBearer\s+)[^&\s'\")]+",
+    re.IGNORECASE,
 )
 
 
@@ -2522,6 +2523,45 @@ def _reviews_save(root: Path, slug: str, entry: dict[str, Any]) -> None:
         pass  # forgetting only costs a repeat review
 
 
+WATCH_VERDICTS = ("ACCEPT", "REVISE", "ESCALATE")
+
+
+def _review_key(root: Path, pkg: dict[str, Any], plan: str, rp) -> dict[str, Any] | None:
+    """What a remembered verdict covers, or None when it must not be remembered.
+
+    Target and merge base pin the reviewed diff: a newly created or rewound
+    target changes them, while new commits on the target do not.
+    """
+    import merge_feature as mf
+
+    base = None
+    if pkg.get("branch"):
+        if not pkg.get("head"):
+            return None
+        if pkg.get("target"):
+            try:
+                base = mf.merge_base(root, pkg["target"], pkg["branch"])
+            except (mf.GitError, OSError):
+                return None
+    registry = Path(rp.registry) if rp.registry else None
+    digest = hashlib.sha256(
+        registry.read_bytes() if registry and registry.is_file() else b""
+    ).hexdigest()
+    return {
+        "head": pkg.get("head"), "target": pkg.get("target"), "base": base,
+        "plan": hashlib.sha256(plan.encode("utf-8")).hexdigest(),
+        "critic": f"{rp.delegate} x{rp.critic_passes}",
+        "registry": f"{rp.registry}:{digest}",
+    }
+
+
+def _review_matches(seen: Any, key: dict[str, Any]) -> bool:
+    if not isinstance(seen, dict) or seen.get("key") != key:
+        return False
+    critic = seen.get("critic")
+    return isinstance(critic, dict) and critic.get("verdict") in WATCH_VERDICTS
+
+
 def _watch_review(
     params: WatchParams, ctx: Ctx, answers: Answers, parked: str | None,
 ) -> dict[str, Any]:
@@ -2542,13 +2582,9 @@ def _watch_review(
     res = Result("watch", "review")
     res.data.update(plan=ref.rel, **pkg)
     text, _ = plan_store.read_text(ref)
-    key = {
-        "head": pkg.get("head"),
-        "plan": hashlib.sha256((text or "").encode("utf-8")).hexdigest(),
-        "critic": f"{rp.delegate} x{rp.critic_passes}",
-    }
-    seen = _reviews_load(root).get(ref.slug) or {}
-    cached = seen.get("key") == key
+    key = _review_key(root, pkg, text or "", rp)
+    seen = _reviews_load(root).get(ref.slug)
+    cached = key is not None and _review_matches(seen, key)
     if cached:
         res.data["critic"] = seen["critic"]
     else:
@@ -2563,7 +2599,7 @@ def _watch_review(
     }
     if cached:
         payload["cached"] = True
-    elif verdict in ("ACCEPT", "REVISE", "ESCALATE"):
+    elif key is not None and verdict in WATCH_VERDICTS:
         _reviews_save(root, ref.slug, {
             "key": key, "critic": {"verdict": verdict, "text": str(critic.get("text") or "")},
         })
@@ -2737,9 +2773,11 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
         _watch_status(ctx, params, line)
     if params.release:
         _watch_status(ctx, params, "release: checking the last tag and CHANGELOG")
+        from pending_merges import GitError
+
         try:
             _watch_release(params, answers, ctx, root, res)
-        except CliError as exc:
+        except (CliError, GitError) as exc:
             res.data["release"] = {"exit_code": EXIT_ERROR, "error": str(exc)}
             res.exit_code = EXIT_ERROR
             res.error = res.error or str(exc)
@@ -2914,6 +2952,36 @@ def watch_release_idle_reason(root: Path) -> str | None:
     return None
 
 
+def _unpushed_release(root: Path) -> dict[str, Any] | None:
+    """Report (never push) the latest release when HEAD has moved and origin lacks it."""
+    tag = _last_semver_tag(root)
+    if not tag:
+        return None
+    subject = _git_c(root, "log", "-1", "--format=%s", f"{tag}^{{commit}}").stdout.strip()
+    if subject != f"Release {tag}":
+        return None
+    base = _release_base(root, None)
+    remote = _git_c(root, "ls-remote", "origin", f"refs/tags/{tag}", f"refs/heads/{base}")
+    why = remote.stderr.strip() or "origin does not have it"
+    if remote.returncode == 0:
+        refs = {name: sha for sha, name in (ln.split() for ln in remote.stdout.splitlines())}
+        there = refs.get(f"refs/heads/{base}")
+        released = _git_c(root, "rev-parse", f"{tag}^{{commit}}").stdout.strip()
+        has_base = bool(there) and (
+            _git_c(root, "cat-file", "-e", there).returncode != 0  # ahead of us
+            or _git_c(root, "merge-base", "--is-ancestor", released, there).returncode == 0
+        )
+        if f"refs/tags/{tag}" in refs and has_base:
+            return None
+    return {
+        "tag": tag, "exit_code": EXIT_ERROR,
+        "error": (
+            f"tag {tag} is not pushed ({why}) and HEAD has moved past it; "
+            f"publish it yourself: git push --atomic origin {tag}^{{commit}}:refs/heads/{base} {tag}"
+        ),
+    }
+
+
 def watch_release_recover(root: Path, push: bool) -> dict[str, Any] | None:
     """Finish or report a ``watch --release`` ship that stopped partway.
 
@@ -2927,7 +2995,7 @@ def watch_release_recover(root: Path, push: bool) -> dict[str, Any] | None:
         return None
     m = re.fullmatch(r"Release (v?\d+\.\d+\.\d+)", subject)
     if not m:
-        return None
+        return _unpushed_release(root) if push else None
     tag = m.group(1)
     out: dict[str, Any] = {"tag": tag, "exit_code": EXIT_ERROR, "error": None}
     here = _git_c(root, "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}")
@@ -2938,8 +3006,10 @@ def watch_release_recover(root: Path, push: bool) -> dict[str, Any] | None:
         )
         return out
     head = _git_c(root, "rev-parse", "HEAD").stdout.strip()
-    if not push or here.stdout.strip() != head:
+    if not push:
         return None
+    if here.stdout.strip() != head:
+        return _unpushed_release(root)
     base = _release_base(root, None)
     remote = _git_c(root, "ls-remote", "origin", f"refs/tags/{tag}", f"refs/heads/{base}")
     if remote.returncode == 0:
@@ -3180,43 +3250,82 @@ def _uncommitted_tracked(root: Path) -> list[str]:
     return [p for p in paths if not p.startswith(plan_store.PLANS_DIRNAME + "/")]
 
 
-def _commit_release(root: Path, tag: str, res: Result) -> str | None:
+def _has_python_tests(root: Path) -> bool:
+    return (root / "pytest.ini").is_file() or any((root / "tests").rglob("*.py"))
+
+
+def _release_position(root: Path) -> tuple[str, str]:
+    """Checked-out branch ref (empty when detached) and HEAD commit."""
+    ref = _git_c(root, "symbolic-ref", "-q", "HEAD").stdout.strip()
+    return ref, _git_out(root, "rev-parse", "HEAD")
+
+
+def _commit_release(root: Path, tag: str, res: Result) -> tuple[str | None, str]:
     """Fold the version into its files, test, and commit only those files.
 
-    Returns why the release stopped, with the files restored, or None.
+    Returns ``(None, commit to tag)``, or why the release stopped. Any way out
+    other than success restores the files.
     """
     from commit_prep import run_tests
 
-    files = [
-        root / name for name in ("CHANGELOG.md", "pyproject.toml")
-        if _git_c(root, "ls-files", "--error-unmatch", "--", name).returncode == 0
-    ]
+    started = _release_position(root)
+    files = []
+    for name in ("CHANGELOG.md", "pyproject.toml"):
+        if _git_c(root, "ls-files", "--error-unmatch", "--", name).returncode == 0:
+            files.append(root / name)
+        elif (root / name).is_file():
+            res.notes.append(f"untracked {name} left alone")
     before = {path: path.read_bytes() for path in files}
-    _fold_changelog(root, tag)
-    _bump_pyproject(root, tag)
-    changed = [path.name for path in files if path.read_bytes() != before[path]]
-
-    def stop(why: str, log: str) -> str:
-        if changed:
-            _git_c(root, "reset", "-q", "--", *changed)
-        for path, content in before.items():
-            path.write_bytes(content)
-        res.notes.append(log[-2000:])
-        return why
-
+    written: dict[Path, bytes] = {}
+    done = False
     try:
-        ok, log = run_tests(root)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        ok, log = False, str(exc)
-    if not ok:
-        return stop(f"release tests failed: {log.splitlines()[0] if log else 'no output'}", log)
-    if not changed:
-        return None
-    commit = _git_c(root, "commit", "-m", f"Release {tag}", "--", *changed)
-    if commit.returncode != 0:
-        log = (commit.stderr or commit.stdout or "").strip()
-        return stop(f"release commit failed: {log or commit.returncode}", log)
-    return None
+        if root / "CHANGELOG.md" in before:
+            _fold_changelog(root, tag)
+        if root / "pyproject.toml" in before:
+            _bump_pyproject(root, tag)
+        written = {path: path.read_bytes() for path in files}
+        changed = [path.name for path in files if written[path] != before[path]]
+        if _has_python_tests(root):
+            try:
+                ok, log = run_tests(root)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                ok, log = False, str(exc)
+            if not ok:
+                res.notes.append(log[-2000:])
+                first = log.splitlines()[0] if log else "no output"
+                return f"release tests failed: {first}", ""
+        else:
+            res.notes.append("no Python tests found; release tests skipped")
+        if _release_position(root) != started:
+            return "release stopped: HEAD or branch changed while the tests ran", ""
+        if changed:
+            commit = _git_c(root, "commit", "-m", f"Release {tag}", "--", *changed)
+            if commit.returncode != 0:
+                log = (commit.stderr or commit.stdout or "").strip()
+                res.notes.append(log[-2000:])
+                return f"release commit failed: {log or commit.returncode}", ""
+            if _git_c(root, "rev-parse", "HEAD^").stdout.strip() != started[1]:
+                done = True  # committed; leave history for the operator
+                return "release stopped: another commit landed during the release", ""
+        done = True
+        return None, _git_out(root, "rev-parse", "HEAD")
+    finally:
+        if not done:
+            _restore_release_files(root, before, written)
+
+
+def _restore_release_files(
+    root: Path, before: dict[Path, bytes], written: dict[Path, bytes],
+) -> None:
+    """Undo this release's edits only: skip files someone else has since changed."""
+    for path, content in before.items():
+        now = path.read_bytes() if path.is_file() else None
+        if now == content or (path in written and now != written[path]):
+            continue
+        if _git_c(root, "diff", "--quiet", "HEAD", "--", path.name).returncode == 0:
+            continue  # already committed by someone else
+        _git_c(root, "reset", "-q", "--", path.name)
+        path.write_bytes(content)
 
 
 @_op("release.ship", mutates=True, requires=NEEDS_OPERATOR)
@@ -3272,13 +3381,13 @@ def op_release_ship(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Resul
                 "commit or revert uncommitted changes before a release: " + ", ".join(dirty[:8]),
             )
             return res
-        failure = _commit_release(root, tag, res)
+        failure, released = _commit_release(root, tag, res)
         if failure:
             res.exit_code = EXIT_ERROR
             res.error = failure
             return res
         tagged = subprocess.run(
-            ["git", "-C", str(root), "tag", "-a", tag, "-m", f"Release {tag}"],
+            ["git", "-C", str(root), "tag", "-a", tag, "-m", f"Release {tag}", released],
             capture_output=True, text=True, check=False,
         )
         if tagged.returncode != 0:
@@ -3291,6 +3400,10 @@ def op_release_ship(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Resul
         )
         if has.returncode != 0:
             raise CliError(f"no tag {tag} at HEAD; run --yes first")
+        if _git_out(root, "rev-parse", f"{tag}^{{commit}}") != _git_out(root, "rev-parse", base):
+            raise CliError(
+                f"tag {tag} is not the tip of {base}; pushing would publish other commits"
+            )
         pushed = subprocess.run(
             ["git", "-C", str(root), "push", "--atomic", "origin", base, tag],
             capture_output=True, text=True, check=False,
