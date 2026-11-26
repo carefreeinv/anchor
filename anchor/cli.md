@@ -93,7 +93,7 @@ append reasoning to the project `var/log/reasoning-YYYY-MM-DD.log`
 `ANCHOR_NO_REASONING_LOG=1` to disable, `ANCHOR_LOG_PROMPTS=1` to include
 prompt bodies (local debug only). Task transcripts remain
 `var/task-transcripts/` — full executor replies, not the per-HTTP reasoning
-field. Edits apply all or nothing: the built-in applier runs first, then
+field. A refused reply changes no file. The built-in applier runs first, then
 `git apply` on a scratch copy, used only when each hunk's old lines occur
 exactly once. A reply whose edit cannot be applied is also kept, with the error,
 as

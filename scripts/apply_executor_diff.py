@@ -120,8 +120,10 @@ def save_rejected_patch(
     ]
     suffix = f"-{max(taken) + 1}" if taken else ""
     patch = out_dir / f"{stem}{suffix}.patch"
-    patch.write_text(reply, encoding="utf-8")
-    patch.with_suffix(".err").write_text(error + "\n", encoding="utf-8")
+    patch.write_text(reply, encoding="utf-8", errors="backslashreplace")
+    patch.with_suffix(".err").write_text(
+        error + "\n", encoding="utf-8", errors="backslashreplace"
+    )
     older = sorted(
         (p for p in out_dir.glob(f"s{step}-a*.patch") if p != patch),
         key=lambda p: (p.stat().st_mtime_ns, p.name),
@@ -520,6 +522,83 @@ def _patched_text(original: str, patch: FilePatch) -> str:
         return result
 
 
+def _destination(worktree: Path, path: str, extra_deny: tuple[str, ...]) -> Path:
+    """Resolve ``path`` to a file the executor may write.
+
+    The role and ``.git`` rules hold for the path as spelled and for the file it
+    resolves to, so a symlink or ``a//b`` cannot reach a denied file.
+    """
+    dest = _resolve(worktree, path)
+    wt = worktree.resolve()
+    spelled = path.replace("\\", "/")
+    real = dest.relative_to(wt).as_posix()
+    plans = (wt / ".plans").resolve()
+    if dest == plans or plans in dest.parents or any(
+        rel == ".plans"
+        or rel.startswith(".plans/")
+        or not can_write(EXECUTOR, rel, extra_deny=extra_deny)
+        # Git's own files (hooks, config) run code.
+        or any(part.lower() == ".git" for part in rel.split("/"))
+        for rel in (spelled, real)
+    ):
+        raise ApplyError(f"executor may not write {path}")
+    return dest
+
+
+def _read_text(dest: Path, path: str) -> str:
+    try:
+        return dest.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ApplyError(f"{path} is not UTF-8 text") from exc
+
+
+def _file_key(dest: Path) -> tuple[int, int] | Path:
+    """Identity of a destination: the inode when it exists (hard links)."""
+    if not dest.exists():
+        return dest
+    st = dest.stat()
+    return st.st_dev, st.st_ino
+
+
+def _planned_content(patch: FilePatch, dest: Path) -> str | None:
+    """New contents for ``dest`` (``None`` deletes it). Writes nothing."""
+    if dest.is_dir():
+        raise ApplyError(f"{patch.path} is a directory")
+    if patch.whole_body is not None:
+        if "\0" in patch.whole_body:
+            raise ApplyError(f"binary body refused for {patch.path}")
+        if dest.is_file():
+            old = _read_text(dest, patch.path)
+            reason = catastrophic_replace_reason(patch.path, old, patch.whole_body)
+            if reason:
+                raise ApplyError(reason)
+        return patch.whole_body
+    if patch.is_delete:
+        return None
+    if patch.is_new:
+        if dest.exists():
+            raise ApplyError(f"refusing to overwrite existing {patch.path}")
+        return "".join(_apply_hunks([], patch.hunks, patch.path, new_file=True))
+    if not dest.is_file():
+        raise ApplyError(f"missing file {patch.path}")
+    return _patched_text(_read_text(dest, patch.path), patch)
+
+
+def _check_parents(pending: list[tuple[str, Path, str | None]], worktree: Path) -> None:
+    """Refuse a write whose parent is, or is about to become, a file."""
+    wt = worktree.resolve()
+    written = {dest for _path, dest, content in pending if content is not None}
+    deleted = {dest for _path, dest, content in pending if content is None}
+    for path, dest, content in pending:
+        if content is None:
+            continue
+        for parent in dest.parents:
+            if parent == wt:
+                break
+            if parent in written or (parent.is_file() and parent not in deleted):
+                raise ApplyError(f"a parent of {path} is a file")
+
+
 def _is_path_only_body(body: str) -> bool:
     """True when the fence body is a single nested repo path and nothing else.
 
@@ -579,8 +658,8 @@ def apply_reply(
 ) -> list[str]:
     """Write patches from ``text`` under ``worktree``. Returns relative paths.
 
-    All files are checked and patched in memory first, so a refused patch leaves
-    every file as it was.
+    Every file is checked and patched in memory before the first write, so a
+    reply refused with ``ApplyError`` leaves every file as it was.
     """
     blocks, residual = _extract_file_blocks(text)
     patches = extract_patches(residual)
@@ -593,42 +672,28 @@ def apply_reply(
     if not patches:
         raise NoApplyableHunks("no applyable hunks in executor reply")
     pending: list[tuple[str, Path, str | None]] = []  # None → delete
+    seen: dict[tuple[int, int] | Path, str] = {}
     for p in patches:
-        rel = p.path.replace("\\", "/")
-        if rel == ".plans" or rel.startswith(".plans/"):
-            raise ApplyError(f"executor may not write {p.path}")
-        if not can_write(EXECUTOR, p.path, extra_deny=extra_deny):
-            raise ApplyError(f"executor may not write {p.path}")
-        dest = _resolve(worktree, p.path)
-        # Git's own files (hooks, config) run code; the resolved path catches links.
-        parts = (*rel.split("/"), *dest.relative_to(worktree.resolve()).parts)
-        if any(part.lower() == ".git" for part in parts):
-            raise ApplyError(f"executor may not write {p.path}")
-        if p.whole_body is not None:
-            if "\0" in p.whole_body:
-                raise ApplyError(f"binary body refused for {p.path}")
-            if dest.is_file():
-                old = dest.read_text(encoding="utf-8")
-                reason = catastrophic_replace_reason(p.path, old, p.whole_body)
-                if reason:
-                    raise ApplyError(reason)
-            pending.append((p.path, dest, p.whole_body))
-        elif p.is_delete:
-            pending.append((p.path, dest, None))
-        elif p.is_new:
-            if dest.exists():
-                raise ApplyError(f"refusing to overwrite existing {p.path}")
-            new_lines = _apply_hunks([], p.hunks, p.path, new_file=True)
-            pending.append((p.path, dest, "".join(new_lines)))
-        else:
-            if not dest.is_file():
-                raise ApplyError(f"missing file {p.path}")
-            original = dest.read_text(encoding="utf-8")
-            pending.append((p.path, dest, _patched_text(original, p)))
-    for _path, dest, content in pending:
+        try:
+            dest = _destination(worktree, p.path, extra_deny)
+            key = _file_key(dest)
+            if key in seen:
+                raise ApplyError(
+                    f"{seen[key]} and {p.path} are the same file; "
+                    f"send one patch per file"
+                )
+            seen[key] = p.path
+            content = _planned_content(p, dest)
+            if content is not None:
+                content.encode("utf-8")
+        except (OSError, RuntimeError, UnicodeError) as exc:  # RuntimeError: link loop
+            raise ApplyError(f"cannot write {p.path}: {exc}") from exc
+        pending.append((p.path, dest, content))
+    _check_parents(pending, worktree)
+    # Deletions first: a reply may replace a file with a directory.
+    for _path, dest, content in sorted(pending, key=lambda item: item[2] is not None):
         if content is None:
-            if dest.exists():
-                dest.unlink()
+            dest.unlink(missing_ok=True)
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(content, encoding="utf-8")

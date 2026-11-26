@@ -465,3 +465,113 @@ def test_apply_refuses_git_internals(tmp_path: Path, path):
         apply_reply(f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+echo hi\n", tmp_path)
 
     assert list((tmp_path / ".git" / "hooks").iterdir()) == []
+
+
+_EDIT_A = "--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-a\n+A\n"
+_EDIT_B = "--- a/{0}\n+++ b/{0}\n@@ -2 +2 @@\n-b\n+B\n"
+_CREATE = "--- /dev/null\n+++ b/{0}\n@@ -0,0 +1 @@\n+{1}\n"
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file() and not p.is_symlink()
+    }
+
+
+@pytest.mark.parametrize("alias", ["s//f", "s/./f", "link", "hard"])
+def test_two_names_for_one_file_are_refused(tmp_path: Path, alias):
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s" / "f").write_text("a\nb\n", encoding="utf-8")
+    (tmp_path / "link").symlink_to(tmp_path / "s" / "f")
+    (tmp_path / "hard").hardlink_to(tmp_path / "s" / "f")
+    before = _tree(tmp_path)
+
+    with pytest.raises(ApplyError, match="same file"):
+        apply_reply(_EDIT_A.format("s/f") + _EDIT_B.format(alias), tmp_path)
+
+    assert _tree(tmp_path) == before
+
+
+def test_two_names_for_one_new_file_are_refused(tmp_path: Path):
+    with pytest.raises(ApplyError, match="same file"):
+        apply_reply(_CREATE.format("s/n", "x") + _CREATE.format("s//n", "y"), tmp_path)
+
+    assert _tree(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    ("second", "message"),
+    [
+        (_CREATE.format("g/new", "x"), "parent of g/new is a file"),
+        (_CREATE.format("n", "x") + _CREATE.format("n/c", "y"), "parent of n/c is a file"),
+        (_CREATE.format("n/c", "y") + _CREATE.format("n", "x"), "parent of n/c is a file"),
+        ("--- a/d\n+++ /dev/null\n", "d is a directory"),
+        ("```d.txt\nbody\n```\n", "d.txt is a directory"),
+        (_CREATE.format("g2", "\udcff"), "cannot write g2"),
+        (_EDIT_A.format("latin"), "latin is not UTF-8"),
+        (_CREATE.format("x" * 300, "x"), "cannot write"),
+        (_CREATE.format("loop/x", "x"), "cannot write loop/x"),
+    ],
+)
+def test_unwritable_reply_is_refused_before_any_write(tmp_path: Path, second, message):
+    (tmp_path / "f").write_text("a\n", encoding="utf-8")
+    (tmp_path / "g").write_text("kept\n", encoding="utf-8")
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d.txt").mkdir()
+    (tmp_path / "latin").write_bytes(b"a\n\xff\n")
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    before = _tree(tmp_path)
+
+    with pytest.raises(ApplyError, match=message):
+        apply_reply(_EDIT_A.format("f") + second, tmp_path)
+
+    assert _tree(tmp_path) == before
+
+
+def test_file_can_be_replaced_by_a_directory(tmp_path: Path):
+    (tmp_path / "g").write_text("old\n", encoding="utf-8")
+
+    apply_reply(_CREATE.format("g/new", "x") + "--- a/g\n+++ /dev/null\n", tmp_path)
+
+    assert _tree(tmp_path) == {"g/new": b"x\n"}
+
+
+@pytest.mark.parametrize("path", ["l/features/x.md", "notes/x.md", "l"])
+def test_apply_refuses_plans_through_symlink(tmp_path: Path, path):
+    (tmp_path / ".plans" / "features").mkdir(parents=True)
+    (tmp_path / "l").symlink_to(tmp_path / ".plans")
+    (tmp_path / "notes").symlink_to(tmp_path / ".plans" / "features")
+
+    with pytest.raises(ApplyError, match="may not write"):
+        apply_reply(_CREATE.format(path, "x"), tmp_path)
+
+    assert _tree(tmp_path) == {}
+
+
+def test_apply_refuses_plans_when_plans_is_a_symlink(tmp_path: Path):
+    (tmp_path / "private").mkdir()
+    (tmp_path / ".plans").symlink_to(tmp_path / "private")
+
+    with pytest.raises(ApplyError, match="may not write"):
+        apply_reply(_CREATE.format("private/x.md", "x"), tmp_path)
+
+
+@pytest.mark.parametrize("path", ["tasks//spec.md", "alias.md"])
+def test_extra_deny_covers_the_resolved_path(tmp_path: Path, path):
+    (tmp_path / "tasks").mkdir()
+    (tmp_path / "tasks" / "spec.md").write_text("a\n", encoding="utf-8")
+    (tmp_path / "alias.md").symlink_to(tmp_path / "tasks" / "spec.md")
+
+    with pytest.raises(ApplyError, match="may not write"):
+        apply_reply(_EDIT_A.format(path), tmp_path, extra_deny=("tasks/spec.md",))
+
+    assert (tmp_path / "tasks" / "spec.md").read_text(encoding="utf-8") == "a\n"
+
+
+
+def test_save_rejected_patch_keeps_unencodable_reply(tmp_path: Path):
+    saved = save_rejected_patch(tmp_path, "plan", 1, 1, "x\udcff", "bad \udcff")
+
+    assert saved.read_text(encoding="utf-8") == "x\\udcff"

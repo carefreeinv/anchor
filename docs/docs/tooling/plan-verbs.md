@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ b8e481952cab55419b336c104e1accd6a78887af -->
+<!-- synced-from: anchor/cli.md @ 1ed576333b20ab8db33c9fd2db64674a355f4182 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -100,7 +100,7 @@ append reasoning to the project `var/log/reasoning-YYYY-MM-DD.log`
 `ANCHOR_NO_REASONING_LOG=1` to disable, `ANCHOR_LOG_PROMPTS=1` to include
 prompt bodies (local debug only). Task transcripts remain
 `var/task-transcripts/` — full executor replies, not the per-HTTP reasoning
-field. Edits apply all or nothing: the built-in applier runs first, then
+field. A refused reply changes no file. The built-in applier runs first, then
 `git apply` on a scratch copy, used only when each hunk's old lines occur
 exactly once. A reply whose edit cannot be applied is also kept, with the error,
 as
