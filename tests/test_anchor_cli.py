@@ -3002,3 +3002,63 @@ def test_plan_excerpt_with_hundreds_of_paths_is_fast():
     got = anchor_ops.plan_excerpt(text, paths)
     assert time.monotonic() - t0 < 5
     assert "pkg7/mod7.py" in got and "other/file1.py" not in got
+
+
+def _watch_release_repo(repo):
+    for lane in ("features", "review-needed", "completed"):
+        (repo / ".plans" / lane).mkdir(parents=True)
+    (repo / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [Unreleased]\n\n- thing\n", encoding="utf-8",
+    )
+    _git(repo, "add", "CHANGELOG.md")
+    _git(repo, "commit", "-m", "changelog")
+    _git(repo, "tag", "-a", "v0.1.0", "-m", "v0.1.0", "HEAD~1")
+
+
+def _watch_release(repo, *flags):
+    return cli(
+        ["watch", "--once", "--no-run", "--release", *flags, "--json", "--root", str(repo)],
+    )
+
+
+def _tags(repo):
+    return _git(repo, "tag").split()
+
+
+def test_watch_release_reports_an_untagged_release_until_it_is_tagged(git_repo):
+    _watch_release_repo(git_repo)
+    _git(git_repo, "config", "tag.gpgSign", "true")
+    _git(git_repo, "config", "gpg.program", "false")
+    _watch_release(git_repo)
+    _git(git_repo, "config", "tag.gpgSign", "false")
+
+    for _ in range(2):
+        code, doc = _watch_release(git_repo)
+        assert code == 2
+        assert "tag v0.1.1 is missing" in doc["result"]["release"]["error"]
+    assert _tags(git_repo) == ["v0.1.0"]
+
+    _git(git_repo, "tag", "-a", "v0.1.1", "-m", "Release v0.1.1")
+    _, doc = _watch_release(git_repo)
+    assert doc["result"]["release"]["skipped"] == "head-already-tagged"
+
+
+def test_watch_release_retries_a_failed_push(git_repo, tmp_path):
+    _watch_release_repo(git_repo)
+    origin = tmp_path / "origin.git"
+    _git(git_repo, "remote", "add", "origin", str(origin))
+    code, _ = _watch_release(git_repo, "--push")
+    assert code == 2
+
+    code, doc = _watch_release(git_repo, "--push")
+    assert code == 2 and "v0.1.1 is not pushed" in doc["result"]["release"]["error"]
+
+    _git(git_repo, "init", "--bare", str(origin))
+    _, doc = _watch_release(git_repo, "--push")
+    assert doc["result"]["release"]["pushed"][1] == "v0.1.1"
+    assert _tags(origin) == ["v0.1.1"]
+
+    _, doc = _watch_release(git_repo, "--push")
+    assert doc["result"]["release"]["skipped"] == "head-already-tagged"
+    assert _tags(git_repo) == ["v0.1.0", "v0.1.1"]
+

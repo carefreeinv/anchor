@@ -38,9 +38,9 @@ Newest first.
 
 ### Fixed
 
-- **`anchor work --run` skips chats only when every Steps Touches path is already on the branch.** Partial overlap still dispatches remaining tasks. Empty Touches never skip. `--force-run` still dispatches.
+- **`anchor work --run` skips chats only when every Steps Touches path is already on the branch.** Partial overlap still dispatches the whole plan. Empty Touches never skip. `--force-run` still dispatches.
 
-- **`anchor watch --release` does not tag on an idle tick.** Ship runs only when HEAD is not already the last semver tag and Unreleased has a bullet. A second tick after a tag is a no-op.
+- **`anchor watch --release` does not tag on an idle tick.** Ship runs only when HEAD is not already the last semver tag and Unreleased has a bullet. A second tick after a tag is a no-op. A `Release vX` commit whose tag failed is reported on each tick, and with `--push` a tag that did not reach `origin` is pushed again.
 
 - **Executors are shown the functions a plan names.** `## Likely touch points` entries such as `path.py: first(), second()` now count every symbol, and a large file's excerpt keeps a named Python definition whole when it fits. A longer one is shown by its signature, the lines that use the task's hyphenated words, and as much more as fits.
   `Class.method` shows that class's method, and a quarter of the excerpt is
