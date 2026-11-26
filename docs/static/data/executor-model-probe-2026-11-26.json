@@ -129,7 +129,7 @@
     {
      "task": "new-file",
      "ok": false,
-     "failure": "other (escalate)",
+     "failure": "escalate",
      "seconds": 39.92540409398498
     },
     {

@@ -35,10 +35,10 @@ limits drift, so read this as a snapshot.
 
 | Model | new-file applied | edit-large applied | critic caught defect | critic accepted clean | median s, new-file | median s, edit-large |
 |---|---|---|---|---|---|---|
-| `nvidia/nemotron-3-ultra-550b-a55b` | 10/10 | 10/10 | 10/10 | 10/10 | 5 | 7 |
-| `nvidia/nemotron-3.5-lightning-30b-a3b` (default) | 2/10 | 9/10 | 10/10 | 10/10 | 11 | 22 |
-| `nvidia/nemotron-3.5-super-vl-120b-a12b` | 0/10 | 10/10 | 10/10 | 10/10 | 17 | 49 |
-| `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | 0/10 | 1/10 | 10/10 | 10/10 | 30 | 21 |
+| `nvidia/nemotron-3-ultra-550b-a55b` | 10/10 | 10/10 | 10/10 | 10/10 | 5.1 | 5.9 |
+| `nvidia/nemotron-3.5-lightning-30b-a3b` (default) | 2/10 | 9/10 | 10/10 | 10/10 | 8.4 | 21.1 |
+| `nvidia/nemotron-3.5-super-vl-120b-a12b` | 0/10 | 10/10 | 10/10 | 10/10 | 16.1 | 40.0 |
+| `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | 0/10 | 1/10 | 10/10 | 10/10 | 30.2 | 20.7 |
 
 Wall time is per task including retries. Raw per-trial results are in
 [`executor-model-probe-2026-11-26.json`](/data/executor-model-probe-2026-11-26.json).

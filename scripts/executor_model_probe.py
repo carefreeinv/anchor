@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -128,20 +130,23 @@ def make_tree(root: Path) -> None:
         subprocess.run(cmd, cwd=root, check=True, capture_output=True)
 
 
-def _namespace(path: Path) -> dict:
-    ns: dict = {}
-    exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), ns)  # noqa: S102
-    return ns
+_GREET_PROBE = (
+    "import runpy; print(runpy.run_path('hello.py')['greet']('x'))"
+)
 
 
-def check_new_file(root: Path) -> str | None:
-    path = root / "hello.py"
-    if not path.is_file():
+def check_new_file(root: Path, timeout: float = 15) -> str | None:
+    """Run the model-written ``hello.py`` in its own isolated process, not ours."""
+    if not (root / "hello.py").is_file():
         return "wrong placement"
     try:
-        return None if _namespace(path)["greet"]("x") == "hi, x" else "wrong content"
-    except Exception:  # noqa: BLE001 - any failure to import/run is a wrong result
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", _GREET_PROBE], cwd=root,
+            capture_output=True, text=True, timeout=timeout, check=False,
+        )
+    except subprocess.TimeoutExpired:
         return "wrong content"
+    return None if done.returncode == 0 and done.stdout.strip() == "hi, x" else "wrong content"
 
 
 def check_edit(root: Path) -> str | None:
@@ -170,6 +175,8 @@ def classify_failure(result: dict) -> str:
         return "mismatch" if "mismatch" in low or "ambiguous" in low else "bad hunk"
     if low.startswith("noop"):
         return "no patch"
+    if result.get("status") == "escalate":
+        return "escalate"
     return f"other ({result.get('status', 'unknown')})"
 
 
@@ -252,8 +259,7 @@ def _cell(trials: list[Trial]) -> str:
 
 
 def _median_seconds(trials: list[Trial]) -> str:
-    secs = sorted(t.seconds for t in trials)
-    return f"{secs[len(secs) // 2]:.0f}s" if secs else "-"
+    return f"{statistics.median(t.seconds for t in trials):.1f}" if trials else "-"
 
 
 def failure_counts(result: ModelResult) -> Counter:
@@ -262,14 +268,13 @@ def failure_counts(result: ModelResult) -> Counter:
 
 def render_table(results: list[ModelResult]) -> str:
     head = ("| Model | new-file applied | edit-large applied | critic caught defect | "
-            "critic accepted clean | median s (edit) | median s (critic) |")
+            "critic accepted clean | median s, new-file | median s, edit-large |")
     rows = [head, "|" + "---|" * 7]
     for r in results:
-        critic = r.of("critic-defect") + r.of("critic-clean")
         rows.append(
             f"| `{r.model}` | {_cell(r.of('new-file'))} | {_cell(r.of('edit-large'))} | "
             f"{_cell(r.of('critic-defect'))} | {_cell(r.of('critic-clean'))} | "
-            f"{_median_seconds(r.of('edit-large'))} | {_median_seconds(critic)} |"
+            f"{_median_seconds(r.of('new-file'))} | {_median_seconds(r.of('edit-large'))} |"
         )
     rows += ["", "Failure classes (all tasks):", ""]
     for r in results:
@@ -279,11 +284,14 @@ def render_table(results: list[ModelResult]) -> str:
     return "\n".join(rows)
 
 
-def results_json(results: list[ModelResult]) -> dict:
+def results_json(results: list[ModelResult], runs: int) -> dict:
     return {
+        "date": datetime.now(timezone.utc).date().isoformat(),
+        "runs_per_model": runs,
+        "source": "scripts/executor_model_probe.py",
         "models": [
             {"model": r.model, "trials": [t.__dict__ for t in r.trials]} for r in results
-        ]
+        ],
     }
 
 
@@ -315,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
         ))
     print(render_table(results))
     if args.json_out:
-        Path(args.json_out).write_text(json.dumps(results_json(results), indent=2),
+        Path(args.json_out).write_text(json.dumps(results_json(results, args.runs), indent=2),
                                        encoding="utf-8")
     return 0
 
