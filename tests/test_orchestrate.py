@@ -1856,3 +1856,57 @@ def test_main_saves_rejected_patch_and_never_prompts_it(monkeypatch, git_repo):
     assert "context mismatch" in saved[0].with_suffix(".err").read_text(encoding="utf-8")
     assert not any("var/patches" in p for p in fleet.ep.prompts)
 
+
+
+def test_touch_symbols_reads_every_symbol_in_one_entry():
+    from orchestrate import parse_plan_context_symbols
+
+    plan = (
+        "## Likely touch points\n"
+        "- `scripts/work_once.py: run_orchestrate_with_resume(), _is_explore_only_run()` — x\n"
+    )
+
+    assert parse_plan_context_symbols(plan) == {
+        "scripts/work_once.py": ["run_orchestrate_with_resume", "_is_explore_only_run"]
+    }
+
+
+_BIG_MODULE = (
+    "X = 1\n" * 200
+    + "@cache\ndef target(\n    first: int,\n    second: int = 0,\n) -> int:\n"
+    + "".join(f"    step_{i} = {i}\n" for i in range(30))
+    + "\n    return first\n\n\ndef after():\n    pass\n"
+    + "Y = 2\n" * 200
+)
+
+
+def test_excerpt_keeps_a_named_definition_whole():
+    from orchestrate import excerpt_context_file
+
+    got = excerpt_context_file(_BIG_MODULE, "Remove it", ["target"], budget=900)
+
+    definition = _BIG_MODULE[_BIG_MODULE.index("@cache"):_BIG_MODULE.index("\n\n\ndef after")]
+    assert definition in got
+
+
+def test_excerpt_keeps_signature_of_an_oversized_definition():
+    from orchestrate import excerpt_context_file
+
+    got = excerpt_context_file(
+        _BIG_MODULE, "Remove it", ["target"], budget=300, head_fallback=True,
+    )
+
+    assert "def target(\n    first: int,\n    second: int = 0,\n) -> int:\n" in got
+    assert "step_29" not in got
+
+
+def test_excerpt_fills_the_budget_inside_an_oversized_definition():
+    from orchestrate import excerpt_context_file
+
+    text = _BIG_MODULE.replace("    step_25 = 25\n", "    step_25 = 'explore-only'\n")
+
+    got = excerpt_context_file(text, "Drop the explore-only stop", ["target"], budget=400)
+
+    assert "step_25 = 'explore-only'" in got
+    assert "    step_0 = 0\n    step_1 = 1\n" in got
+    assert len(got) < 600

@@ -510,10 +510,11 @@ def parse_plan_context_symbols(plan: str) -> dict[str, list[str]]:
         body = body[:nxt.start()]
     out: dict[str, list[str]] = {}
     for raw in re.findall(r"`([^`\n]+:[^`\n]+)`", body):
-        path, _, sym = raw.partition(":")
-        sym = sym.strip().rstrip("()").strip()
-        if sym and re.fullmatch(r"[\w.]+", sym):
-            out.setdefault(_norm_rel(path.strip()), []).append(sym)
+        path, _, syms = raw.partition(":")
+        for sym in syms.split(","):  # `path: first(), second()`
+            sym = sym.strip().rstrip("()").strip()
+            if sym and re.fullmatch(r"[\w.]+", sym):
+                out.setdefault(_norm_rel(path.strip()), []).append(sym)
     return out
 
 
@@ -538,6 +539,37 @@ def _task_terms(task: str, symbols: list[str]) -> list[str]:
     return out
 
 
+def _definition_spans(lines: list[str], symbols: list[str]) -> list[tuple[int, int, int]]:
+    """``(start, signature_end, end)`` line spans of Python ``def``/``class`` symbols."""
+    spans: list[tuple[int, int, int]] = []
+    for sym in symbols:
+        name = re.escape(sym.rsplit(".", 1)[-1])
+        opening = re.compile(rf"^(\s*)(?:async\s+)?(?:def|class)\s+{name}\b")
+        for start, line in enumerate(lines):
+            m = opening.match(line)
+            if not m:
+                continue
+            indent = len(m.group(1))
+            sig_end, depth = start, 0
+            while sig_end < len(lines):
+                code = lines[sig_end].split("#", 1)[0].rstrip()
+                depth += sum(code.count(c) for c in "([{") - sum(code.count(c) for c in ")]}")
+                sig_end += 1
+                if depth <= 0 and code.endswith(":"):
+                    break
+            end = sig_end
+            for j in range(sig_end, len(lines)):
+                if not lines[j].strip():
+                    continue
+                if len(lines[j]) - len(lines[j].lstrip()) <= indent:
+                    break
+                end = j + 1
+            while start and lines[start - 1].startswith(m.group(1) + "@"):
+                start -= 1
+            spans.append((start, sig_end, end))
+    return spans
+
+
 def excerpt_context_file(
     text: str, task: str, symbols: list[str] | None = None,
     *, budget: int = CONTEXT_EXCERPT_CHARS, radius: int = CONTEXT_WINDOW_LINES,
@@ -545,6 +577,8 @@ def excerpt_context_file(
 ) -> str:
     """The relevant hunks of a read-only context file, not the whole file.
 
+    A named symbol defined in the file is kept whole when it fits the budget (its
+    signature at least), since a model shown part of a function invents the rest.
     Windows of ``radius`` lines around lines that mention a task term are ranked
     by how many distinct terms they cover and kept, best first, until ``budget``
     chars; gaps are marked. A file already within budget, or one no term matches,
@@ -557,6 +591,7 @@ def excerpt_context_file(
     terms = _task_terms(task, symbols or [])
     lines = text.splitlines()
     hits = [i for i, ln in enumerate(lines) if any(t in ln for t in terms)]
+    spans = _definition_spans(lines, symbols or [])
     if not hits:
         if not head_fallback:
             return text
@@ -577,7 +612,19 @@ def excerpt_context_file(
         windows.append((-len(covered), i, lo, hi))
     keep: set[int] = set()
     used = 0
-    for _, _, lo, hi in sorted(windows):
+    # Every signature first, then whole definitions, smallest first.
+    named = [(lo, sig_end) for lo, sig_end, _ in spans]
+    named += sorted(((lo, hi) for lo, _, hi in spans), key=lambda s: s[1] - s[0])
+    # Inside a named definition, lines using a hyphenated task word ("explore-only").
+    words = re.findall(r"\b[a-z]+(?:-[a-z]+)+\b", task)
+    inside = [
+        (max(lo, i - radius), min(hi, i + radius + 1))
+        for lo, _, hi in spans for i in range(lo, hi)
+        if any(w in lines[i] for w in words)
+    ]
+    # Budget left over goes to the start of a definition too long to keep whole.
+    rest = [(j, j + 1) for lo, _, hi in spans for j in range(lo, hi)]
+    for lo, hi in named + inside + [(lo, hi) for _, _, lo, hi in sorted(windows)] + rest:
         fresh = [j for j in range(lo, hi) if j not in keep]
         cost = sum(len(lines[j]) + 1 for j in fresh)
         if used + cost > budget:

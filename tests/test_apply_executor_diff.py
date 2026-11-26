@@ -590,3 +590,26 @@ def test_deleting_a_path_under_a_file_is_a_no_op(tmp_path: Path):
     apply_reply(reply, tmp_path)
 
     assert _tree(tmp_path) == {"e": b"A\n", "f": b"kept\n"}
+
+
+@pytest.mark.parametrize(
+    ("old", "message"),
+    [
+        # From a saved reply: the excerpt's gap marker copied in as context.
+        (["... [861 lines omitted]", "def real():"], "copies the excerpt marker"),
+        # From a saved reply: an invented parameter.
+        (["def real():", "    fleet: Fleet,"], "this line is not in the file: '    fleet"),
+        # From a saved reply: a typographic quote rewritten in a long line.
+        (["x" * 200 + " model's end"], "closest line is …'x+ model’s end'"),
+        (["def real():", "tail = 1"], "not as one consecutive block"),
+    ],
+)
+def test_mismatch_says_why(tmp_path: Path, old, message):
+    (tmp_path / "f.py").write_text(
+        "def real():\n    return 1\n" + "x" * 200 + " model\u2019s end\ntail = 1\n",
+        encoding="utf-8",
+    )
+    hunk = "".join(f"-{line}\n" for line in old)
+
+    with pytest.raises(ApplyError, match=message):
+        apply_reply(f"--- a/f.py\n+++ b/f.py\n@@ -1 +1 @@\n{hunk}+new\n", tmp_path)

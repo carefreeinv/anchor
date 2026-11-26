@@ -6,6 +6,7 @@ overlapping, or role-forbidden paths fail closed.
 """
 from __future__ import annotations
 
+import difflib
 import os
 import re
 import subprocess
@@ -360,6 +361,40 @@ def _resolve(worktree: Path, rel: str) -> Path:
     return dest
 
 
+_GAP_MARKER_RE = re.compile(r"^(?:\.\.\. \[\d+ lines omitted\]|\[excerpt of .*)$")
+_QUOTE_CHARS = 160
+
+
+def _quote(line: str, start: int = 0) -> str:
+    """``repr`` of a line, cut to a window beginning a little before ``start``."""
+    lo = max(start - 40, 0)
+    cut = line[lo:lo + _QUOTE_CHARS]
+    return ("…" if lo else "") + repr(cut) + ("…" if lo + _QUOTE_CHARS < len(line) else "")
+
+
+def _why_no_match(body: list[str], expected: list[str]) -> str:
+    """What stops the old lines of a hunk from being found, for the retry prompt."""
+    for line in expected:
+        if _GAP_MARKER_RE.match(line.strip()) and line not in body:
+            return (
+                f"it copies the excerpt marker {_quote(line)}, which is not in the "
+                f"file; start or end the hunk inside the visible text"
+            )
+    present = {line.strip() for line in body}
+    for line in expected:
+        if line.strip() not in present:
+            reason = "this line is not in the file: "
+            close = difflib.get_close_matches(line, body, n=1, cutoff=0.8)
+            if not close:
+                return reason + _quote(line)
+            at = len(os.path.commonprefix([line, close[0]]))
+            return f"{reason}{_quote(line, at)}; the closest line is {_quote(close[0], at)}"
+    return (
+        f"all {len(expected)} old lines occur in the file, but not as one consecutive "
+        f"block starting {_quote(expected[0] if expected else '')}"
+    )
+
+
 def _locate_hunk(body: list[str], expected: list[str], hint: int, path: str) -> int:
     """Where ``expected`` sits in ``body``: the claimed line if it matches, else by content.
 
@@ -383,10 +418,7 @@ def _locate_hunk(body: list[str], expected: list[str], hint: int, path: str) -> 
             return hits[0]
         if len(hits) > 1:
             raise ApplyError(f"hunk context is ambiguous in {path}: {len(hits)} matches")
-    actual = body[hint:hint + n] if hint >= 0 else []
-    raise ApplyError(
-        f"hunk context mismatch in {path}: expected {expected!r} got {actual!r}"
-    )
+    raise ApplyError(f"hunk context mismatch in {path}: {_why_no_match(body, expected)}")
 
 
 def _apply_hunks(
