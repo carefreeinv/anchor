@@ -34,6 +34,8 @@ Newest first.
 
 ### Fixed
 
+- **`anchor review` retries an empty reply on any critic slice, not only the last.** A slice that came back empty (`finish_reason=length`) used to abort the whole critic as `critic not delegated`; it is now sent again up to twice and still fails closed when it stays empty. An empty reply is never read as an ACCEPT.
+
 - **`anchor work --list --effort` documents and tests when the Grok effort map applies.** The map (low->mid, medium/high->reasoner, xhigh->frontier) applies only with a Grok `--model` (or an endpoint whose model is Grok); list, `plan_fit.py`, and `batch_dispatch.py` classify identically (Preferred `mid` is overqualified at `--model 'Grok 4.6' --effort high`). Without a Grok `--model`, `--effort` leaves the fit tier at `--tier` (default mid); non-Grok models are never promoted by effort. `anchor work --help` states this.
 
 - **`anchor work <slug>` names the lane a non-ready plan lives in.** When the named slug is not in `bugs/`/`features/` or your own `in-progress/`, stderr and the `--json` result now carry `rel`, `lane` and a one-line `hint` with the next verb (`anchor review <slug>` for `review-needed/`, `/draft --load <slug>` for `drafts/`), still exit 1 and still containing `no matching plan`. A slug that exists nowhere keeps the plain miss with no lane; a foreign `in-progress/` plan is a hard refuse (exit 2). A slug present in several lanes is explained by its live lane (`in-progress/`, `review-needed/`) before `completed/`, and a slug still in `bugs/`/`features/` gets no lane hint. A foreign `in-progress/` plan under a live lease names the holder and says to leave it alone; only a plan with no active lease suggests an explicit recover. Nothing is claimed from those lanes.

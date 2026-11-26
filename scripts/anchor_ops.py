@@ -1761,6 +1761,30 @@ def _empty_last_slice_retry(
     raise first
 
 
+def _empty_slice_retry(
+    ctx: Ctx, params: ReviewParams, user: str, first: NotDelegated, res: Result,
+) -> tuple[str, str]:
+    """Re-send an empty earlier slice; give up as not-delegated after the cap.
+
+    An earlier slice needs its defect notes, so it is asked again in full rather
+    than for a bare verdict. A slice that stays empty re-raises the original error.
+    """
+    for _ in range(CRITIC_TRUNC_RETRIES):
+        try:
+            name, out = _try_delegate(
+                ctx, endpoint=params.delegate or "auto", role="critic",
+                registry=params.registry, user=user,
+            )
+        except NotDelegated as exc:
+            if not exc.empty:
+                raise
+            continue
+        if (out or "").strip():
+            res.notes.append(f"critic slice was empty; recovered by retry ({first})")
+            return name, out
+    raise first
+
+
 def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -> None:
     text, _err = plan_store.read_text(ref)
     diff = ""
@@ -1817,11 +1841,14 @@ def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -
                         registry=params.registry, user=user,
                     )
                 except NotDelegated as exc:
-                    if not (last and exc.empty):
+                    if not exc.empty:
                         raise
-                    name, out = _empty_last_slice_retry(
-                        ctx, params, plan_body, exc, res,
-                    )
+                    if last:
+                        name, out = _empty_last_slice_retry(
+                            ctx, params, plan_body, exc, res,
+                        )
+                    else:
+                        name, out = _empty_slice_retry(ctx, params, user, exc, res)
                 pieces.append(out)
             for _retry in range(CRITIC_TRUNC_RETRIES):
                 if not pieces or not critic_last_truncated(pieces[-1]):
