@@ -266,14 +266,20 @@ def _python_names(text: str) -> set[str] | None:
     return names
 
 
+def markdown_headings(text: str) -> list[tuple[int, int, str]]:
+    """``(0-based line, depth, title)`` of each heading outside fences."""
+    found = []
+    for number, line in _outline(text)[0]:
+        if m := re.match(r"(#{1,6})(?:\s+(.*?))?\s*$", line):
+            found.append((number - 1, len(m.group(1)), m.group(2) or ""))
+    return found
+
+
 def _has_symbol(rel: str, text: str, symbol: str) -> bool:
     symbol = symbol.removesuffix("()")
     if rel.endswith((".md", ".mdx")):
-        prose, _ = _outline(text)
         want = symbol.lstrip("#").strip()
-        return any(
-            line.startswith("#") and line.lstrip("#").strip() == want for _, line in prose
-        )
+        return any(title == want for _, _, title in markdown_headings(text))
     if rel.endswith((".py", ".pyi")) and (names := _python_names(text)) is not None:
         return any(n == symbol or n.endswith(f".{symbol}") for n in names)
     last = re.escape(symbol.rsplit(".", 1)[-1])

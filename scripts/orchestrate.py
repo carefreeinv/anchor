@@ -643,6 +643,17 @@ def _parsed_spans(
 
 
 _MARKDOWN_RE = re.compile(r"[.]mdx?$")
+_PYTHON_RE = re.compile(r"(?i)[.]py[iw]?$")
+# Uses of a name kept for a target that has no definition span.
+TARGET_USES = 3
+
+
+def _is_python(path: str, lines: list[str]) -> bool:
+    """Whether to hand a file to ``ast``: it can crash on large non-Python text."""
+    if not path or _PYTHON_RE.search(path):
+        return True
+    first = lines[0] if lines else ""
+    return "." not in Path(path).name and first.startswith("#!") and "python" in first
 
 
 def _target_spans(
@@ -650,35 +661,34 @@ def _target_spans(
 ) -> list[tuple[int, int, int]]:
     """Spans for change-map targets that are not Python definitions.
 
-    A Markdown heading takes its whole section; any other name, the lines around
-    each whole-word use of its last dotted part.
+    A Markdown heading takes its whole section. Any other name takes the lines
+    around at most ``TARGET_USES`` whole-word uses of its last dotted part, only
+    those that look like a definition when there are any.
     """
     spans: list[tuple[int, int, int]] = []
     markdown = bool(_MARKDOWN_RE.search(path))
+    headings = plan_changes.markdown_headings("\n".join(lines)) if markdown else []
     for sym in symbols:
         if markdown:
             want = sym.lstrip("#").strip()
-            level = 0
-            start = 0
-            fenced = False
-            for i, line in enumerate([*lines, "# "]):
-                if line.lstrip().startswith(("```", "~~~")):
-                    fenced = not fenced
-                    continue
-                depth = len(line) - len(line.lstrip("#"))
-                if not depth or (fenced and i < len(lines)):
-                    continue
-                if level and depth <= level:
-                    spans.append((start, start + 1, i))
-                    level = 0
-                if not level and i < len(lines) and line.lstrip("#").strip() == want:
-                    level, start = depth, i
+            for at, (start, depth, title) in enumerate(headings):
+                if title == want:
+                    end = next(
+                        (i for i, d, _ in headings[at + 1:] if d <= depth), len(lines),
+                    )
+                    spans.append((start, start + 1, end))
             continue
         name = re.escape(sym.removesuffix("()").rsplit(".", 1)[-1])
         word = re.compile(rf"(?<!\w){name}(?!\w)")
+        defines = re.compile(
+            rf"\b(?:function|const|let|var|class|def|fn|func|type|interface)\s+\*?{name}(?!\w)"
+            rf"|^\s*(?:(?:async|export|static|public|private)\s+)*{name}\s*(?:=(?!=)|:|\([^;]*\{{)"
+        )
+        uses = [i for i, line in enumerate(lines) if word.search(line)]
+        chosen = [i for i in uses if defines.search(lines[i])] or uses
         spans += [
             (max(0, i - radius), i + 1, min(len(lines), i + radius + 1))
-            for i, line in enumerate(lines) if word.search(line)
+            for i in chosen[:TARGET_USES]
         ]
     return spans
 
@@ -688,7 +698,7 @@ def _definition_spans(
 ) -> list[tuple[int, int, int]]:
     """``(start, signature_end, end)`` line spans of Python ``def``/``class`` symbols.
 
-    ``python=False`` (Markdown) skips ``ast`` and scans the text.
+    ``python=False`` (a file that is not Python) skips ``ast`` and scans the text.
     """
     spans: list[tuple[int, int, int]] = []
     found = _parsed_definitions(lines) if python and symbols else None
@@ -734,8 +744,8 @@ def excerpt_context_file(
     A quarter of the budget is first held for lines using the task's own terms, so
     a large definition cannot hide them. ``priority`` symbols (the current step's
     change-map targets) are kept before the others; one that is not a Python
-    definition keeps its Markdown section or the lines around its name. A Markdown
-    ``path`` is never parsed as Python.
+    definition keeps its Markdown section or the lines around its name. Only a
+    Python ``path`` is parsed with ``ast``.
     Windows of ``radius`` lines around lines that mention a task term are ranked
     by how many distinct terms they cover and kept, best first, until ``budget``
     chars; gaps are marked. A file already within budget, or one no term matches,
@@ -750,7 +760,7 @@ def excerpt_context_file(
     terms = _task_terms(task, symbols)
     lines = text.splitlines()
     hits = [i for i, ln in enumerate(lines) if any(t in ln for t in terms)]
-    python = not bool(_MARKDOWN_RE.search(path))
+    python = _is_python(path, lines)
     ahead: list[tuple[int, int, int]] = []
     for sym in first:
         ahead += (

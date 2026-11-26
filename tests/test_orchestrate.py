@@ -2263,7 +2263,7 @@ def test_python_without_a_py_suffix_is_still_parsed(path):
     from orchestrate import excerpt_context_file
 
     text = (
-        "class A:\n    def run(self):\n        return 'wanted'\n\n" + "V = 0\n" * 3_000
+        "#!/usr/bin/env python3\nclass A:\n    def run(self):\n        return 'wanted'\n\n" + "V = 0\n" * 3_000
         + "class B:\n    def run(self):\n        return 'other'\n"
     )
 
@@ -2279,3 +2279,51 @@ def test_generated_plans_are_told_not_to_guess_a_change_map():
     make_plan("g", "", fleet)
 
     assert "never guess" in fleet.ep.last_messages[1]["content"]
+
+
+@pytest.mark.parametrize("path", ["x.txt", "w.js", "data.json", "Makefile"])
+def test_other_files_are_never_handed_to_ast(monkeypatch, path):
+    import ast
+
+    from orchestrate import excerpt_context_file
+
+    monkeypatch.setattr(ast, "parse", lambda *a, **k: pytest.fail("parsed a non-Python file"))
+
+    excerpt_context_file("x = 1\n" * 3_000, "x", ["foo"], path=path, priority=["bar"])
+
+
+@pytest.mark.parametrize(
+    ("path", "definition"),
+    [("w.js", "function go() {"), ("w.js", "  go: () => {"), ("m.py", "go = build()")],
+)
+def test_common_target_name_does_not_crowd_out_other_code(path, definition):
+    from orchestrate import excerpt_context_file
+
+    text = (
+        "go(1)\n" * 100 + "pad\n" * 800 + f"{definition}\n  body_line\n" + "pad\n" * 800
+        + "def Zed():\n    return 'other-target'\n" + "pad\n" * 800
+        + "needle_term here\n" + "pad\n" * 200
+    )
+
+    got = excerpt_context_file(
+        text, "fix `needle_term`", ["Zed"], budget=3_000, priority=["W.go"], path=path,
+    )
+
+    assert definition in got and "body_line" in got
+    assert "needle_term here" in got and "def Zed():" in got
+    assert len(got) < 4_000
+
+
+@pytest.mark.parametrize(
+    "before", ["```make``` is used here.\n", "````\n```\n````\n"], ids=["inline", "nested"],
+)
+def test_markdown_section_survives_backticks_and_issue_numbers(before):
+    from orchestrate import excerpt_context_file
+
+    section = "#123 is the issue\n" + "".join(f"step {i}\n" for i in range(30))
+    text = "intro\n" * 900 + before + "## Rollback\n" + section + "## Next\n" + "o\n" * 900
+
+    got = excerpt_context_file(text, "x", budget=3_000, priority=["Rollback"], path="d.md")
+
+    assert section in got
+
