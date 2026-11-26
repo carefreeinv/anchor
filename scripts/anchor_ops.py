@@ -1736,38 +1736,16 @@ def build_critic_user(
     )
 
 
-def _empty_last_slice_retry(
-    ctx: Ctx, params: ReviewParams, plan_body: str, first: NotDelegated, res: Result,
-) -> tuple[str, str]:
-    """Re-ask an empty last slice for a bare verdict; give up as not-delegated.
-
-    A slice that still comes back empty after ``CRITIC_TRUNC_RETRIES`` short
-    asks re-raises the original error, so an empty body is never an ACCEPT.
-    """
-    for _ in range(CRITIC_TRUNC_RETRIES):
-        try:
-            name, out = _try_delegate(
-                ctx, endpoint=params.delegate or "auto", role="critic",
-                registry=params.registry,
-                user=build_truncated_verdict_user(plan_body, ""),
-            )
-        except NotDelegated as exc:
-            if not exc.empty:
-                raise
-            continue
-        if (out or "").strip():
-            res.notes.append(f"critic last slice was empty; recovered by retry ({first})")
-            return name, out
-    raise first
-
-
-def _empty_slice_retry(
+def _retry_empty_slice(
     ctx: Ctx, params: ReviewParams, user: str, first: NotDelegated, res: Result,
+    what: str,
 ) -> tuple[str, str]:
-    """Re-send an empty earlier slice; give up as not-delegated after the cap.
+    """Re-ask an empty critic slice with ``user``; give up as not-delegated.
 
-    An earlier slice needs its defect notes, so it is asked again in full rather
-    than for a bare verdict. A slice that stays empty re-raises the original error.
+    Each ask is a full ``delegate`` call (thinking on, then off), so one slice can
+    cost up to ``CRITIC_TRUNC_RETRIES`` x 2 x ``critic_wall_seconds``; slices and
+    passes multiply that. A slice that stays empty after the cap re-raises the
+    original error, so an empty body is never an ACCEPT.
     """
     for _ in range(CRITIC_TRUNC_RETRIES):
         try:
@@ -1780,7 +1758,7 @@ def _empty_slice_retry(
                 raise
             continue
         if (out or "").strip():
-            res.notes.append(f"critic slice was empty; recovered by retry ({first})")
+            res.notes.append(f"critic {what} was empty; recovered by retry ({first})")
             return name, out
     raise first
 
@@ -1844,11 +1822,14 @@ def _critic(params: ReviewParams, ctx: Ctx, ref, pkg, root: Path, res: Result) -
                     if not exc.empty:
                         raise
                     if last:
-                        name, out = _empty_last_slice_retry(
-                            ctx, params, plan_body, exc, res,
+                        name, out = _retry_empty_slice(
+                            ctx, params, build_truncated_verdict_user(plan_body, ""),
+                            exc, res, "last slice",
                         )
                     else:
-                        name, out = _empty_slice_retry(ctx, params, user, exc, res)
+                        name, out = _retry_empty_slice(
+                            ctx, params, user, exc, res, "slice",
+                        )
                 pieces.append(out)
             for _retry in range(CRITIC_TRUNC_RETRIES):
                 if not pieces or not critic_last_truncated(pieces[-1]):

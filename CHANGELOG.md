@@ -34,7 +34,7 @@ Newest first.
 
 ### Fixed
 
-- **`anchor review` retries an empty reply on any critic slice, not only the last.** A slice that came back empty (`finish_reason=length`) used to abort the whole critic as `critic not delegated`; it is now sent again up to twice and still fails closed when it stays empty. An empty reply is never read as an ACCEPT.
+- **`anchor review` asks again, with thinking off, when the critic comes back empty.** An empty reply that arrived as an error (`finish_reason=length`, the reasoning used the whole token budget) skipped the thinking-off attempt, and an empty slice before the last aborted the whole critic as `critic not delegated`. The critic now retries with thinking off, and re-sends any empty slice up to twice. It still fails closed: a slice that stays empty gives no verdict, never an ACCEPT.
 
 - **`anchor work --list --effort` documents and tests when the Grok effort map applies.** The map (low->mid, medium/high->reasoner, xhigh->frontier) applies only with a Grok `--model` (or an endpoint whose model is Grok); list, `plan_fit.py`, and `batch_dispatch.py` classify identically (Preferred `mid` is overqualified at `--model 'Grok 4.6' --effort high`). Without a Grok `--model`, `--effort` leaves the fit tier at `--tier` (default mid); non-Grok models are never promoted by effort. `anchor work --help` states this.
 
