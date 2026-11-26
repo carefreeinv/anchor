@@ -36,7 +36,8 @@ from pathlib import Path
 ACTIONS = ("modify", "add", "remove")
 _REQUIRED = ("id", "path", "action", "why", "steps")
 _KEYS = (*_REQUIRED, "symbol")
-_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*(.*?)\s*$")
+# A backtick fence's info string cannot hold a backtick: "```diff``` here" is prose.
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})\s*(.*?)\s*$")
 _HEADING_RE = re.compile(r"(?i)^##\s+Change map\s*$")
 _ENTRY_RE = re.compile(r"^([A-Za-z_]+):(?:\s+(.*?))?\s*$")
 _ID_RE = re.compile(r"C[1-9]\d*")
@@ -113,13 +114,16 @@ def _scalar(raw: str, fail) -> str:
         if not re.fullmatch(r"'(?:[^']|'')*'", raw):
             fail(f"bad single-quoted string: {raw}")
         return raw[1:-1].replace("''", "'")
-    if raw.startswith(_PLAIN_FORBIDDEN_START) or ": " in raw or " #" in raw:
+    if raw in ("null", "Null", "NULL", "~"):
+        fail(f"{raw} is not a value: leave the key out, or quote it")
+    if (raw.startswith(_PLAIN_FORBIDDEN_START) or ": " in raw or " #" in raw
+            or raw.endswith(":")):
         fail(f"quote this value: {raw}")
     return raw
 
 
 def _int_list(raw: str, fail) -> tuple[int, ...]:
-    m = re.fullmatch(r"\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]", raw)
+    m = re.fullmatch(r"\[\s*(\d{1,4}(?:\s*,\s*\d{1,4})*)\s*\]", raw)
     if not m:
         fail(f"steps must be a list of step numbers such as [1, 2], not {raw!r}")
     return tuple(int(n) for n in m.group(1).split(","))
@@ -165,7 +169,9 @@ def read_change_map(text: str, name: str = "plan") -> list[Change] | None:
                 fail("every `- ` entry needs the same indentation")
             dash = indent
             items.append((number, {}))
-            stripped = stripped[2:].lstrip()
+            if stripped[2:3] == " ":
+                fail("put exactly one space after `-`")
+            stripped = stripped[2:]
         elif dash is None or indent != dash + 2:
             fail("indent keys two spaces past their `- `; nesting is not supported")
         m = _ENTRY_RE.match(stripped)
@@ -247,7 +253,12 @@ def _python_names(text: str) -> set[str] | None:
             found = [node.name]
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            found = [t.id for t in targets if isinstance(t, ast.Name)]
+            found = [
+                n.id for t in targets for n in ast.walk(t)
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+            ]
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            found = [a.asname or a.name.split(".")[0] for a in node.names]
         names.update(f"{outer}.{n}" if outer else n for n in found)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             outer = f"{outer}.{node.name}" if outer else node.name
@@ -278,7 +289,10 @@ def missing_targets(root: Path, changes: list[Change]) -> list[tuple[Change, str
     for change in changes:
         if change.action == "add" or any(
             other.action == "add" and other.path == change.path
-            and other.symbol in ("", change.symbol)
+            and (
+                not change.symbol or other.symbol in ("", change.symbol)
+                or change.symbol.startswith(f"{other.symbol}.")
+            )
             and min(other.steps) <= min(change.steps)
             for other in changes
         ):

@@ -395,6 +395,8 @@ def make_plan(goal: str, context: str, fleet: Fleet) -> str:
         [{"role": "system", "content": load_prompt("anchor/system-prompts/mythos-core.md")
           + "\nYour ONLY output is a plan following the template. Do not implement."},
          {"role": "user", "content": f"TEMPLATE:\n{load_prompt('anchor/templates/plan.md')}\n\n"
+                                      "Leave out the `## Change map` section unless the "
+                                      "context shows the file contents: never guess.\n\n"
                                       f"GOAL: {goal}\n\nCONTEXT:\n{context}"}],
         thinking=True, max_tokens=8192)
 
@@ -640,12 +642,53 @@ def _parsed_spans(
     return spans
 
 
+_MARKDOWN_RE = re.compile(r"[.]mdx?$")
+
+
+def _target_spans(
+    lines: list[str], symbols: list[str], path: str, radius: int,
+) -> list[tuple[int, int, int]]:
+    """Spans for change-map targets that are not Python definitions.
+
+    A Markdown heading takes its whole section; any other name, the lines around
+    each whole-word use of its last dotted part.
+    """
+    spans: list[tuple[int, int, int]] = []
+    markdown = bool(_MARKDOWN_RE.search(path))
+    for sym in symbols:
+        if markdown:
+            want = sym.lstrip("#").strip()
+            level = 0
+            start = 0
+            fenced = False
+            for i, line in enumerate([*lines, "# "]):
+                if line.lstrip().startswith(("```", "~~~")):
+                    fenced = not fenced
+                    continue
+                depth = len(line) - len(line.lstrip("#"))
+                if not depth or (fenced and i < len(lines)):
+                    continue
+                if level and depth <= level:
+                    spans.append((start, start + 1, i))
+                    level = 0
+                if not level and i < len(lines) and line.lstrip("#").strip() == want:
+                    level, start = depth, i
+            continue
+        name = re.escape(sym.removesuffix("()").rsplit(".", 1)[-1])
+        word = re.compile(rf"(?<!\w){name}(?!\w)")
+        spans += [
+            (max(0, i - radius), i + 1, min(len(lines), i + radius + 1))
+            for i, line in enumerate(lines) if word.search(line)
+        ]
+    return spans
+
+
 def _definition_spans(
     lines: list[str], symbols: list[str], *, python: bool = True,
 ) -> list[tuple[int, int, int]]:
     """``(start, signature_end, end)`` line spans of Python ``def``/``class`` symbols.
 
-    ``python=False`` (a file that is not Python) skips ``ast`` and scans the text.
+    ``python=False`` (Markdown) skips ``ast`` and scans the text.
     """
     spans: list[tuple[int, int, int]] = []
     found = _parsed_definitions(lines) if python and symbols else None
@@ -690,8 +733,9 @@ def excerpt_context_file(
     signature at least), since a model shown part of a function invents the rest.
     A quarter of the budget is first held for lines using the task's own terms, so
     a large definition cannot hide them. ``priority`` symbols (the current step's
-    change-map targets) are kept before the others. ``path``, when given, limits
-    Python parsing to Python files.
+    change-map targets) are kept before the others; one that is not a Python
+    definition keeps its Markdown section or the lines around its name. A Markdown
+    ``path`` is never parsed as Python.
     Windows of ``radius`` lines around lines that mention a task term are ranked
     by how many distinct terms they cover and kept, best first, until ``budget``
     chars; gaps are marked. A file already within budget, or one no term matches,
@@ -706,8 +750,13 @@ def excerpt_context_file(
     terms = _task_terms(task, symbols)
     lines = text.splitlines()
     hits = [i for i, ln in enumerate(lines) if any(t in ln for t in terms)]
-    python = not path or path.endswith((".py", ".pyi"))
-    ahead = _definition_spans(lines, first, python=python)
+    python = not bool(_MARKDOWN_RE.search(path))
+    ahead: list[tuple[int, int, int]] = []
+    for sym in first:
+        ahead += (
+            _definition_spans(lines, [sym], python=python)
+            or _target_spans(lines, [sym], path, radius)
+        )
     spans = ahead + [
         s for s in _definition_spans(lines, symbols[len(first):], python=python)
         if s not in ahead
@@ -946,7 +995,12 @@ def step_changes(task: str, plan: str, tree: Path) -> list[plan_changes.Change]:
         changes = plan_changes.read_change_map(plan) or []
     except plan_changes.ChangeMapError:
         return []
-    numbers = {n for n, row in plan_changes.step_rows(plan) if row == task}
+    # A continuation window's task text quotes the original row on its own line.
+    continued = task.startswith("CONTINUATION")
+    numbers = {
+        n for n, row in plan_changes.step_rows(plan)
+        if row == task or (continued and f"\n{row}\n" in task)
+    }
     mine = [c for c in changes if numbers.intersection(c.steps)]
     gone = {c.id for c, _ in plan_changes.missing_targets(tree, changes)}
     return [c for c in mine if c.id not in gone]

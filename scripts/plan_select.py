@@ -128,11 +128,12 @@ DEPENDS_SECTION_RE = re.compile(
     r"^##\s+Depends on(?:\s*\(detail\))?\s*$([\s\S]*?)(?=^##\s|\Z)",
     re.MULTILINE | re.IGNORECASE,
 )
-# A slug is backticked, or followed by nothing, punctuation or a dash: a label such
-# as "Soft coord:" is prose, not a dependency named "Soft".
+# A slug is backticked, holds a separator (``a-b``, ``a/b``), or is one word followed
+# by nothing or punctuation other than a colon: "Soft coord:" and "Note:" are prose.
 DEPENDS_BULLET_RE = re.compile(
     r"^[ \t]*-[ \t]*(?:`([a-zA-Z0-9][a-zA-Z0-9._/-]*)`"
-    r"|([a-zA-Z0-9][a-zA-Z0-9._/-]*)(?=[ \t]*(?:$|[—–:(,;]|-[ \t])))",
+    r"|([a-zA-Z0-9]+(?:[._/-]+[a-zA-Z0-9]+)+(?![a-zA-Z0-9])"
+    r"|[a-zA-Z0-9]+(?=[ \t]*(?:$|[—–(,;.\[→]|-[ \t]))))",
     re.MULTILINE,
 )
 TITLE_RE = re.compile(r"^#\s+(.+)$", re.MULTILINE)

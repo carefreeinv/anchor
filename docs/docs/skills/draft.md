@@ -109,6 +109,8 @@ User passes `--promote <slug>` (or `promote <slug>`). Agent reads the plan and c
 | Repair existing behavior | Header **Value:** high \| medium \| low |
 | Defect language in Goal | Product surface expansion |
 
+Before moving a plan by hand, run `python scripts/plan_changes.py <plan>` (`.anchor/scripts/` in a scaffolded project) and refuse to promote it if that fails.
+
 If still ambiguous, ask once (bug vs feature) — do not guess. Optional natural language (“as a bug”) overrides. Then `git mv` (preferred) into that lane with the **same basename** (keep `.local.md` if present). Refuse if the target basename already exists. Warn if Goal/Done when is thin or Depends on looks unmet. Do **not** auto-start `/work`. Report **from → to** and a one-line lane reason.
 
 ## Install (platform wiring)

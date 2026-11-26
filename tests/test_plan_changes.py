@@ -182,3 +182,50 @@ def test_cli_reports_ok_missing_and_no_map(tree, capsys):
     out, err = capsys.readouterr()
     assert "1 change(s) OK" in out and "no change map" in out
     assert "bad.md line" in err and "gone is not in pkg/mod.py" in err
+
+
+def test_prose_that_starts_with_backticks_does_not_hide_the_map():
+    text = plan().replace("# Plan: x\n", "# Plan: x\n```diff``` output is expected.\n")
+
+    assert [c.id for c in read_change_map(text)] == ["C1"]
+    with pytest.raises(ChangeMapError):
+        read_change_map(text.replace("action: modify", "action: bogus"))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('why: "Escape the title: it breaks"', "why: null"),
+        ('why: "Escape the title: it breaks"', "why: ~"),
+        ('why: "Escape the title: it breaks"', "why: fix this:"),
+        ("path: pkg/mod.py", "path: NULL"),
+        ("  - id: C1", "  -   id: C1"),
+        ("steps: [1, 2]", "steps: [" + "9" * 5000 + "]"),
+    ],
+)
+def test_values_yaml_would_read_differently_are_refused(old, new):
+    with pytest.raises(ChangeMapError, match="line "):
+        read_change_map(plan().replace(old, new, 1))
+
+
+@pytest.mark.parametrize(("added", "later"), [("Foo", ""), ("Foo", "Foo.bar"), ("", "x")])
+def test_parts_of_an_earlier_add_are_not_missing(tree, added, later):
+    def entry(ident, action, symbol, step):
+        line = f"    symbol: {symbol}\n" if symbol else ""
+        return (f"  - id: {ident}\n    path: new.py\n{line}    action: {action}\n"
+                f"    why: x\n    steps: [{step}]\n")
+
+    block = "version: 1\nchanges:\n" + entry("C1", "add", added, 1) + entry("C2", "modify", later, 2)
+
+    assert check_change_map(plan(block), tree)[1] == []
+
+
+@pytest.mark.parametrize("symbol", ["a", "b", "os", "alias", "rest"])
+def test_tuple_assignments_and_imports_count_as_symbols(tree, symbol):
+    (tree / "pkg/mod.py").write_text(
+        "import os.path\nfrom x import y as alias\na, (b, *rest) = f()\n", encoding="utf-8",
+    )
+
+    text = plan().replace("Widget.render", symbol)
+
+    assert check_change_map(text, tree)[1] == []

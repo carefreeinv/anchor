@@ -120,6 +120,9 @@ Resolve draft under `drafts/`; read fully; **infer** ready lane:
 | Repair existing behavior | Header **Value:** high\|medium\|low |
 | Pure defect language in Goal | Expansion of product surface |
 
+Before moving a plan by hand, run `python scripts/plan_changes.py <plan>`
+(`.anchor/scripts/` in a scaffolded project) and refuse to promote it if that fails.
+
 If ambiguous: ask once (bug vs feature), then stop. Optional user wording
 (“as a bug”, “as a feature”) overrides. Then `git mv` (or `mv`) to
 `.plans/bugs/` or `.plans/features/` with the **same basename** (keep

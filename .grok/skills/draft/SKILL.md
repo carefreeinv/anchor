@@ -159,6 +159,9 @@ only when no matching draft file exists.
 
 ## Mode: promote (user-authorized)
 
+Before moving a plan by hand, run `python scripts/plan_changes.py <plan>`
+(`.anchor/scripts/` in a scaffolded project) and refuse to promote it if that fails.
+
 **Only** when args include `--promote` or bare `promote` plus a resolvable
 slug/path. Do **not** require a `bugs`/`features` flag — **infer the ready lane
 from the plan body** (and optional user wording).

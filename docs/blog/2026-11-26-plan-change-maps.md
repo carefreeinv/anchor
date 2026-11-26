@@ -6,7 +6,7 @@ tags: [tooling]
 
 A plan can now end with a change map: one `yaml` block listing each file, and
 optionally each function, class or heading, that must change, why, and in which
-step. `anchor work` sends the executor the code that the current step names.
+step. `anchor work` sends the executor excerpts for the targets of the current step.
 
 <!-- truncate -->
 
@@ -27,6 +27,8 @@ changes:
 ````
 
 `action` is `modify`, `add` or `remove`. The plan template describes each key.
+A Python definition or Markdown section is sent whole when it fits the excerpt
+budget; otherwise the executor gets the lines around the name.
 
 ## What the CLI does with it
 

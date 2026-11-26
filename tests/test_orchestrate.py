@@ -2113,7 +2113,7 @@ def test_long_dash_line_in_a_markdown_file_excerpts_without_error(monkeypatch):
     assert "## Usage" in excerpt_context_file(text, "x", ["Usage"], path="mod.py")
 
 
-def test_only_python_files_are_parsed(monkeypatch):
+def test_markdown_is_not_parsed_as_python(monkeypatch):
     import ast
 
     from orchestrate import excerpt_context_file
@@ -2218,3 +2218,64 @@ def test_work_start_and_plan_checks_leave_a_plan_without_a_map_alone(
     events = [e["event"] for e in json.loads(out.read_text())["events"]]
     assert "change-map-missing" not in events and fleet.ep.calls >= 1
 
+
+def test_a_continuation_window_keeps_its_steps_change_map(tmp_path):
+    from orchestrate import split_tasks, step_changes
+
+    _map_tree(tmp_path)
+    plan = _MAP_PLAN + _MAP_BLOCK
+    row = split_tasks(plan)[0]
+    second = f"CONTINUATION (window 2) of this task:\n{row}\n\nALREADY DONE: none"
+    third = f"CONTINUATION (window 3) of this task:\n{second}\n\nmore"
+
+    for task in (row, second, third):
+        assert [c.id for c in step_changes(task, plan, tmp_path)] == ["C1"]
+
+
+def test_markdown_target_keeps_its_whole_section():
+    from orchestrate import excerpt_context_file
+
+    section = "".join(f"step {i}\n" for i in range(30))
+    text = (
+        "intro\n" * 900 + "## CI/CD\n```\n# not a heading\n```\n" + section
+        + "### Sub\nsub-row\n## Next\nafter\n" + "outro\n" * 900
+    )
+
+    got = excerpt_context_file(text, "x", budget=3_000, priority=["CI/CD"], path="doc.md")
+
+    assert section in got and "sub-row" in got and "after" not in got
+
+
+@pytest.mark.parametrize("symbol", ["Widget.renderTitle", "go"])
+def test_non_python_target_keeps_the_lines_around_its_name(symbol):
+    from orchestrate import excerpt_context_file
+
+    name = symbol.rsplit(".", 1)[-1]
+    text = "var a = 1;\n" * 5_000 + f"function {name}() {{\n  return 'body';\n}}\n"
+
+    got = excerpt_context_file(text, "x", budget=3_000, priority=[symbol], path="w.js")
+
+    assert f"function {name}()" in got and "return 'body';" in got
+
+
+@pytest.mark.parametrize("path", ["", "bin/tool", "mod.pyw", "MOD.PY"])
+def test_python_without_a_py_suffix_is_still_parsed(path):
+    from orchestrate import excerpt_context_file
+
+    text = (
+        "class A:\n    def run(self):\n        return 'wanted'\n\n" + "V = 0\n" * 3_000
+        + "class B:\n    def run(self):\n        return 'other'\n"
+    )
+
+    got = excerpt_context_file(text, "x", ["A.run"], budget=600, path=path)
+
+    assert "wanted" in got and "other" not in got
+
+
+def test_generated_plans_are_told_not_to_guess_a_change_map():
+    from orchestrate import make_plan
+
+    fleet = FakeFleet([PLAN_TEXT])
+    make_plan("g", "", fleet)
+
+    assert "never guess" in fleet.ep.last_messages[1]["content"]

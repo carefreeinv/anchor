@@ -2989,3 +2989,13 @@ def test_draft_promote_accepts_no_map_and_a_valid_one(project, block):
     code, doc = cli(["draft", "--promote", "d1", "--root", str(project)])
 
     assert code == 0, doc
+
+
+def test_draft_promote_moves_a_plan_that_is_not_utf8(project):
+    write(project, "drafts", "d1")
+    path = project / ".plans" / "drafts" / "d1.md"
+    path.write_bytes(path.read_bytes() + b"\nlatin-1: \xe9\n")
+
+    code, doc = cli(["draft", "--promote", "d1", "--to", "features", "--root", str(project)])
+
+    assert code == 0, doc

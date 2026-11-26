@@ -2113,7 +2113,7 @@ def _refuse_bad_change_map(ref, root: Path) -> None:
 
     try:
         _, missing = plan_changes.check_change_map(
-            ref.path.read_text(encoding="utf-8"), root, ref.rel,
+            ref.path.read_text(encoding="utf-8", errors="replace"), root, ref.rel,
         )
     except plan_changes.ChangeMapError as exc:
         raise CliError(f"change map: {exc}") from exc
