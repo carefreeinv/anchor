@@ -261,25 +261,26 @@ def orchestrate_worktree_args(
 ) -> list[str]:
     """``--worktree`` for a feature tree; never main/master/dev/develop.
 
-    A ``WorktreeError`` in a git project raises: running without the tree would
-    let the executor write into the checkout it was started from. A project
-    that is not a git repository still runs with no worktree.
+    Any failure to prepare the tree in a git project raises ``WorktreeError``
+    (a non-``WorktreeError`` is wrapped, cause chained): running without the tree
+    would let the executor write into the checkout it was started from. A
+    project that is not a git repository still runs with no worktree.
     """
+    from worktree_for_agent import (
+        DirtyWorktreeError,
+        WorktreeError,
+        assert_git_repo,
+        ensure_worktree,
+    )
+
     path: Path | None = None
     if agent_id:
         try:
-            from worktree_for_agent import (
-                DirtyWorktreeError,
-                WorktreeError,
-                assert_git_repo,
-                ensure_worktree,
-            )
-
             rec = ensure_worktree(Path(root), agent_id, slug=slug)
             path = Path(rec.path)
         except DirtyWorktreeError:
             raise
-        except WorktreeError as exc:
+        except Exception as exc:  # noqa: BLE001 — classified below
             try:
                 assert_git_repo(Path(root))
             except WorktreeError:
@@ -288,13 +289,9 @@ def orchestrate_worktree_args(
                     file=sys.stderr,
                 )
                 return []
-            raise
-        except Exception as exc:  # noqa: BLE001 — missing git or unexpected error
-            print(
-                f"[work_once] worktree ensure skipped: {exc}",
-                file=sys.stderr,
-            )
-            return []
+            if isinstance(exc, WorktreeError):
+                raise
+            raise WorktreeError(f"worktree ensure failed: {exc}") from exc
     if path is None:
         return []
     branch = _git_branch(path)

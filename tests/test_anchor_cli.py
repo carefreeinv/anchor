@@ -444,6 +444,7 @@ def test_work_run_refuses_when_worktree_cannot_be_prepared(project, monkeypatch,
     assert code != 0
     assert seen == []
     assert "not a registered git worktree" in capsys.readouterr().err
+    assert (project / ".plans" / "in-progress" / "f1.md").is_file()
 
 
 def test_work_run_interactive_extras_include_worktree(project, monkeypatch, tmp_path):

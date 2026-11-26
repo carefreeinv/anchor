@@ -1047,6 +1047,26 @@ def test_orchestrate_worktree_args_refuses_worktree_error_in_git_project(
         work_once.orchestrate_worktree_args(git_repo, "agent-a", "slug")
 
 
+def test_orchestrate_worktree_args_wraps_other_errors_in_git_project(
+    monkeypatch, git_repo: Path
+):
+    import pytest
+    import worktree_for_agent
+
+    for err in (
+        subprocess.CalledProcessError(128, ["git", "branch"], stderr="index.lock exists"),
+        PermissionError("registry.json"),
+        ValueError("corrupt registry"),
+    ):
+        def boom(*a, _err=err, **k):
+            raise _err
+
+        monkeypatch.setattr(worktree_for_agent, "ensure_worktree", boom)
+        with pytest.raises(worktree_for_agent.WorktreeError, match="worktree ensure failed") as info:
+            work_once.orchestrate_worktree_args(git_repo, "agent-a", "slug")
+        assert info.value.__cause__ is err
+
+
 def test_orchestrate_worktree_args_non_git_project_runs_without_worktree(
     monkeypatch, tmp_path: Path, capsys
 ):
