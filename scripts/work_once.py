@@ -259,17 +259,37 @@ def orchestrate_worktree_args(
     agent_id: str | None,
     slug: str | None,
 ) -> list[str]:
-    """``--worktree`` for a feature tree; never main/master/dev/develop."""
+    """``--worktree`` for a feature tree; never main/master/dev/develop.
+
+    A ``WorktreeError`` in a git project raises: running without the tree would
+    let the executor write into the checkout it was started from. A project
+    that is not a git repository still runs with no worktree.
+    """
     path: Path | None = None
     if agent_id:
         try:
-            from worktree_for_agent import DirtyWorktreeError, ensure_worktree
+            from worktree_for_agent import (
+                DirtyWorktreeError,
+                WorktreeError,
+                assert_git_repo,
+                ensure_worktree,
+            )
 
             rec = ensure_worktree(Path(root), agent_id, slug=slug)
             path = Path(rec.path)
         except DirtyWorktreeError:
             raise
-        except Exception as exc:  # noqa: BLE001 — WorktreeError or missing git
+        except WorktreeError as exc:
+            try:
+                assert_git_repo(Path(root))
+            except WorktreeError:
+                print(
+                    f"[work_once] worktree ensure skipped: {exc}",
+                    file=sys.stderr,
+                )
+                return []
+            raise
+        except Exception as exc:  # noqa: BLE001 — missing git or unexpected error
             print(
                 f"[work_once] worktree ensure skipped: {exc}",
                 file=sys.stderr,
@@ -1065,11 +1085,11 @@ def _one_claim(root: Path, plans_root: Path, worker, args) -> tuple[int, int]:
                 return 2, 1
         extra = orchestrate_identity_args(args) + extra
         if "--worktree" not in extra:
-            from worktree_for_agent import DirtyWorktreeError
+            from worktree_for_agent import WorktreeError
 
             try:
                 extra = extra + orchestrate_worktree_args(root, args.agent_id, slug)
-            except DirtyWorktreeError as exc:
+            except WorktreeError as exc:
                 print(
                     f"[work_once] refuse --run: {exc}\n"
                     f"[work_once] plan stays in in-progress/; lease left on plan",

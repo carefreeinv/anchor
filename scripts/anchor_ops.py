@@ -786,7 +786,7 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
             res.notes.append("execute skipped: no orchestrate hook on this transport")
             res.need("execute", NEEDS_MODEL, detail)
             return res
-        from worktree_for_agent import DirtyWorktreeError
+        from worktree_for_agent import WorktreeError
         from work_once import (
             orchestrate_identity_args,
             orchestrate_worktree_args,
@@ -801,13 +801,13 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
             extra = extra + orchestrate_worktree_args(
                 params.root, ctx.agent_id, slug
             )
-        except DirtyWorktreeError as exc:
+        except WorktreeError as exc:
             res.exit_code = EXIT_ERROR
             res.error = f"{exc}; plan stays in in-progress/"
             res.need(
                 "execute",
                 NEEDS_MODEL,
-                next_command(f"anchor work {slug}", f"resume {title} once the tree is clean"),
+                next_command(f"anchor work {slug}", f"resume {title} once the worktree problem is fixed"),
             )
             return res
         code = run_orchestrate_with_resume(

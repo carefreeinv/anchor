@@ -425,6 +425,27 @@ def test_work_run_forwards_endpoint_interactive(project, monkeypatch, tmp_path):
     assert len(extra) >= 6
 
 
+def test_work_run_refuses_when_worktree_cannot_be_prepared(project, monkeypatch, capsys):
+    import work_once
+    import worktree_for_agent
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(work_once, "run_orchestrate", lambda _d, extra: seen.append(extra) or 0)
+
+    def boom(*a, **k):
+        raise worktree_for_agent.WorktreeError("path exists but is not a registered git worktree")
+
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", boom)
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--no-fit-check"],
+        interactive=True,
+    )
+    assert code != 0
+    assert seen == []
+    assert "not a registered git worktree" in capsys.readouterr().err
+
+
 def test_work_run_interactive_extras_include_worktree(project, monkeypatch, tmp_path):
     import work_once
 

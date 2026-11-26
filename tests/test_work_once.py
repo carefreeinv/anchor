@@ -1033,6 +1033,55 @@ def test_orchestrate_worktree_args_propagates_dirty_refusal(monkeypatch, tmp_pat
         work_once.orchestrate_worktree_args(tmp_path, "agent-a", "slug")
 
 
+def test_orchestrate_worktree_args_refuses_worktree_error_in_git_project(
+    monkeypatch, git_repo: Path
+):
+    import pytest
+    import worktree_for_agent
+
+    def boom(*a, **k):
+        raise worktree_for_agent.WorktreeError("path exists but is not a registered git worktree")
+
+    monkeypatch.setattr(worktree_for_agent, "ensure_worktree", boom)
+    with pytest.raises(worktree_for_agent.WorktreeError, match="not a registered"):
+        work_once.orchestrate_worktree_args(git_repo, "agent-a", "slug")
+
+
+def test_orchestrate_worktree_args_non_git_project_runs_without_worktree(
+    monkeypatch, tmp_path: Path, capsys
+):
+    import worktree_for_agent
+
+    def boom(*a, **k):
+        raise worktree_for_agent.WorktreeError(f"not a git repository: {tmp_path}")
+
+    monkeypatch.setattr(worktree_for_agent, "ensure_worktree", boom)
+    assert work_once.orchestrate_worktree_args(tmp_path, "agent-a", "slug") == []
+    assert "worktree ensure skipped" in capsys.readouterr().err
+
+
+def test_run_refuses_before_any_executor_call_when_worktree_path_is_stale(
+    monkeypatch, git_repo: Path, capsys
+):
+    root = _root(git_repo)
+    _plan(root / ".plans" / "features" / "a.md", preferred="mid")
+    stale = root / "var" / "worktrees" / "w"
+    stale.mkdir(parents=True)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        work_once, "run_orchestrate", lambda plan_path, extra: calls.append(extra) or 0
+    )
+    code = work_once.main([
+        "--root", str(root), "--once", "--run",
+        "--tier", "mid", "--agent-id", "w", "--slug", "a",
+    ])
+    assert code == 2
+    assert calls == []
+    assert stale.is_dir()
+    assert (root / ".plans" / "in-progress" / "a.md").is_file()
+    assert "not a registered git worktree" in capsys.readouterr().err
+
+
 def test_named_slug_in_review_needed_stderr_names_lane(tmp_path, capsys):
     root = _root(tmp_path)
     _plan(root / ".plans" / "review-needed" / "parked.md")
