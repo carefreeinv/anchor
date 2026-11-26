@@ -2108,10 +2108,25 @@ def infer_ready_lane(markdown: str) -> tuple[str, str] | None:
     return None
 
 
+def _refuse_bad_change_map(ref, root: Path) -> None:
+    """Refuse to promote a plan whose change map is malformed or names missing targets."""
+    import plan_changes
+
+    try:
+        _, missing = plan_changes.check_change_map(
+            ref.path.read_text(encoding="utf-8", errors="replace"), root, ref.rel,
+        )
+    except plan_changes.ChangeMapError as exc:
+        raise CliError(f"change map: {exc}") from exc
+    if missing:
+        raise CliError("change map targets not found:\n" + "\n".join(missing))
+
+
 @_op("draft.promote", mutates=True, requires=None)
 def op_draft_promote(params: DraftPromoteParams, answers: Answers, _ctx: Ctx) -> Result:
     plans = plans_root(params.root)
     ref = _one(plans, "drafts", params.slug)
+    _refuse_bad_change_map(ref, plans.parent)
     if params.to:
         lane, reason = params.to, "--to"
     else:
@@ -2142,7 +2157,9 @@ def _delegated_draft(params: DraftCreateParams, ctx: Ctx, skeleton: str, res: Re
         template = ""
     user = (
         "Write ONE complete plan file following this template. Output only the "
-        f"markdown.\n\nTEMPLATE:\n{template}\n\nSTARTING POINT:\n{skeleton}"
+        "markdown. You have not read this project's files, so leave out the "
+        "`## Change map` section: never guess a file or symbol for it."
+        f"\n\nTEMPLATE:\n{template}\n\nSTARTING POINT:\n{skeleton}"
     )
     try:
         name, out = _try_delegate(ctx, endpoint=params.delegate or "auto", role="planner",
@@ -2602,8 +2619,15 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
             "promote ok" if promo_data.get("ok") else f"promote skipped ({promo_data.get('skipped')})",
         )
     if params.release:
-        idle = watch_release_idle_reason(root)
-        if idle:
+        _watch_status(ctx, params, "release: checking the last tag and CHANGELOG")
+        stuck = watch_release_recover(root, params.push)
+        idle = None if stuck else watch_release_idle_reason(root)
+        if stuck:
+            res.data["release"] = stuck
+            if stuck["exit_code"] != EXIT_OK:
+                res.exit_code = stuck["exit_code"]
+                res.error = res.error or stuck["error"]
+        elif idle:
             res.data["release"] = {"ok": False, "skipped": idle}
         else:
             _watch_status(ctx, params, "release starting")
@@ -2629,6 +2653,8 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
         rel = res.data["release"]
         if rel.get("skipped"):
             line = f"release skipped ({rel['skipped']})"
+        elif "pushed" in rel:
+            line = f"release pushed tag={rel.get('tag')} (retry)"
         elif rel.get("exit_code") == EXIT_OK:
             line = f"release tag={rel.get('tag')}"
         else:
@@ -2764,6 +2790,44 @@ def watch_release_idle_reason(root: Path) -> str | None:
     if not _unreleased_has_bullets(root):
         return "unreleased-empty"
     return None
+
+
+def watch_release_recover(root: Path, push: bool) -> dict[str, Any] | None:
+    """Finish or report a ``watch --release`` ship that stopped partway.
+
+    None when HEAD is not a ``Release <tag>`` commit left untagged or unpushed.
+    An untagged one is only reported: tagging it here would skip the release
+    gates. With ``push``, a tagged one that origin lacks is pushed (never forced).
+    """
+    try:
+        subject = _git_out(root, "log", "-1", "--format=%s")
+    except CliError:
+        return None
+    m = re.fullmatch(r"Release (v?\d+\.\d+\.\d+)", subject)
+    if not m:
+        return None
+    tag = m.group(1)
+    out: dict[str, Any] = {"tag": tag, "exit_code": EXIT_ERROR, "error": None}
+    here = _git_c(root, "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}")
+    if here.returncode != 0:
+        out["error"] = (
+            f"HEAD is `Release {tag}` but tag {tag} is missing; fix the cause, then "
+            f"run: git tag -a {tag} -m 'Release {tag}'"
+        )
+        return out
+    if not push or here.stdout.strip() != _git_c(root, "rev-parse", "HEAD").stdout.strip():
+        return None
+    base = _release_base(root, None)
+    remote = _git_c(root, "ls-remote", "--tags", "origin", f"refs/tags/{tag}")
+    if remote.returncode == 0:
+        if remote.stdout.strip():
+            return None
+        remote = _git_c(root, "push", "origin", base, tag)
+    if remote.returncode != 0:
+        out["error"] = f"tag {tag} is not pushed: {remote.stderr.strip() or 'git failed'}"
+        return out
+    out.update(exit_code=EXIT_OK, pushed=[base, tag])
+    return out
 
 
 def _last_semver_tag(root: Path) -> str | None:

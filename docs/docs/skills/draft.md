@@ -88,6 +88,14 @@ Populate `## Progress` **last**, after `## Steps` and `## Done when` exist: one 
 
 Populate `## Likely touch points` **last too**, once `## Context read` and `## Steps` have surfaced real files/symbols: a short, deduped, whole-plan list (file, and a function/class name when known) so a lesser executor sees roughly where to look before reading the rest of the plan. Advisory/best-effort only — never invent a plausible file/symbol; write "not applicable" for a genuinely exploratory plan. Never changes what's enforced: the per-step `Touches` column and a task spec's `## Files in scope` (scope-gate-checked) stay authoritative.
 
+**Write `## Change map` last of all**, only for files you have actually read: one
+fenced `yaml` block listing each file (and symbol, when known) that must change,
+with `id`, `path`, `action` (`modify` / `add` / `remove`), `why` and `steps`.
+Never guess a file or symbol; leave the section out instead, and the plan works
+as usual. The format is in the plan template. Check it with
+`python scripts/plan_changes.py <plan>` (`.anchor/scripts/` in a scaffolded
+project); promotion requires it to pass.
+
 **Whole-tree gates: one plan, not several.** Findings that share one **whole-tree** gate (`ruff check .`, `mypy .`, `tsc --noEmit`, a full `pytest`, any check CI runs without path scoping) belong in **one** plan with per-file Steps. A step's `Verify by` may still be scoped (`ruff check <one file>`), which keeps the isolation a split was reaching for. Splitting them across plans makes every branch fail the gate — each is uncommittable until the other lands.
 
 In the plan template, every `## Done when` criterion must also be satisfiable on a **green** tree; a scope guardrail belongs under `## Constraints`, not as an acceptance condition.
@@ -100,6 +108,8 @@ User passes `--promote <slug>` (or `promote <slug>`). Agent reads the plan and c
 | Fix, regression, crash, incorrect behavior | New capability, add / support / enable |
 | Repair existing behavior | Header **Value:** high \| medium \| low |
 | Defect language in Goal | Product surface expansion |
+
+Before moving a plan by hand, run `python scripts/plan_changes.py <plan>` (`.anchor/scripts/` in a scaffolded project) and refuse to promote it if that fails.
 
 If still ambiguous, ask once (bug vs feature) — do not guess. Optional natural language (“as a bug”) overrides. Then `git mv` (preferred) into that lane with the **same basename** (keep `.local.md` if present). Refuse if the target basename already exists. Warn if Goal/Done when is thin or Depends on looks unmet. Do **not** auto-start `/work`. Report **from → to** and a one-line lane reason.
 

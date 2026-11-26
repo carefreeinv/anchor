@@ -37,6 +37,7 @@ import time
 import warnings
 from pathlib import Path
 
+import plan_changes
 import plan_store
 from anchor_client import (
     EmptyAssistantText,
@@ -276,7 +277,7 @@ def write_human_report(root: Path, *, task_id: str, task_slug: str | None, repor
     short = task_id.split(":")[-1]
     name = f"{task_slug}-{short}" if task_slug else short
     path = out_dir / f"{name}.md"
-    path.write_text(report, encoding="utf-8")
+    path.write_text(report, encoding="utf-8", errors="backslashreplace")
     return path
 
 
@@ -320,7 +321,8 @@ def archive_transcript(root: Path, *, task_id: str, attempt: int, ep_name: str,
         f"--- attempt {attempt} | endpoint={ep_name} | "
         f"{time.strftime('%Y-%m-%dT%H:%M:%S')} ---\n"
     )
-    with path.open("a", encoding="utf-8") as fh:
+    # A model reply can hold an unpaired surrogate, which strict UTF-8 refuses.
+    with path.open("a", encoding="utf-8", errors="backslashreplace") as fh:
         fh.write(header)
         fh.write(out or "")
         fh.write("\n\n")
@@ -393,6 +395,8 @@ def make_plan(goal: str, context: str, fleet: Fleet) -> str:
         [{"role": "system", "content": load_prompt("anchor/system-prompts/mythos-core.md")
           + "\nYour ONLY output is a plan following the template. Do not implement."},
          {"role": "user", "content": f"TEMPLATE:\n{load_prompt('anchor/templates/plan.md')}\n\n"
+                                      "Leave out the `## Change map` section unless the "
+                                      "context shows the file contents: never guess.\n\n"
                                       f"GOAL: {goal}\n\nCONTEXT:\n{context}"}],
         thinking=True, max_tokens=8192)
 
@@ -602,7 +606,7 @@ def _parsed_definitions(lines: list[str]) -> list[tuple[str, ast.AST]] | None:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)
             tree = ast.parse("\n".join(lines))
-    except (SyntaxError, ValueError, RecursionError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
     kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
     found: list[tuple[str, ast.AST]] = []
@@ -638,10 +642,66 @@ def _parsed_spans(
     return spans
 
 
-def _definition_spans(lines: list[str], symbols: list[str]) -> list[tuple[int, int, int]]:
-    """``(start, signature_end, end)`` line spans of Python ``def``/``class`` symbols."""
+_MARKDOWN_RE = re.compile(r"[.]mdx?$")
+_PYTHON_RE = re.compile(r"(?i)[.]py[iw]?$")
+# Uses of a name kept for a target that has no definition span.
+TARGET_USES = 3
+
+
+def _is_python(path: str, lines: list[str]) -> bool:
+    """Whether to hand a file to ``ast``: it can crash on large non-Python text."""
+    if not path or _PYTHON_RE.search(path):
+        return True
+    first = lines[0] if lines else ""
+    return "." not in Path(path).name and first.startswith("#!") and "python" in first
+
+
+def _target_spans(
+    lines: list[str], symbols: list[str], path: str, radius: int,
+) -> list[tuple[int, int, int]]:
+    """Spans for change-map targets that are not Python definitions.
+
+    A Markdown heading takes its whole section. Any other name takes the lines
+    around at most ``TARGET_USES`` whole-word uses of its last dotted part, only
+    those that look like a definition when there are any.
+    """
     spans: list[tuple[int, int, int]] = []
-    found = _parsed_definitions(lines) if symbols else None
+    markdown = bool(_MARKDOWN_RE.search(path))
+    headings = plan_changes.markdown_headings("\n".join(lines)) if markdown else []
+    for sym in symbols:
+        if markdown:
+            want = sym.lstrip("#").strip()
+            for at, (start, depth, title) in enumerate(headings):
+                if title == want:
+                    end = next(
+                        (i for i, d, _ in headings[at + 1:] if d <= depth), len(lines),
+                    )
+                    spans.append((start, start + 1, end))
+            continue
+        name = re.escape(sym.removesuffix("()").rsplit(".", 1)[-1])
+        word = re.compile(rf"(?<!\w){name}(?!\w)")
+        defines = re.compile(
+            rf"\b(?:function|const|let|var|class|def|fn|func|type|interface)\s+\*?{name}(?!\w)"
+            rf"|^\s*(?:(?:async|export|static|public|private)\s+)*{name}\s*(?:=(?!=)|:|\([^;]*\{{)"
+        )
+        uses = [i for i, line in enumerate(lines) if word.search(line)]
+        chosen = [i for i in uses if defines.search(lines[i])] or uses
+        spans += [
+            (max(0, i - radius), i + 1, min(len(lines), i + radius + 1))
+            for i in chosen[:TARGET_USES]
+        ]
+    return spans
+
+
+def _definition_spans(
+    lines: list[str], symbols: list[str], *, python: bool = True,
+) -> list[tuple[int, int, int]]:
+    """``(start, signature_end, end)`` line spans of Python ``def``/``class`` symbols.
+
+    ``python=False`` (a file that is not Python) skips ``ast`` and scans the text.
+    """
+    spans: list[tuple[int, int, int]] = []
+    found = _parsed_definitions(lines) if python and symbols else None
     for sym in symbols:
         if found is not None:
             spans += _parsed_spans(lines, found, sym)
@@ -675,14 +735,17 @@ def _term_windows(
 def excerpt_context_file(
     text: str, task: str, symbols: list[str] | None = None,
     *, budget: int = CONTEXT_EXCERPT_CHARS, radius: int = CONTEXT_WINDOW_LINES,
-    head_fallback: bool = False,
+    head_fallback: bool = False, priority: list[str] | None = None, path: str = "",
 ) -> str:
     """The relevant hunks of a read-only context file, not the whole file.
 
     A named symbol defined in the file is kept whole when it fits the budget (its
     signature at least), since a model shown part of a function invents the rest.
     A quarter of the budget is first held for lines using the task's own terms, so
-    a large definition cannot hide them.
+    a large definition cannot hide them. ``priority`` symbols (the current step's
+    change-map targets) are kept before the others; one that is not a Python
+    definition keeps its Markdown section or the lines around its name. Only a
+    Python ``path`` is parsed with ``ast``.
     Windows of ``radius`` lines around lines that mention a task term are ranked
     by how many distinct terms they cover and kept, best first, until ``budget``
     chars; gaps are marked. A file already within budget, or one no term matches,
@@ -692,10 +755,22 @@ def excerpt_context_file(
     """
     if len(text) <= budget:
         return text
-    terms = _task_terms(task, symbols or [])
+    first = list(priority or [])
+    symbols = first + [s for s in symbols or [] if s not in first]
+    terms = _task_terms(task, symbols)
     lines = text.splitlines()
     hits = [i for i, ln in enumerate(lines) if any(t in ln for t in terms)]
-    spans = _definition_spans(lines, symbols or [])
+    python = _is_python(path, lines)
+    ahead: list[tuple[int, int, int]] = []
+    for sym in first:
+        ahead += (
+            _definition_spans(lines, [sym], python=python)
+            or _target_spans(lines, [sym], path, radius)
+        )
+    spans = ahead + [
+        s for s in _definition_spans(lines, symbols[len(first):], python=python)
+        if s not in ahead
+    ]
     if not hits and not spans:
         if not head_fallback:
             return text
@@ -727,7 +802,7 @@ def excerpt_context_file(
     for lo, sig_end, _ in spans:
         take(lo, sig_end, budget)
     # Then the task's own terms (not the symbol names), rarest first, in a reserve.
-    names = {part for s in symbols or [] for part in (s, s.rsplit(".", 1)[-1])}
+    names = {part for s in symbols for part in (s, s.rsplit(".", 1)[-1])}
     own = [t for t in _task_terms(task, []) if t.rstrip("()") not in names]
     count = {t: sum(t in ln for ln in lines) for t in own}
     reserve = used + budget // 4
@@ -738,7 +813,10 @@ def excerpt_context_file(
         if not take(lo, hi, min(reserve, budget)):
             take(i, i + 1, min(reserve, budget))
     # Then whole definitions, smallest first.
-    named = sorted(((lo, hi) for lo, _, hi in spans), key=lambda s: s[1] - s[0])
+    named = [
+        (lo, hi) for group in (ahead, spans[len(ahead):])
+        for lo, _, hi in sorted(group, key=lambda s: s[2] - s[0])
+    ]
     # Inside a named definition, lines using a hyphenated task word ("explore-only").
     words = re.findall(r"\b[a-z]+(?:-[a-z]+)+\b", task)
     inside = [
@@ -767,7 +845,10 @@ def excerpt_context_file(
     return "\n".join(out) + "\n"
 
 
-def _excerpt_touches_body(rel: str, text: str, task: str, symbols: list[str] | None) -> str:
+def _excerpt_touches_body(
+    rel: str, text: str, task: str, symbols: list[str] | None,
+    priority: list[str] | None = None,
+) -> str:
     """A file the task edits: whole when small, else its relevant hunks plus a notice.
 
     The notice tells the executor the text is partial, so it answers with a unified
@@ -776,6 +857,7 @@ def _excerpt_touches_body(rel: str, text: str, task: str, symbols: list[str] | N
     """
     cut = excerpt_context_file(
         text, task, symbols, budget=TOUCHES_EXCERPT_CHARS, head_fallback=True,
+        priority=priority, path=rel,
     )
     if cut == text:
         return text
@@ -911,6 +993,32 @@ def _inject_skip_reason(rel: str) -> str | None:
     return None
 
 
+def _cap_chars(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n... [truncated {len(text) - limit} chars]\n"
+
+
+def step_changes(task: str, plan: str, tree: Path) -> list[plan_changes.Change]:
+    """This task's change-map entries whose target is in ``tree`` (or being added).
+
+    Empty for a plan without a usable map; ``main`` is where a bad one stops the run.
+    """
+    try:
+        changes = plan_changes.read_change_map(plan) or []
+    except plan_changes.ChangeMapError:
+        return []
+    # A continuation window's task text quotes the original row on its own line.
+    continued = task.startswith("CONTINUATION")
+    numbers = {
+        n for n, row in plan_changes.step_rows(plan)
+        if row == task or (continued and f"\n{row}\n" in task)
+    }
+    mine = [c for c in changes if numbers.intersection(c.steps)]
+    gone = {c.id for c, _ in plan_changes.missing_targets(tree, changes)}
+    return [c for c in mine if c.id not in gone]
+
+
 def read_touches_files(
     tree: Path, paths: list[str], *, per_file_chars: int = PER_FILE_INJECT_CHARS,
 ) -> tuple[list[tuple[str, str]], list[str]]:
@@ -948,10 +1056,7 @@ def read_touches_files(
         if "\0" in text:
             omitted.append(f"{rel} (binary)")
             continue
-        if len(text) > per_file_chars:
-            cut = per_file_chars
-            text = text[:cut] + f"\n... [truncated {len(text) - cut} chars]\n"
-        bodies.append((rel, text))
+        bodies.append((rel, _cap_chars(text, per_file_chars)))
     return bodies, omitted
 
 
@@ -1215,8 +1320,16 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                 Path(tree), touched, per_file_chars=TOUCHES_READ_CHARS,
             )
             touch_symbols = parse_plan_context_symbols(plan)
+            changes = step_changes(task, plan, Path(tree))
+            planned: dict[str, list[str]] = {}
+            for change in changes:
+                names = planned.setdefault(_norm_rel(change.path), [])
+                if change.symbol:
+                    names.append(change.symbol.removesuffix("()"))
             bodies = [
-                (rel, _excerpt_touches_body(rel, text, task, touch_symbols.get(rel)))
+                (rel, _excerpt_touches_body(
+                    rel, text, task, touch_symbols.get(rel), planned.get(rel),
+                ))
                 for rel, text in bodies
             ]
             prompt += fit_files_block_to_budget(
@@ -1226,12 +1339,20 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                 omitted=omitted,
                 ep=ep,
             )
+            skip = {_norm_rel(t) for t in touched}
+            ctx_paths = parse_plan_context_paths(plan, exclude=touched) + [
+                _norm_rel(c.path) for c in changes
+                if c.action != "add" and _norm_rel(c.path) not in skip
+            ]
+            # Read whole, so a symbol far down is still found; cap what is sent.
             ctx_bodies, ctx_omitted = read_touches_files(
-                Path(tree), parse_plan_context_paths(plan, exclude=touched),
+                Path(tree), _dedupe_paths(ctx_paths), per_file_chars=TOUCHES_READ_CHARS,
             )
             ctx_symbols = parse_plan_context_symbols(plan)
             ctx_bodies = [
-                (rel, excerpt_context_file(text, task, ctx_symbols.get(rel)))
+                (rel, _cap_chars(excerpt_context_file(
+                    text, task, ctx_symbols.get(rel), priority=planned.get(rel), path=rel,
+                ), PER_FILE_INJECT_CHARS))
                 for rel, text in ctx_bodies
             ]
             prompt += fit_files_block_to_budget(
@@ -1751,6 +1872,12 @@ def main() -> None:
         assert_plan_file_allowed(plan_path)
         plan = plan_path.read_text(encoding="utf-8")
         log_event(events, "plan-loaded", plan_file=args.plan_file)
+        try:
+            _, absent = plan_changes.check_change_map(plan, root, plan_path.name)
+        except plan_changes.ChangeMapError as exc:
+            sys.exit(f"change map: {exc}")
+        for line in absent:
+            log_event(events, "change-map-missing", target=line)
     else:
         log_event(events, "role-start", role="planner")
         before = snapshot_changes(root)

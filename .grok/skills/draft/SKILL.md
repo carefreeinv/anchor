@@ -139,6 +139,13 @@ only when no matching draft file exists.
    "not applicable" for a genuinely exploratory plan. Never changes what's
    enforced: the per-step `Touches` column and a task spec's `## Files in scope`
    (scope-gate-checked) stay authoritative.
+   **Write `## Change map` last of all**, only for files you have actually read: one
+   fenced `yaml` block listing each file (and symbol, when known) that must change,
+   with `id`, `path`, `action` (`modify` / `add` / `remove`), `why` and `steps`.
+   Never guess a file or symbol; leave the section out instead, and the plan works
+   as usual. The format is in the plan template. Check it with
+   `python scripts/plan_changes.py <plan>` (`.anchor/scripts/` in a scaffolded
+   project); promotion requires it to pass.
    **Whole-tree gates: one plan, not several.** Findings that share one **whole-
    tree** gate (`ruff check .`, `mypy .`, `tsc --noEmit`, a full `pytest`, any
    check CI runs without path scoping) belong in **one** plan with per-file
@@ -151,6 +158,9 @@ only when no matching draft file exists.
    path; do not promote unless asked.
 
 ## Mode: promote (user-authorized)
+
+Before moving a plan by hand, run `python scripts/plan_changes.py <plan>`
+(`.anchor/scripts/` in a scaffolded project) and refuse to promote it if that fails.
 
 **Only** when args include `--promote` or bare `promote` plus a resolvable
 slug/path. Do **not** require a `bugs`/`features` flag — **infer the ready lane

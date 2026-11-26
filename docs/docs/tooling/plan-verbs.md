@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ 859edf3c9263e749e9ccd369cc4c32a166fa3d89 -->
+<!-- synced-from: anchor/cli.md @ fbd45b15655a77a5ed3034969c5b7b0d388905fd -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -229,7 +229,7 @@ their authors wrote them. `--goal` only seeds the skeleton of a new draft.
 | ACCEPT without `--land` | deterministic | leave in `review-needed/` |
 | `--land` | standing auth | FF-merge ACCEPT only; never `--force-approve` |
 | `--promote` | standing auth | empty queue + ahead → same FF as `review --promote`, no TTY |
-| `--release` / `--push` | standing auth | `release.ship` gates unchanged; never `--force` push |
+| `--release` / `--push` | standing auth | `release.ship` gates unchanged; no tag when HEAD is already tagged or Unreleased has no top-level `-` / `*` bullet; an untagged `Release vX` commit is reported, and an unpushed one is pushed with `--push`; never `--force` push |
 
 Default argv is pull + work + critic. `--land` / `--promote` / `--release` / `--push` are opt-in and documented as standing authorization on that argv (a systemd unit with those flags *is* the human decision). `--once` is one tick. The loop heartbeats every `--interval` seconds (default **600**) and also wakes on inotify of ready lanes plus `review-needed/`. `anchor --watch …` rewrites to this verb before the scaffolder runs. MCP does not expose watch land/promote/release.
 

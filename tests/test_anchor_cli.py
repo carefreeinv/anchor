@@ -3074,3 +3074,109 @@ def test_watch_logs_an_error_and_stop_when_a_tick_fails(project, monkeypatch, ca
     assert code != 0
     assert "[watch] error: pull broke" in err and "[watch] stop ticks=0" in err
 
+
+def _mapped_draft(project, block):
+    write(project, "drafts", "d1")
+    path = project / ".plans" / "drafts" / "d1.md"
+    path.write_text(
+        path.read_text(encoding="utf-8") + "\n## Steps\n1. do it\n\n## Change map\n" + block,
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    ("block", "reason"),
+    [
+        ("```yaml\nversion: 2\n```\n", "version must be 1"),
+        ("```yaml\nversion: 1\nchanges:\n  - id: C1\n    path: gone.py\n"
+         "    action: modify\n    why: x\n    steps: [1]\n```\n", "gone.py does not exist"),
+    ],
+    ids=["invalid", "missing-target"],
+)
+def test_draft_promote_refuses_a_bad_change_map(project, block, reason):
+    path = _mapped_draft(project, block)
+
+    code, doc = cli(["draft", "--promote", "d1", "--root", str(project)])
+
+    assert code != 0 and reason in doc["error"]
+    assert path.exists()
+
+
+@pytest.mark.parametrize("block", ["prose only\n", "```yaml\nversion: 1\nchanges:\n```\n"])
+def test_draft_promote_accepts_no_map_and_a_valid_one(project, block):
+    _mapped_draft(project, block)
+
+    code, doc = cli(["draft", "--promote", "d1", "--root", str(project)])
+
+    assert code == 0, doc
+
+
+def test_draft_promote_moves_a_plan_that_is_not_utf8(project):
+    write(project, "drafts", "d1")
+    path = project / ".plans" / "drafts" / "d1.md"
+    path.write_bytes(path.read_bytes() + b"\nlatin-1: \xe9\n")
+
+    code, doc = cli(["draft", "--promote", "d1", "--to", "features", "--root", str(project)])
+
+    assert code == 0, doc
+
+
+def _watch_release_repo(repo):
+    for lane in ("features", "review-needed", "completed"):
+        (repo / ".plans" / lane).mkdir(parents=True)
+    (repo / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [Unreleased]\n\n- thing\n", encoding="utf-8",
+    )
+    _git(repo, "add", "CHANGELOG.md")
+    _git(repo, "commit", "-m", "changelog")
+    _git(repo, "tag", "-a", "v0.1.0", "-m", "v0.1.0", "HEAD~1")
+
+
+def _watch_release(repo, *flags):
+    return cli(
+        ["watch", "--once", "--no-run", "--release", *flags, "--json", "--root", str(repo)],
+    )
+
+
+def _tags(repo):
+    return _git(repo, "tag").split()
+
+
+def test_watch_release_reports_an_untagged_release_until_it_is_tagged(git_repo):
+    _watch_release_repo(git_repo)
+    _git(git_repo, "config", "tag.gpgSign", "true")
+    _git(git_repo, "config", "gpg.program", "false")
+    _watch_release(git_repo)
+    _git(git_repo, "config", "tag.gpgSign", "false")
+
+    for _ in range(2):
+        code, doc = _watch_release(git_repo)
+        assert code == 2
+        assert "tag v0.1.1 is missing" in doc["result"]["release"]["error"]
+    assert _tags(git_repo) == ["v0.1.0"]
+
+    _git(git_repo, "tag", "-a", "v0.1.1", "-m", "Release v0.1.1")
+    _, doc = _watch_release(git_repo)
+    assert doc["result"]["release"]["skipped"] == "head-already-tagged"
+
+
+def test_watch_release_retries_a_failed_push(git_repo, tmp_path, capsys):
+    _watch_release_repo(git_repo)
+    origin = tmp_path / "origin.git"
+    _git(git_repo, "remote", "add", "origin", str(origin))
+    code, _ = _watch_release(git_repo, "--push")
+    assert code == 2
+
+    code, doc = _watch_release(git_repo, "--push")
+    assert code == 2 and "v0.1.1 is not pushed" in doc["result"]["release"]["error"]
+
+    _git(git_repo, "init", "--bare", str(origin))
+    _, doc = _watch_release(git_repo, "--push")
+    assert doc["result"]["release"]["pushed"][1] == "v0.1.1"
+    assert "[watch] release pushed tag=v0.1.1 (retry)" in capsys.readouterr().err
+    assert _tags(origin) == ["v0.1.1"]
+
+    _, doc = _watch_release(git_repo, "--push")
+    assert doc["result"]["release"]["skipped"] == "head-already-tagged"
+    assert _tags(git_repo) == ["v0.1.0", "v0.1.1"]

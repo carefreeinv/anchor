@@ -470,8 +470,9 @@ def _apply_hunks(
         if h.old_count == 0:
             if h.old_start < 0 or h.old_start > len(body):
                 raise ApplyError(f"hunk offset out of range in {path}")
-            resolved.append((h.old_start, 0, [], replacement, h))
-            continue
+            if not expected:  # else the header is wrong: place the hunk by its lines
+                resolved.append((h.old_start, 0, [], replacement, h))
+                continue
         at = _locate_hunk(body, expected, max(h.old_start - 1, 0), path)
         resolved.append((at, len(expected), expected, replacement, h))
     spans = sorted((at, at + n) for at, n, *_ in resolved if n)

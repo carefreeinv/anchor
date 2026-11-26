@@ -19,7 +19,7 @@ BANNED_ON_IMPORT = frozenset({
 })
 FIRST_PARTY = frozenset({
     "anchor", "anchor_cli", "anchor_ops", "anchor_client",
-    "plan_store", "plan_select", "plan_parse", "plan_lease",
+    "plan_changes", "plan_store", "plan_select", "plan_parse", "plan_lease",
     "plan_finish_gate", "plan_board", "plan_watch", "work_once",
     "worktree_for_agent", "lease_branch", "merge_feature",
     "pending_merges", "release_progress", "scope_gate",

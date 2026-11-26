@@ -90,6 +90,14 @@ exploratory plan. This never changes what's enforced: the per-step Steps
 `Touches` column and a task spec's `## Files in scope` (scope-gate-checked)
 stay authoritative.
 
+**Write `## Change map` last of all**, only for files you have actually read: one
+fenced `yaml` block listing each file (and symbol, when known) that must change,
+with `id`, `path`, `action` (`modify` / `add` / `remove`), `why` and `steps`.
+Never guess a file or symbol; leave the section out instead, and the plan works
+as usual. The format is in the plan template. Check it with
+`python scripts/plan_changes.py <plan>` (`.anchor/scripts/` in a scaffolded
+project); promotion requires it to pass.
+
 **Whole-tree gates: one plan, not several.** Findings that share one
 **whole-tree** gate (`ruff check .`, `mypy .`, `tsc --noEmit`, a full `pytest`,
 any check CI runs without path scoping) belong in **one** plan with per-file
@@ -111,6 +119,9 @@ Resolve draft under `drafts/`; read fully; **infer** ready lane:
 | Fix / regression / crash / incorrect behavior | New capability, add/support/enable |
 | Repair existing behavior | Header **Value:** high\|medium\|low |
 | Pure defect language in Goal | Expansion of product surface |
+
+Before moving a plan by hand, run `python scripts/plan_changes.py <plan>`
+(`.anchor/scripts/` in a scaffolded project) and refuse to promote it if that fails.
 
 If ambiguous: ask once (bug vs feature), then stop. Optional user wording
 (“as a bug”, “as a feature”) overrides. Then `git mv` (or `mv`) to
