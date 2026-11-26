@@ -305,9 +305,12 @@ def delegate(
     msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     try:
         if role == "critic":
-            text = _chat_bounded(
-                ep, msgs, wall=critic_wall_seconds(), thinking=thinking, max_tokens=8192,
-            )
+            try:
+                text = _chat_bounded(
+                    ep, msgs, wall=critic_wall_seconds(), thinking=thinking, max_tokens=8192,
+                )
+            except anchor_client.EmptyAssistantText:
+                text = ""  # reasoning spent the budget; ask once more with thinking off
             if not (text or "").strip():
                 text = _chat_bounded(
                     ep, msgs, wall=critic_wall_seconds(), thinking=False, max_tokens=8192,

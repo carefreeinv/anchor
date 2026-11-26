@@ -2374,6 +2374,78 @@ def test_critic_empty_last_slice_stays_not_delegated_after_cap(
     assert any("critic not delegated" in n for n in doc["notes"])
 
 
+def test_critic_raised_empty_reply_is_retried_with_thinking_off(
+    project, monkeypatch, tmp_path
+):
+    import anchor_client
+
+    class Ep(_StubEndpoint):
+        def chat(self, messages, **kw):
+            self.calls += 1
+            self.users.append(next(m["content"] for m in messages if m["role"] == "user"))
+            self.kws = [*getattr(self, "kws", []), kw]
+            if kw.get("thinking", True):
+                raise anchor_client.EmptyAssistantText("empty (finish_reason='length')")
+            return "## Verdict\nACCEPT"
+
+    ep = Ep("")
+    ep, critic = _critic_retry_run_with(project, monkeypatch, tmp_path, ep)
+    assert critic["verdict"] == "ACCEPT"
+    assert [k.get("thinking", True) for k in ep.kws] == [True, False]
+
+
+def _two_slice_critic(project, monkeypatch, tmp_path, ep):
+    import anchor_ops
+
+    monkeypatch.setattr(anchor_ops, "diff_chunks", lambda _d, limit=0: ["slice-one", "slice-two"])
+    write(project, "review-needed", "r1")
+    reg = _stub_registry(monkeypatch, tmp_path, ep)
+    return cli(
+        ["review", "r1", "--root", str(project), "--json", "--delegate",
+         "--critic-passes", "1", "--registry", str(reg)],
+        interactive=True, answers=["skip"],
+    )
+
+
+def test_critic_empty_earlier_slice_is_retried_then_continues(
+    project, monkeypatch, tmp_path
+):
+    import anchor_client
+
+    class Ep(_StubEndpoint):
+        def chat(self, messages, **kw):
+            self.calls += 1
+            user = next(m["content"] for m in messages if m["role"] == "user")
+            self.users.append(user)
+            if "slice-one" in user and self.calls <= 2:  # both modes of the first ask
+                raise anchor_client.EmptyAssistantText("empty (finish_reason='length')")
+            return "## Verdict\nACCEPT" if "slice-two" in user else "no defects here"
+
+    ep = Ep("")
+    code, doc = _two_slice_critic(project, monkeypatch, tmp_path, ep)
+    assert doc["result"]["critic"]["verdict"] == "ACCEPT"
+    assert sum("slice-one" in u for u in ep.users) == 3
+    assert any("critic slice was empty" in n for n in doc["notes"])
+
+
+def test_critic_empty_earlier_slice_stays_not_delegated_after_cap(
+    project, monkeypatch, tmp_path
+):
+    import anchor_client
+    import anchor_ops
+
+    class Ep(_StubEndpoint):
+        def chat(self, messages, **kw):
+            self.calls += 1
+            raise anchor_client.EmptyAssistantText("empty (finish_reason='length')")
+
+    ep = Ep("")
+    code, doc = _two_slice_critic(project, monkeypatch, tmp_path, ep)
+    assert "critic" not in doc["result"]
+    assert any("critic not delegated" in n for n in doc["notes"])
+    assert ep.calls == 2 * (1 + anchor_ops.CRITIC_TRUNC_RETRIES)  # thinking on + off per ask
+
+
 def test_critic_hung_endpoint_fails_closed_within_bound(project, monkeypatch, tmp_path):
     import threading as _t
 
@@ -2432,29 +2504,6 @@ def test_critic_empty_retry_reply_keeps_revise_and_endpoint_name(
     _ep, critic = _critic_retry_run_with(project, monkeypatch, tmp_path, Ep(""))
     assert critic["verdict"] == "REVISE"
     assert critic["endpoint"] == "retry-ep"
-
-
-def test_critic_empty_non_last_slice_is_not_retried(project, monkeypatch, tmp_path):
-    import anchor_client
-    import anchor_ops
-
-    monkeypatch.setattr(anchor_ops, "diff_chunks", lambda _d: ["a", "b"])
-
-    class Ep(_StubEndpoint):
-        def chat(self, messages, **kw):
-            self.calls += 1
-            raise anchor_client.EmptyAssistantText("empty (finish_reason='length')")
-
-    ep = Ep("")
-    write(project, "review-needed", "r1")
-    reg = _stub_registry(monkeypatch, tmp_path, ep)
-    _code, doc = cli(
-        ["review", "r1", "--root", str(project), "--json", "--delegate",
-         "--critic-passes", "1", "--registry", str(reg)],
-        interactive=True, answers=["skip"],
-    )
-    assert "critic" not in doc["result"]
-    assert ep.calls <= 2  # thinking on + off for slice 1 only; no short retries
 
 
 def _stub_registry(monkeypatch, tmp_path, ep):
