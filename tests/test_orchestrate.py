@@ -1999,3 +1999,222 @@ def test_excerpt_shows_the_named_method_of_the_named_class(head_fallback):
     assert "return 'Wanted'" in got
     assert "return 'Other'" not in got
 
+
+# --- change map ---------------------------------------------------------------
+
+_MAP_PLAN = """# Plan: x
+
+## Likely touch points
+- `big.py` — the module to edit
+- `ctx.py` — read only
+
+## Steps
+| # | Task | Touches | Verify by |
+|---|------|---------|-----------|
+| 1 | first thing | `big.py` | none |
+| 2 | second thing | `big.py` | none |
+"""
+
+_MAP_BLOCK = """
+## Change map
+```yaml
+version: 1
+changes:
+  - id: C1
+    path: big.py
+    symbol: alpha
+    action: modify
+    why: "step one"
+    steps: [1]
+  - id: C2
+    path: big.py
+    symbol: beta
+    action: modify
+    why: "step two"
+    steps: [2]
+  - id: C3
+    path: far.py
+    symbol: distant
+    action: modify
+    why: "past the context cap"
+    steps: [2]
+  - id: C4
+    path: gone.py
+    action: modify
+    why: "moved by an earlier step"
+    steps: [2]
+```
+"""
+
+
+def _map_tree(root):
+    def fn(name):
+        return f"def {name}():\n    return '{name}-body'\n\n"
+
+    filler = "V = 0\n" * 3_000
+    (root / "big.py").write_text(filler + fn("alpha") + filler + fn("beta") + filler)
+    (root / "far.py").write_text("W = 0\n" * 6_000 + fn("distant"))
+    (root / "ctx.py").write_text("C = 1\n")
+
+
+def _map_prompt(root, row, plan):
+    from orchestrate import execute_task
+
+    fleet = FakeFleet([GOOD_OUTPUT, GOOD_OUTPUT])
+    execute_task(row, plan, fleet, verify_cmd=None, hold_on_fail=False, worktree=root)
+    return fleet.ep.last_messages[1]["content"]
+
+
+def test_task_is_sent_its_own_steps_change_map_symbols(tmp_path):
+    from orchestrate import split_tasks
+
+    _map_tree(tmp_path)
+    plan = _MAP_PLAN + _MAP_BLOCK
+    first, second = split_tasks(plan)
+
+    one = _map_prompt(tmp_path, first, plan).split("FILES (read-only", 1)[1]
+    two = _map_prompt(tmp_path, second, plan).split("FILES (read-only", 1)[1]
+
+    assert "return 'alpha-body'" in one and "return 'beta-body'" not in one
+    assert "return 'distant-body'" not in one
+    assert "return 'beta-body'" in two and "return 'alpha-body'" not in two
+    assert "return 'distant-body'" in two  # 36,000 characters into a context file
+    assert "gone.py" not in two  # a missing target is skipped, not listed
+    assert len(two) < 20_000
+
+
+def test_a_plan_without_a_change_map_sends_the_same_files(tmp_path):
+    from orchestrate import split_tasks
+
+    _map_tree(tmp_path)
+    prose = "\n## Change map\nids C1 and C2, described in prose\n"
+    row = split_tasks(_MAP_PLAN)[0]
+
+    plain = _map_prompt(tmp_path, row, _MAP_PLAN).split("FILES (read-only", 1)[1]
+    with_prose = _map_prompt(tmp_path, row, _MAP_PLAN + prose).split("FILES (read-only", 1)[1]
+
+    assert plain == with_prose
+    assert "-body'" not in plain and "far.py" not in plain
+
+
+def test_long_dash_line_in_a_markdown_file_excerpts_without_error(monkeypatch):
+    import ast
+
+    from orchestrate import excerpt_context_file
+
+    text = "filler\n" * 900 + "-" * 7_000 + "\n## Usage\nrow\n"
+    got = excerpt_context_file(text, "x", ["Usage"], path="doc.md")
+    assert "## Usage" in got
+
+    def exhausted(*_a, **_k):
+        raise MemoryError
+
+    monkeypatch.setattr(ast, "parse", exhausted)
+    assert "## Usage" in excerpt_context_file(text, "x", ["Usage"], path="mod.py")
+
+
+def test_only_python_files_are_parsed(monkeypatch):
+    import ast
+
+    from orchestrate import excerpt_context_file
+
+    monkeypatch.setattr(ast, "parse", lambda *a, **k: pytest.fail("parsed a non-Python file"))
+
+    excerpt_context_file("x\n" * 3_000, "x", ["Usage"], path="doc.md")
+
+
+def _main_with_plan(monkeypatch, git_repo, text, replies):
+    import orchestrate
+
+    plans = git_repo / ".plans" / "features"
+    plans.mkdir(parents=True)
+    plan = plans / "p.md"
+    plan.write_text(text, encoding="utf-8")
+    fleet = FakeFleet(replies)
+    out = git_repo / "run.json"
+    monkeypatch.setattr(orchestrate, "Fleet", lambda *a, **k: fleet)
+    monkeypatch.setattr(orchestrate, "load_prompt", lambda p: "PROMPT")
+    monkeypatch.setattr(
+        "sys.argv",
+        ["orchestrate.py", "--plan-file", str(plan), "--worktree", str(git_repo),
+         "--out", str(out)],
+    )
+    return orchestrate, fleet, out
+
+
+def test_work_start_stops_on_an_invalid_change_map(git_repo, monkeypatch):
+    bad = _MAP_PLAN + "\n## Change map\n```yaml\nversion: 9\n```\n"
+    orchestrate, fleet, out = _main_with_plan(monkeypatch, git_repo, bad, [])
+
+    with pytest.raises(SystemExit) as exc:
+        orchestrate.main()
+
+    assert "change map: p.md line" in str(exc.value.code)
+    assert fleet.ep.calls == 0 and not out.exists()
+
+
+def test_work_start_reports_a_missing_target_and_goes_on(git_repo, monkeypatch):
+    import json
+
+    text = PLAN_TEXT + (
+        "\n## Change map\n```yaml\nversion: 1\nchanges:\n  - id: C1\n    path: gone.py\n"
+        "    action: modify\n    why: moved\n    steps: [1]\n```\n"
+    )
+    orchestrate, fleet, out = _main_with_plan(
+        monkeypatch, git_repo, text, [GOOD_OUTPUT] * 6,
+    )
+
+    try:
+        orchestrate.main()
+    except SystemExit:
+        pass
+
+    events = json.loads(out.read_text())["events"]
+    [missing] = [e for e in events if e["event"] == "change-map-missing"]
+    assert "gone.py does not exist" in missing["target"]
+    assert fleet.ep.calls >= 1
+
+
+def test_transcript_keeps_a_reply_with_an_unpaired_surrogate(tmp_path):
+    from orchestrate import archive_transcript
+
+    path = archive_transcript(tmp_path, task_id="x:1", attempt=1, ep_name="e", out="a\udcffb")
+
+    assert "a\\udcffb" in path.read_text(encoding="utf-8")
+
+
+def test_the_plan_template_change_map_example_is_valid(tmp_path):
+    from plan_changes import check_change_map
+
+    root = Path(__file__).resolve().parents[1]
+    template = (root / "anchor" / "templates" / "plan.md").read_text(encoding="utf-8")
+
+    changes, missing = check_change_map(template, tmp_path)
+
+    assert [c.id for c in changes] == ["C1"] and missing == []
+
+
+@pytest.mark.parametrize(
+    "tail", ["", "\n## Change map\nprose only\n"], ids=["traditional", "prose-only"],
+)
+def test_work_start_and_plan_checks_leave_a_plan_without_a_map_alone(
+    git_repo, monkeypatch, tail,
+):
+    import json
+
+    from check_plans import check_plans
+
+    text = "# Plan: p\n\n## Goal\ng\n\n" + PLAN_TEXT + "\n## Done when\n- d\n" + tail
+    orchestrate, fleet, out = _main_with_plan(
+        monkeypatch, git_repo, text, [GOOD_OUTPUT] * 6,
+    )
+    assert check_plans(git_repo) == []
+
+    try:
+        orchestrate.main()
+    except SystemExit:
+        pass
+
+    events = [e["event"] for e in json.loads(out.read_text())["events"]]
+    assert "change-map-missing" not in events and fleet.ep.calls >= 1
+

@@ -630,3 +630,10 @@ def test_mismatch_reason_for_hunks_that_cannot_be_searched(expected, reason):
 
     assert "consecutive" not in str(err.value)
 
+
+def test_zero_count_header_with_context_lines_does_not_duplicate_them(tmp_path):
+    (tmp_path / "f").write_text("a\nb\nc\nd\ne\n", encoding="utf-8")
+
+    apply_reply("--- a/f\n+++ b/f\n@@ -3,0 +3,3 @@\n b\n-c\n+C\n d\n", tmp_path)
+
+    assert (tmp_path / "f").read_text(encoding="utf-8") == "a\nb\nC\nd\ne\n"

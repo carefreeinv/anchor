@@ -128,8 +128,11 @@ DEPENDS_SECTION_RE = re.compile(
     r"^##\s+Depends on(?:\s*\(detail\))?\s*$([\s\S]*?)(?=^##\s|\Z)",
     re.MULTILINE | re.IGNORECASE,
 )
+# A slug is backticked, or followed by nothing, punctuation or a dash: a label such
+# as "Soft coord:" is prose, not a dependency named "Soft".
 DEPENDS_BULLET_RE = re.compile(
-    r"^\s*-\s*`?([a-zA-Z0-9][a-zA-Z0-9._/-]*)`?",
+    r"^[ \t]*-[ \t]*(?:`([a-zA-Z0-9][a-zA-Z0-9._/-]*)`"
+    r"|([a-zA-Z0-9][a-zA-Z0-9._/-]*)(?=[ \t]*(?:$|[—–:(,;]|-[ \t])))",
     re.MULTILINE,
 )
 TITLE_RE = re.compile(r"^#\s+(.+)$", re.MULTILINE)
@@ -343,7 +346,7 @@ def parse_depends_on(text: str) -> list[str]:
     sec = DEPENDS_SECTION_RE.search(text)
     if sec:
         for bm in DEPENDS_BULLET_RE.finditer(sec.group(1)):
-            _add(bm.group(1))
+            _add(bm.group(1) or bm.group(2))
 
     return slugs
 

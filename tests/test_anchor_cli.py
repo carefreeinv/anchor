@@ -2952,3 +2952,40 @@ def test_plan_excerpt_with_hundreds_of_paths_is_fast():
     got = anchor_ops.plan_excerpt(text, paths)
     assert time.monotonic() - t0 < 5
     assert "pkg7/mod7.py" in got and "other/file1.py" not in got
+
+
+def _mapped_draft(project, block):
+    write(project, "drafts", "d1")
+    path = project / ".plans" / "drafts" / "d1.md"
+    path.write_text(
+        path.read_text(encoding="utf-8") + "\n## Steps\n1. do it\n\n## Change map\n" + block,
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    ("block", "reason"),
+    [
+        ("```yaml\nversion: 2\n```\n", "version must be 1"),
+        ("```yaml\nversion: 1\nchanges:\n  - id: C1\n    path: gone.py\n"
+         "    action: modify\n    why: x\n    steps: [1]\n```\n", "gone.py does not exist"),
+    ],
+    ids=["invalid", "missing-target"],
+)
+def test_draft_promote_refuses_a_bad_change_map(project, block, reason):
+    path = _mapped_draft(project, block)
+
+    code, doc = cli(["draft", "--promote", "d1", "--root", str(project)])
+
+    assert code != 0 and reason in doc["error"]
+    assert path.exists()
+
+
+@pytest.mark.parametrize("block", ["prose only\n", "```yaml\nversion: 1\nchanges:\n```\n"])
+def test_draft_promote_accepts_no_map_and_a_valid_one(project, block):
+    _mapped_draft(project, block)
+
+    code, doc = cli(["draft", "--promote", "d1", "--root", str(project)])
+
+    assert code == 0, doc

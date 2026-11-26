@@ -2107,10 +2107,25 @@ def infer_ready_lane(markdown: str) -> tuple[str, str] | None:
     return None
 
 
+def _refuse_bad_change_map(ref, root: Path) -> None:
+    """Refuse to promote a plan whose change map is malformed or names missing targets."""
+    import plan_changes
+
+    try:
+        _, missing = plan_changes.check_change_map(
+            ref.path.read_text(encoding="utf-8"), root, ref.rel,
+        )
+    except plan_changes.ChangeMapError as exc:
+        raise CliError(f"change map: {exc}") from exc
+    if missing:
+        raise CliError("change map targets not found:\n" + "\n".join(missing))
+
+
 @_op("draft.promote", mutates=True, requires=None)
 def op_draft_promote(params: DraftPromoteParams, answers: Answers, _ctx: Ctx) -> Result:
     plans = plans_root(params.root)
     ref = _one(plans, "drafts", params.slug)
+    _refuse_bad_change_map(ref, plans.parent)
     if params.to:
         lane, reason = params.to, "--to"
     else:
@@ -2141,7 +2156,9 @@ def _delegated_draft(params: DraftCreateParams, ctx: Ctx, skeleton: str, res: Re
         template = ""
     user = (
         "Write ONE complete plan file following this template. Output only the "
-        f"markdown.\n\nTEMPLATE:\n{template}\n\nSTARTING POINT:\n{skeleton}"
+        "markdown. You have not read this project's files, so leave out the "
+        "`## Change map` section: never guess a file or symbol for it."
+        f"\n\nTEMPLATE:\n{template}\n\nSTARTING POINT:\n{skeleton}"
     )
     try:
         name, out = _try_delegate(ctx, endpoint=params.delegate or "auto", role="planner",

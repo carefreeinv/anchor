@@ -567,3 +567,13 @@ def test_unknown_release_slug_is_neutral_not_demoted(tmp_path):
     # Neutral on both sides -> the filename tiebreak decides, so the orphan
     # (aaa-) comes first. Before the fix it sorted last despite that.
     assert rels.index("features/aaa-orphan.md") < rels.index("features/zzz-untagged.md")
+
+
+def test_depends_detail_ignores_prose_labels():
+    text = (
+        "- **Depends on:** alpha\n\n## Depends on (detail)\n"
+        "- `beta` — blocks us\n- gamma — also\n- delta (soon)\n- epsilon\n- zeta: why\n"
+        "- Soft coord: `eta` is related\n- Also see the theta notes\n"
+    )
+
+    assert ps.parse_depends_on(text) == ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]

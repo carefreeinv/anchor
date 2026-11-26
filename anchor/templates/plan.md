@@ -109,6 +109,31 @@ Optional detail list:
      diff without becoming an acceptance condition. -->
 - <machine-checkable conditions, all must hold>
 
+## Change map
+<!-- Optional, written LAST: which files and symbols change, and why. The CLI
+     checks it and sends an executor the code each step's entries name. Only list
+     a file or symbol you have actually read; otherwise delete this whole section
+     (a plan without it works as usual). Exactly one `yaml` block:
+       id      C1, C2, ... unique, never reused
+       path    repo-relative file
+       symbol  optional: function, class or Class.method; a heading in Markdown.
+               Never a line number
+       action  modify | add | remove   (modify/remove targets must exist)
+       why     one line of intent, not code; quote it
+       steps   Steps-table numbers, as [1, 2]
+     Strings, integer lists and this one flat list only. Check it with
+     `python scripts/plan_changes.py <plan>` (`.anchor/scripts/` in a scaffolded
+     project). `draft --promote` refuses an invalid map. -->
+```yaml
+version: 1
+changes:
+  - id: C1
+    path: path/to/new_file.ext
+    action: add
+    why: "<one line of intent>"
+    steps: [1]
+```
+
 ---
 
 ### Preferred models (for plan drafters)

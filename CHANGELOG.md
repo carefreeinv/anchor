@@ -8,6 +8,8 @@ Newest first.
 
 ### Added
 
+- **Plans can carry a change map.** An optional `## Change map` section holds one `yaml` block naming each file (and function, class or Markdown heading) to change, why, and in which step. `orchestrate.py` sends each task the code its step's entries name, including from large read-only files, and stops before any model call if the block is invalid; an absent target is logged and skipped. `anchor draft --promote` refuses an invalid block or an absent `modify`/`remove` target. `python scripts/plan_changes.py <plan>` checks one by hand. The plan template and `/draft` describe it. Plans without the block work as before.
+
 - **`git apply` gets a second try at executor diffs.** When the built-in applier refuses a file patch, `orchestrate.py` applies the parsed hunks with `git apply --recount` to a scratch copy and logs it. The result is used only when each hunk's old lines occur exactly once in the file, so ambiguous edits are still refused. When both refuse, the retry message carries both errors.
 - **Rejected executor patches are kept for replay.** When a reply's edit cannot be applied, `orchestrate.py` writes the reply and the error to `var/patches/<plan-slug>/s<step>-a<attempt>.{patch,err}` in the worktree, keeping the newest 10 per step. The directory ignores itself in Git and is not added to prompts. The files are raw model output and may contain source from your project.
 - **`scripts/executor_model_probe.py` compares hosted models as executors and critics.** `python scripts/executor_model_probe.py --models <id> [<id> ...] --runs 10` runs a new-file task, an edit task on a file over 8 KB, and a planted-defect and a clean critic diff through the real `execute_task` pipeline, then prints a markdown table of applied rate, failure classes (explore-only, empty, mismatch, bad hunk, no patch, escalate, wrong placement, wrong content, crash, verdict) and median wall time; `--json-out` keeps the per-trial results with the run date and runs per model. The key is read from `NVIDIA_API_KEY` and never printed. A blog post reports a 10-run comparison of four nemotron models.
@@ -37,6 +39,12 @@ Newest first.
 - **Headless `--run` / `--delegate` start a model.** `anchor work --run` and `anchor review --delegate` run orchestrate / the critic with JSON or `--non-interactive`. Missing registry on `--run` is exit 2 (no silent ignore). `--no-run` still claims without a model. Approve remains operator (exit 3 without a decision flag). `work_once.py --run` is the fallback when `anchor` is missing.
 
 ### Fixed
+
+- **Symbols far down a large read-only file are found.** Context files are excerpted from the whole file before the 24,000-character cap is applied, not after.
+- **A very long run of dashes no longer crashes excerpting.** Only Python files are parsed, and a parser that runs out of memory falls back to a text scan.
+- **A "Soft coord:" note under `## Depends on (detail)` is no longer read as a dependency** named `Soft`.
+- **A hunk headed `-N,0` that has context lines no longer duplicates them.** It is placed by those lines.
+- **A reply holding an unpaired surrogate no longer crashes the transcript write.**
 
 - **Executors are shown the functions a plan names.** `## Likely touch points` entries such as `path.py: first(), second()` now count every symbol, and a large file's excerpt keeps a named Python definition whole when it fits. A longer one is shown by its signature, the lines that use the task's hyphenated words, and as much more as fits.
   `Class.method` shows that class's method, and a quarter of the excerpt is
