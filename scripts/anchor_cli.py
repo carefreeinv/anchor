@@ -515,6 +515,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="heartbeat seconds (default 600)")
     p.add_argument("--once", action="store_true",
                    help="one tick then exit (no loop)")
+    p.add_argument("--quiet", action="store_true",
+                   help="no [watch] status lines (they go to stderr by default)")
     p.add_argument("--endpoint", help="registry endpoint for work/critic")
     p.add_argument("--registry", help="endpoints.yaml (default: scripts/endpoints.yaml)")
     p.add_argument("--agent-id", help="lease identity (default: anchor-$USER)")
@@ -735,6 +737,7 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
             root=args.root,
             interval=max(1, int(args.interval or 600)),
             once=bool(args.once),
+            quiet=bool(args.quiet),
             endpoint=args.endpoint,
             registry=args.registry,
             agent_id=args.agent_id,

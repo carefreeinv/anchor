@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ 1ed576333b20ab8db33c9fd2db64674a355f4182 -->
+<!-- synced-from: anchor/cli.md @ 859edf3c9263e749e9ccd369cc4c32a166fa3d89 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -25,7 +25,7 @@ keeps the skeleton). No decision flag still needs a TTY (or those flags).
 **`anchor watch`** (alias **`anchor --watch`**) is the harness-free lifecycle
 daemon: ff-only git pull, work one ready plan, critic one `review-needed/`
 plan, every 10 minutes and on `.plans/` inotify. It does not merge unless
-`--land` is on the argv.
+`--land` is on the argv. It logs one `[watch]` line each on stderr: the start settings, every poll and its trigger, the pull result, work, critic, promote and release steps before and after they run, errors, and the stop. `--quiet` turns the lines off. The JSON result stays on stdout.
 
 **Operator loop** (any directory inside a tree that has `.plans/`; `anchor` on PATH is the install wrapper; `--root` is optional — parents are walked; nested project B inside A binds B from cwd under B, even when B's `.plans/` is still a lane-only skeleton; a linked git worktree of the same checkout still skips an empty worktree `.plans/` so gitignored plans on the primary stay visible; `anchor --help` is still the scaffolder):
 
@@ -597,7 +597,7 @@ options:
 
 ```text
 usage: anchor watch [-h] [--root ROOT] [--json] [--non-interactive]
-                    [--interval SEC] [--once] [--endpoint ENDPOINT]
+                    [--interval SEC] [--once] [--quiet] [--endpoint ENDPOINT]
                     [--registry REGISTRY] [--agent-id AGENT_ID] [--land]
                     [--promote] [--release] [--push] [--no-run]
                     [--watch-cycles N] [--delegate [ENDPOINT]]
@@ -611,6 +611,7 @@ options:
                         answer is needed
   --interval SEC        heartbeat seconds (default 600)
   --once                one tick then exit (no loop)
+  --quiet               no [watch] status lines (they go to stderr by default)
   --endpoint ENDPOINT   registry endpoint for work/critic
   --registry REGISTRY   endpoints.yaml (default: scripts/endpoints.yaml)
   --agent-id AGENT_ID   lease identity (default: anchor-$USER)

@@ -3002,3 +3002,75 @@ def test_plan_excerpt_with_hundreds_of_paths_is_fast():
     got = anchor_ops.plan_excerpt(text, paths)
     assert time.monotonic() - t0 < 5
     assert "pkg7/mod7.py" in got and "other/file1.py" not in got
+
+
+def test_watch_logs_start_each_poll_and_stop_on_stderr(project, capsys):
+    code, doc = cli(
+        ["watch", "--no-run", "--json", "--interval", "1", "--watch-cycles", "2",
+         "--root", str(project)],
+    )
+
+    err = capsys.readouterr().err
+    lines = [line for line in err.splitlines() if line.startswith("[watch] ")]
+    assert code == 1 and doc["result"]["ticks"] == 2
+    assert lines[0].startswith(f"[watch] start root={project.resolve()} mode=loop interval=1s")
+    assert "flags=no-run" in lines[0]
+    assert "[watch] tick 1: polling" in err and "[watch] tick 2 (heartbeat): polling" in err
+    assert "[watch] pull skipped" in err and "[watch] critic idle" in err
+    assert "[watch] waiting for a plan change or the 1s heartbeat" in err
+    assert lines[-1] == "[watch] stop ticks=2"
+    assert sum("start root=" in line for line in lines) == 1
+
+
+def test_watch_once_logs_and_quiet_silences(project, capsys):
+    argv = ["watch", "--once", "--no-run", "--json", "--root", str(project)]
+
+    cli(argv)
+    loud = capsys.readouterr().err
+    cli([*argv, "--quiet"])
+
+    assert "[watch] start" in loud and "mode=once" in loud and "[watch] tick 1" in loud
+    assert "[watch]" not in capsys.readouterr().err
+
+
+def test_watch_logs_work_and_critic_before_and_after_they_run(project, monkeypatch, capsys):
+    import anchor_ops as ops
+
+    write(project, "review-needed", "done-one")
+
+    def claim(_params, _answers, _ctx):
+        res = ops.Result("work", "claim")
+        res.exit_code = ops.EXIT_NOTHING
+        return res
+
+    before: list[str] = []
+
+    def critic(_rp, _ctx, _ref, _pkg, _root, res):
+        before.append(capsys.readouterr().err)
+        res.data["critic"] = {"verdict": "ACCEPT", "text": "## Verdict\nACCEPT\n"}
+
+    monkeypatch.setattr(ops, "op_work_claim", claim)
+    monkeypatch.setattr(ops, "_critic", critic)
+
+    cli(["watch", "--once", "--json", "--root", str(project)])
+
+    err = capsys.readouterr().err
+    assert "[watch] work: claiming" in before[0] and "[watch] critic done-one starting" in before[0]
+    assert "[watch] work idle (nothing claimed)" in before[0]
+    assert "[watch] critic done-one ACCEPT: skip" in err
+
+
+def test_watch_logs_an_error_and_stop_when_a_tick_fails(project, monkeypatch, capsys):
+    import anchor_ops as ops
+
+    def boom(_root):
+        raise ops.CliError("pull broke")
+
+    monkeypatch.setattr(ops, "git_ff_pull", boom)
+
+    code, _ = cli(["watch", "--no-run", "--json", "--root", str(project)])
+
+    err = capsys.readouterr().err
+    assert code != 0
+    assert "[watch] error: pull broke" in err and "[watch] stop ticks=0" in err
+

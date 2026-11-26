@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol, TextIO
 
@@ -393,6 +393,7 @@ class WatchParams:
     watch_cycles: int | None = None
     delegate: str | None = None
     critic_passes: int = 2
+    quiet: bool = False
 
 
 # --- shared helpers ------------------------------------------------------------
@@ -2394,6 +2395,65 @@ def _watch_actionable(text: str) -> bool:
     return bool(re.search(r"(?m)^\s*[-*]\s+\S", body))
 
 
+def _watch_status(ctx: Ctx, params: WatchParams, msg: str) -> None:
+    """One live log line. stderr unless the caller displays, so stdout JSON parses."""
+    if params.quiet:
+        return
+    line = f"[watch] {msg}"
+    if ctx.display is not None:
+        ctx.display(line)
+    else:
+        print(line, file=sys.stderr, flush=True)
+
+
+def _watch_banner(ctx: Ctx, params: WatchParams) -> None:
+    on = [
+        name for name, flag in (
+            ("land", params.land), ("promote", params.promote),
+            ("release", params.release), ("push", params.push), ("no-run", params.no_run),
+        ) if flag
+    ]
+    mode = "once" if params.once else "loop"
+    line = (
+        f"start root={Path(params.root).resolve()} mode={mode} "
+        f"interval={params.interval}s flags={','.join(on) or 'none'}"
+    )
+    if params.endpoint:
+        line += f" endpoint={params.endpoint}"
+    _watch_status(ctx, params, line)
+
+
+def _watch_pull_line(pull: dict[str, Any]) -> str:
+    if pull.get("ok"):
+        return f"pull ok {str(pull.get('head') or '')[:7]}".rstrip()
+    return f"pull skipped ({pull.get('skipped') or pull.get('error') or 'failed'})"
+
+
+def _watch_work_line(work: dict[str, Any]) -> str:
+    if work.get("plan"):
+        line = f"work {work['plan']} exit={work.get('exit_code')}"
+    elif work.get("exit_code") == EXIT_NOTHING:
+        line = "work idle (nothing claimed)"
+    else:
+        line = f"work exit={work.get('exit_code')}"
+    if work.get("error"):
+        line += f" error: {work['error']}"
+    return line
+
+
+def _watch_review_line(review: dict[str, Any]) -> str:
+    if review.get("idle"):
+        return "critic idle (review-needed/ empty)"
+    outcome = review.get("decision") or "none"
+    if (review.get("merge") or {}).get("ok"):
+        outcome = "landed"
+    elif review.get("exit_code"):
+        outcome = f"{outcome} not done (exit={review['exit_code']})"
+    if review.get("moved_to"):
+        outcome += f" → {review['moved_to']}"
+    return f"critic {review.get('slug')} {review.get('verdict') or 'no verdict'}: {outcome}"
+
+
 def _watch_review(
     params: WatchParams, ctx: Ctx, answers: Answers, parked: str | None,
 ) -> dict[str, Any]:
@@ -2403,6 +2463,7 @@ def _watch_review(
         return {"idle": True}
     root = Path(params.root)
     ref = _one(plans, "review-needed", slug)
+    _watch_status(ctx, params, f"critic {ref.slug} starting")
     pkg = _review_package(root, ref.slug)
     rp = ReviewParams(
         root=params.root,
@@ -2457,17 +2518,28 @@ def _watch_review(
 
 @_op("watch.tick", mutates=True, requires=NEEDS_MODEL)
 def op_watch_tick(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
+    plans_root(params.root)  # refuse a bad root before announcing a start
+    once = replace(params, once=True)
+    _watch_banner(ctx, once)
+    return _watch_cycle(once, answers, ctx, "tick 1")
+
+
+def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) -> Result:
     root = Path(params.root)
+    _watch_status(ctx, params, f"{label}: polling (git pull, ready lanes, review-needed/)")
     res = Result("watch", "tick")
     res.data["interval"] = params.interval
     res.notes.append("critic only; pass --land to FF-merge ACCEPT.")
     pull = git_ff_pull(root)
     res.data["pull"] = pull
+    _watch_status(ctx, params, _watch_pull_line(pull))
     parked: str | None = None
     work_payload: dict[str, Any]
     if params.no_run:
         work_payload = {"skipped": "no-run"}
+        _watch_status(ctx, params, "work skipped (--no-run)")
     else:
+        _watch_status(ctx, params, "work: claiming and running the next ready plan")
         claim = WorkClaimParams(
             root=params.root,
             run=True,
@@ -2496,14 +2568,18 @@ def op_watch_tick(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
             # still in-progress; critic uses pick_review_slug
             parked = None
     res.data["work"] = work_payload
+    if not params.no_run:
+        _watch_status(ctx, params, _watch_work_line(work_payload))
     review = _watch_review(params, ctx, answers, parked)
     res.data["review"] = review
+    _watch_status(ctx, params, _watch_review_line(review))
     if params.promote:
         plans = plans_root(params.root)
         if not plan_store.list_lane(plans, "review-needed"):
             promo = _promote_hint(params.root)
             if promo:
                 integ, main, n = promo
+                _watch_status(ctx, params, f"promote {integ} → {main} starting")
                 try:
                     sha = ff_mainline(root, integ, main)
                 except CliError as exc:
@@ -2519,11 +2595,18 @@ def op_watch_tick(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
                 res.data["promote"] = {"ok": False, "skipped": "not-ahead"}
         else:
             res.data["promote"] = {"ok": False, "skipped": "queue-not-empty"}
+    if params.promote:
+        promo_data = res.data["promote"]
+        _watch_status(
+            ctx, params,
+            "promote ok" if promo_data.get("ok") else f"promote skipped ({promo_data.get('skipped')})",
+        )
     if params.release:
         idle = watch_release_idle_reason(root)
         if idle:
             res.data["release"] = {"ok": False, "skipped": idle}
         else:
+            _watch_status(ctx, params, "release starting")
             ship = op_release_ship(
                 ReleaseParams(
                     root=params.root, yes=True, push=params.push,
@@ -2542,6 +2625,15 @@ def op_watch_tick(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
             if ship.exit_code not in (EXIT_OK,):
                 res.exit_code = ship.exit_code
             res.error = res.error or ship.error
+    if params.release:
+        rel = res.data["release"]
+        if rel.get("skipped"):
+            line = f"release skipped ({rel['skipped']})"
+        elif rel.get("exit_code") == EXIT_OK:
+            line = f"release tag={rel.get('tag')}"
+        else:
+            line = f"release not done (exit={rel.get('exit_code')}) {rel.get('error') or ''}".rstrip()
+        _watch_status(ctx, params, line)
     idle_work = (
         params.no_run
         or work_payload.get("skipped") == "no-run"
@@ -2571,28 +2663,36 @@ def op_watch_loop(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
     prev_term = sig.signal(sig.SIGTERM, _stop)
     last: Result | None = None
     n = 0
+    plans = plans_root(params.root)
+    _watch_banner(ctx, params)
     try:
-        last = op_watch_tick(params, answers, ctx)
+        last = _watch_cycle(params, answers, ctx, "tick 1")
         n = 1
         remain = (
             None if params.watch_cycles is None
             else max(0, params.watch_cycles - n)
         )
         if not stop["flag"] and remain != 0:
-            plans = plans_root(params.root)
             watch = plan_watch.open_watch(plans, extra_lanes=("review-needed",))
-            for _reason in plan_watch.run_loop(
+            waiting = f"waiting for a plan change or the {params.interval}s heartbeat"
+            _watch_status(ctx, params, waiting)
+            for reason in plan_watch.run_loop(
                 watch,
                 heartbeat_s=float(params.interval),
                 cycles=remain,
             ):
-                last = op_watch_tick(params, answers, ctx)
+                last = _watch_cycle(params, answers, ctx, f"tick {n + 1} ({reason})")
                 n += 1
                 if stop["flag"]:
                     break
                 if params.watch_cycles is not None and n >= params.watch_cycles:
                     break
+                _watch_status(ctx, params, waiting)
+    except Exception as exc:
+        _watch_status(ctx, params, f"error: {exc}")
+        raise
     finally:
+        _watch_status(ctx, params, f"stop ticks={n}")
         sig.signal(sig.SIGINT, prev_int)
         sig.signal(sig.SIGTERM, prev_term)
     res.data["ticks"] = n
