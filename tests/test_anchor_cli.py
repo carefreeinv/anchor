@@ -3180,3 +3180,87 @@ def test_watch_release_retries_a_failed_push(git_repo, tmp_path, capsys):
     _, doc = _watch_release(git_repo, "--push")
     assert doc["result"]["release"]["skipped"] == "head-already-tagged"
     assert _tags(git_repo) == ["v0.1.0", "v0.1.1"]
+
+
+def test_watch_logs_why_the_critic_did_not_run(project, monkeypatch, capsys):
+    import anchor_ops as ops
+
+    write(project, "review-needed", "done-one")
+
+    def critic(_rp, _ctx, _ref, _pkg, _root, res):
+        res.notes.append("critic not delegated: connection refused")
+
+    monkeypatch.setattr(ops, "_critic", critic)
+
+    _, doc = cli(["watch", "--once", "--no-run", "--json", "--root", str(project)])
+
+    assert "connection refused" in doc["result"]["review"]["reason"]
+    assert (
+        "[watch] critic done-one no verdict: skip (critic not delegated: connection refused)"
+        in capsys.readouterr().err
+    )
+
+
+@pytest.mark.parametrize(
+    ("payload", "why"),
+    [
+        ({"error": "boom\nfatal: two"}, "boom\nfatal: two"),
+        ({"error": None, "pending": [{"detail": "finish with /review x"}]}, "finish with /review x"),
+        ({}, ""),
+    ],
+)
+def test_watch_why_prefers_the_error_then_what_is_pending(payload, why):
+    import anchor_ops as ops
+
+    assert ops._watch_why(payload) == why
+
+
+def test_watch_status_is_one_bounded_line(capsys):
+    import anchor_ops as ops
+
+    ctx = ops.Ctx(mode=anchor_cli.detect_mode(True), agent_id="t")
+    ops._watch_status(ctx, ops.WatchParams(root="."), "a\nfatal: b\n" + "c" * 900)
+
+    [line] = capsys.readouterr().err.splitlines()
+    assert line.startswith("[watch] a fatal: b ccc") and line.endswith("…") and len(line) < 620
+
+
+def test_watch_once_logs_the_error(project, monkeypatch, capsys):
+    import anchor_ops as ops
+
+    def boom(_root):
+        raise ops.CliError("pull broke")
+
+    monkeypatch.setattr(ops, "git_ff_pull", boom)
+
+    code, _ = cli(["watch", "--once", "--no-run", "--json", "--root", str(project)])
+
+    assert code != 0 and "[watch] error: pull broke" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["SIGINT", "SIGTERM"])
+def test_watch_signal_during_the_wait_stops_at_once(project, name):
+    import signal
+    import time
+
+    proc = subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve().parents[1] / "scripts" / "anchor.py"),
+         "watch", "--no-run", "--json", "--interval", "60", "--root", str(project)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        seen = ""
+        deadline = time.monotonic() + 30
+        while "waiting for" not in seen and time.monotonic() < deadline:
+            seen += proc.stderr.readline()
+        time.sleep(0.5)
+        started = time.monotonic()
+        proc.send_signal(getattr(signal, name))
+        out, err = proc.communicate(timeout=20)
+    finally:
+        proc.kill()
+
+    assert time.monotonic() - started < 10
+    assert f"[watch] stop ticks=1 ({name})" in err and "tick 2" not in err
+    assert json.loads(out)["result"]["ticks"] == 1
+

@@ -8,7 +8,7 @@ Newest first.
 
 ### Added
 
-- **`anchor watch` says what it is doing.** It prints one `[watch]` line each on stderr: the start settings, every poll and its trigger, the pull result, work, critic, promote and release steps before and after they run, errors, and the stop. `--quiet` turns the lines off. The JSON result stays on stdout.
+- **`anchor watch` says what it is doing.** It prints one `[watch]` line each on stderr (stdout in an interactive terminal without `--json`): the start settings, every poll and its trigger, the pull result, work, critic, promote and release steps before and after they run, errors, and the stop. A step that does not happen says why. SIGINT or SIGTERM now ends a wait at once instead of running one more tick at the next heartbeat. `--quiet` turns the lines off. The JSON result stays on stdout.
 
 - **Plans can carry a change map.** An optional `## Change map` section holds one `yaml` block naming each file (and function, class or Markdown heading) to change, why, and in which step. `orchestrate.py` sends each task excerpts for its step's entries, including from large read-only files (a Python definition or Markdown section whole when it fits, otherwise lines around the name), and stops before any model call if the block is invalid; an absent target is logged and skipped. `anchor draft --promote` refuses an invalid block or an absent `modify`/`remove` target. `python scripts/plan_changes.py <plan>` checks one by hand. The plan template and `/draft` describe it. Plans without the block work as before.
 
