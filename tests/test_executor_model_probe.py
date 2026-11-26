@@ -195,6 +195,18 @@ def test_main_never_prints_or_saves_the_api_key(monkeypatch, capsys, tmp_path):
     assert json.loads(out_file.read_text(encoding="utf-8"))["runs_per_model"] == 1
 
 
+def test_main_keeps_the_key_out_of_crash_text_end_to_end(monkeypatch, capsys, tmp_path):
+    secret = "nvapi-secret-value"
+    base = FakeEndpoint([RuntimeError(f"upstream said Bearer {secret}")])
+    base.api_key = secret
+    monkeypatch.setattr(probe.Fleet, "_nvidia_build_fallback", lambda self: (base, ""))
+    out_file = tmp_path / "probe.json"
+    assert probe.main(["--models", "a/b", "--runs", "1", "--json-out", str(out_file)]) == 0
+    seen = capsys.readouterr()
+    assert secret not in seen.out + seen.err
+    assert secret not in out_file.read_text(encoding="utf-8")
+
+
 def test_new_file_check_runs_in_a_separate_process(tmp_path):
     (tmp_path / "hello.py").write_text(
         "import os\nos.environ['PROBE_LEAK'] = '1'\n"

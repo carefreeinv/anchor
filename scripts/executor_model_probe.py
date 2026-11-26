@@ -163,7 +163,11 @@ def check_edit(root: Path) -> str | None:
 
 
 def classify_failure(result: dict) -> str:
-    """Name the failure from an ``execute_task`` result (last history line wins)."""
+    """Name the failure from an ``execute_task`` result (last history line wins).
+
+    ``escalate`` means retries ran out on a fit-gate or format-gate line: the probe
+    passes ``insist=True``, so a gate never returns directly.
+    """
     history = [h for h in (result.get("history") or []) if isinstance(h, str)]
     last = history[-1] if history else str(result.get("status", "unknown"))
     low = last.lower()

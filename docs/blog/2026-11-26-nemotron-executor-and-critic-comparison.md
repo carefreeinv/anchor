@@ -21,13 +21,15 @@ bare chat call. Every trial runs in a fresh throwaway git tree.
 | Task | What it asks | Counted as applied when |
 |------|--------------|-------------------------|
 | `new-file` | create `hello.py` with `greet(name)` returning `'hi, ' + name` | the file exists and `greet("x") == "hi, x"` |
-| `edit-large` | in a 9 KB `big.py`, change one function's return value | exactly one line changed, to the requested text |
+| `edit-large` | in an 8 KB `big.py`, change one function's return value | exactly one line changed, to the requested text |
 | `critic-defect` | review a diff that omits a `ValueError` the plan requires | verdict is REVISE or ESCALATE |
 | `critic-clean` | review the same diff with the check present | verdict is ACCEPT |
 
 Each model got **10 runs of each task** (40 trials per model, 160 in total).
-The models ran concurrently against NVIDIA Build on **2026-11-26 (UTC)**, with
-the default sampling Anchor applies to the `nvidia-build` endpoint
+Each model ran in its own process, all four started together against NVIDIA
+Build on **2026-11-26 (UTC)**, and the four result files were merged into the
+saved JSON. The command at the end of this post runs models one after another,
+so its wall times can differ. The probe used the default sampling Anchor applies to the `nvidia-build` endpoint
 (`temperature: 0`, nemotron thinking toggle off). Hosted catalogs and rate
 limits drift, so read this as a snapshot.
 
@@ -57,19 +59,20 @@ Wall time is per task including retries. Raw per-trial results are in
   fails; Anchor stops after the first one instead of retrying.
 - **mismatch**: a hunk's context lines are not in the file. Anchor looks for a
   unique content match before giving up, so only text that does not exist fails.
-- **escalate**: the model answered with a fit-gate line asking for a bigger tier.
+- **escalate**: every attempt came back as a fit-gate or format-gate line (for
+  example a request for a bigger tier) until the retries ran out.
 
 ## What the numbers do and do not say
 
 - **Executor ranking is clear at this sample size.** Ultra applied 20 of 20
-  across both tasks and was also the fastest by median. Lightning (11/20) and
+  across both tasks and was also the fastest by median on the executor tasks. Lightning (11/20) and
   super-vl (10/20) are far behind it, and nano-omni (1/20) is not usable as an
   executor here.
-- **The two mid-size models fail differently.** Super-vl applied the edit task
-  every time but answered the new-file task with an explore-only reply all ten
-  times. Lightning was the reverse in degree: nearly always right on the edit,
-  mostly wrong on the new file. A single task type would have ranked them
-  differently, which is why the probe runs both.
+- **The two mid-size models fail alike, in different degrees.** Both mostly
+  answered the new-file task with an explore-only reply (super-vl 10 of 10,
+  lightning 8 of 10), and both handled the edit task (10/10 and 9/10). A single
+  task type would have hidden how rarely either model creates a file, which is
+  why the probe runs both.
 - **The critic tasks did not separate the models.** All four got 20 of 20. One
   planted omission and one clean diff are too easy to rank critics by; this
   says only that none of them failed the basic check. It is not evidence that
