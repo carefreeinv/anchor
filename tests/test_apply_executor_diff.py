@@ -575,3 +575,18 @@ def test_save_rejected_patch_keeps_unencodable_reply(tmp_path: Path):
     saved = save_rejected_patch(tmp_path, "plan", 1, 1, "x\udcff", "bad \udcff")
 
     assert saved.read_text(encoding="utf-8") == "x\\udcff"
+
+
+def test_deleting_a_path_under_a_file_is_a_no_op(tmp_path: Path):
+    (tmp_path / "f").write_text("kept\n", encoding="utf-8")
+    (tmp_path / "g").write_text("old\n", encoding="utf-8")
+    (tmp_path / "e").write_text("a\n", encoding="utf-8")
+    reply = (
+        _EDIT_A.format("e")
+        + "--- a/g\n+++ /dev/null\n--- a/f/z\n+++ /dev/null\n"
+        + "--- a/missing\n+++ /dev/null\n"
+    )
+
+    apply_reply(reply, tmp_path)
+
+    assert _tree(tmp_path) == {"e": b"A\n", "f": b"kept\n"}

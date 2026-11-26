@@ -693,7 +693,8 @@ def apply_reply(
     # Deletions first: a reply may replace a file with a directory.
     for _path, dest, content in sorted(pending, key=lambda item: item[2] is not None):
         if content is None:
-            dest.unlink(missing_ok=True)
+            if dest.exists():  # False, not an error, under a parent that is a file
+                dest.unlink()
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(content, encoding="utf-8")
