@@ -2537,23 +2537,33 @@ def op_watch_tick(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
         else:
             res.data["promote"] = {"ok": False, "skipped": "queue-not-empty"}
     if params.release:
-        ship = op_release_ship(
-            ReleaseParams(
-                root=params.root, yes=True, push=params.push,
-                standing_auth=True, skip_review=True,
-            ),
-            answers,
-            ctx,
-        )
-        res.data["release"] = {
-            "exit_code": ship.exit_code,
-            "error": ship.error,
-            "tag": (ship.data or {}).get("tag") or (ship.data or {}).get("suggested_tag"),
-            "notes": ship.notes,
-            "pending": ship.pending,
-        }
-        if ship.exit_code not in (EXIT_OK,):
-            res.exit_code = ship.exit_code
+        stuck = watch_release_recover(root, params.push)
+        idle = None if stuck else watch_release_idle_reason(root)
+        if stuck:
+            res.data["release"] = stuck
+            if stuck["exit_code"] != EXIT_OK:
+                res.exit_code = stuck["exit_code"]
+                res.error = res.error or stuck["error"]
+        elif idle:
+            res.data["release"] = {"ok": False, "skipped": idle}
+        else:
+            ship = op_release_ship(
+                ReleaseParams(
+                    root=params.root, yes=True, push=params.push,
+                    standing_auth=True, skip_review=True,
+                ),
+                answers,
+                ctx,
+            )
+            res.data["release"] = {
+                "exit_code": ship.exit_code,
+                "error": ship.error,
+                "tag": (ship.data or {}).get("tag") or (ship.data or {}).get("suggested_tag"),
+                "notes": ship.notes,
+                "pending": ship.pending,
+            }
+            if ship.exit_code not in (EXIT_OK,):
+                res.exit_code = ship.exit_code
             res.error = res.error or ship.error
     idle_work = (
         params.no_run
@@ -2645,6 +2655,76 @@ def _release_base(root: Path, override: str | None) -> str:
         or pm._first_existing(pm.MAINLINE_ORDER, branches)
         or "HEAD"
     )
+
+
+def _unreleased_has_bullets(root: Path) -> bool:
+    path = root / "CHANGELOG.md"
+    if not path.is_file():
+        return False
+    text = path.read_text(encoding="utf-8")
+    m = re.search(r"^## \[Unreleased\]\s*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+    if not m:
+        return False
+    return bool(re.search(r"^[-*] ", m.group(1), re.M))
+
+
+def _head_is_last_semver(root: Path) -> bool:
+    last = _last_semver_tag(root)
+    if not last:
+        return False
+    try:
+        head = _git_out(root, "rev-parse", "HEAD")
+        tagged = _git_out(root, "rev-parse", f"{last}^{{commit}}")
+    except CliError:
+        return False
+    return head == tagged
+
+
+def watch_release_idle_reason(root: Path) -> str | None:
+    """Why ``watch --release`` must not ship, or None when a tag is warranted."""
+    if _head_is_last_semver(root):
+        return "head-already-tagged"
+    if not _unreleased_has_bullets(root):
+        return "unreleased-empty"
+    return None
+
+
+def watch_release_recover(root: Path, push: bool) -> dict[str, Any] | None:
+    """Finish or report a ``watch --release`` ship that stopped partway.
+
+    None when HEAD is not a ``Release <tag>`` commit left untagged or unpushed.
+    An untagged one is only reported: tagging it here would skip the release
+    gates. With ``push``, a tagged one that origin lacks is pushed (never forced).
+    """
+    try:
+        subject = _git_out(root, "log", "-1", "--format=%s")
+    except CliError:
+        return None
+    m = re.fullmatch(r"Release (v?\d+\.\d+\.\d+)", subject)
+    if not m:
+        return None
+    tag = m.group(1)
+    out: dict[str, Any] = {"tag": tag, "exit_code": EXIT_ERROR, "error": None}
+    here = _git_c(root, "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}")
+    if here.returncode != 0:
+        out["error"] = (
+            f"HEAD is `Release {tag}` but tag {tag} is missing; fix the cause, then "
+            f"run: git tag -a {tag} -m 'Release {tag}'"
+        )
+        return out
+    if not push or here.stdout.strip() != _git_c(root, "rev-parse", "HEAD").stdout.strip():
+        return None
+    base = _release_base(root, None)
+    remote = _git_c(root, "ls-remote", "--tags", "origin", f"refs/tags/{tag}")
+    if remote.returncode == 0:
+        if remote.stdout.strip():
+            return None
+        remote = _git_c(root, "push", "origin", base, tag)
+    if remote.returncode != 0:
+        out["error"] = f"tag {tag} is not pushed: {remote.stderr.strip() or 'git failed'}"
+        return out
+    out.update(exit_code=EXIT_OK, pushed=[base, tag])
+    return out
 
 
 def _last_semver_tag(root: Path) -> str | None:

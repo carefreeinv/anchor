@@ -46,6 +46,10 @@ Newest first.
 - **A hunk headed `-N,0` that has context lines no longer duplicates them.** It is placed by those lines.
 - **A reply holding an unpaired surrogate no longer crashes the transcript write.**
 
+- **`anchor work --run` skips chats only when every Steps Touches path is already on the branch.** Partial overlap still dispatches the whole plan. Empty Touches never skip. `--force-run` still dispatches.
+
+- **`anchor watch --release` does not tag on an idle tick.** Ship runs only when HEAD is not already the last semver tag and Unreleased has a bullet. A second tick after a tag is a no-op. A `Release vX` commit whose tag failed is reported on each tick, and with `--push` a tag that did not reach `origin` is pushed again.
+
 - **Executors are shown the functions a plan names.** `## Likely touch points` entries such as `path.py: first(), second()` now count every symbol, and a large file's excerpt keeps a named Python definition whole when it fits. A longer one is shown by its signature, the lines that use the task's hyphenated words, and as much more as fits.
   `Class.method` shows that class's method, and a quarter of the excerpt is
   first held for lines using the task's own terms.
@@ -80,7 +84,7 @@ Newest first.
 
 - **Interactive `anchor review` shows the critic (or skip reason) on stdout before the decision prompt.** A `NotDelegated` skip and `--no-delegate` print `critic not delegated: …` above `Decision for …` instead of only after the survey. Success banners use the same stream as `input()`, so a stdout-only terminal still sees the verdict.
 
-- **`anchor work --run` skips chats when the feature branch already has the plan files.** If `integration...HEAD` already lists the Steps Touches paths and the worktree is clean, orchestrate records `already-present` instead of a 0-ok NVIDIA `--run`. `--force-run` still dispatches.
+- **`anchor work --run` skips chats when the feature branch already has the plan files.** If `integration...HEAD` already lists every Steps Touches path and the worktree is clean, orchestrate records `already-present` instead of a 0-ok NVIDIA `--run`. `--force-run` still dispatches.
 
 - **Executor apply keeps one form on overlap.** A whole-file fence plus a unified diff for the same path applies the diff. Overlapping hunks in one file apply the first non-overlapping set instead of `ApplyError` / escalate.
 
