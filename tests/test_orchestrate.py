@@ -1823,3 +1823,36 @@ def test_main_no_tools_retry_adds_note_to_executor_prompt(monkeypatch, git_repo,
     executor = [p for p in fleet.ep.prompts if "YOUR SINGLE TASK" in p]
     assert executor
     assert all((orchestrate.NO_TOOLS_RETRY_NOTE in p) is bool(flag) for p in executor)
+
+
+def test_main_saves_rejected_patch_and_never_prompts_it(monkeypatch, git_repo):
+    import orchestrate
+
+    (git_repo / "README").write_text("alpha\n", encoding="utf-8")
+    bad = (
+        "--- a/README\n+++ b/README\n@@ -1 +1 @@\n-no such line\n+new\n\n" + GOOD_OUTPUT
+    )
+
+    class Recording(FakeEndpoint):
+        def __init__(self):
+            super().__init__([PLAN_TEXT] + [bad] * orchestrate.MAX_ATTEMPTS)
+            self.prompts: list[str] = []
+
+        def chat(self, messages, **kwargs):
+            self.prompts.append(messages[-1]["content"])
+            return super().chat(messages, **kwargs)
+
+    fleet = FakeFleet([])
+    fleet.ep = Recording()
+    _run_main(monkeypatch, git_repo, fleet)
+    with pytest.raises(SystemExit):
+        orchestrate.main()
+
+    saved = sorted((git_repo / "var" / "patches" / "goal").glob("s1-a*.patch"))
+    assert [p.name for p in saved] == [
+        f"s1-a{n}.patch" for n in range(1, orchestrate.MAX_ATTEMPTS + 1)
+    ]
+    assert saved[0].read_text(encoding="utf-8") == bad
+    assert "context mismatch" in saved[0].with_suffix(".err").read_text(encoding="utf-8")
+    assert not any("var/patches" in p for p in fleet.ep.prompts)
+

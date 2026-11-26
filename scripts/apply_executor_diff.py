@@ -86,6 +86,47 @@ def catastrophic_replace_reason(path: str, old: str, new: str) -> str | None:
     return None
 
 
+REJECTED_DIR_REL = Path("var") / "patches"
+REJECTED_PER_STEP = 10
+
+
+def save_rejected_patch(
+    root: Path, slug: str, step: int, attempt: int, reply: str, error: str
+) -> Path:
+    """Keep a rejected reply and its error for later replay. Returns the ``.patch``.
+
+    Files are ``var/patches/<slug>/s<step>-a<attempt>.{patch,err}`` (``-2``, ``-3``
+    … when a later run reuses an attempt number). The newest
+    ``REJECTED_PER_STEP`` pairs per step are kept. The directory ignores itself,
+    so a project that tracks ``var/`` cannot commit them by accident.
+    """
+    base = Path(root) / REJECTED_DIR_REL
+    out_dir = base / (re.sub(r"[^\w.-]+", "-", slug).strip(".-") or "goal")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ignore = base / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("*\n", encoding="utf-8")
+    stem = f"s{step}-a{attempt}"
+    # One past the highest suffix in use, so a pruned name is never reused.
+    taken = [
+        int(m.group(1) or 1)
+        for p in out_dir.glob(f"{stem}*.patch")
+        if (m := re.fullmatch(rf"{stem}(?:-(\d+))?\.patch", p.name))
+    ]
+    suffix = f"-{max(taken) + 1}" if taken else ""
+    patch = out_dir / f"{stem}{suffix}.patch"
+    patch.write_text(reply, encoding="utf-8")
+    patch.with_suffix(".err").write_text(error + "\n", encoding="utf-8")
+    older = sorted(
+        (p for p in out_dir.glob(f"s{step}-a*.patch") if p != patch),
+        key=lambda p: (p.stat().st_mtime_ns, p.name),
+    )
+    for old in older[: max(len(older) - (REJECTED_PER_STEP - 1), 0)]:
+        old.unlink()
+        old.with_suffix(".err").unlink(missing_ok=True)
+    return patch
+
+
 class NoApplyableHunks(ApplyError):
     """Reply contained no unified-diff hunks."""
 

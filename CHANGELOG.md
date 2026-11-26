@@ -8,6 +8,7 @@ Newest first.
 
 ### Added
 
+- **Rejected executor patches are kept for replay.** When a reply's edit cannot be applied, `orchestrate.py` writes the reply and the error to `var/patches/<plan-slug>/s<step>-a<attempt>.{patch,err}` in the worktree, keeping the newest 10 per step. The directory ignores itself in Git and is not added to prompts. The files are raw model output and may contain source from your project.
 - **`scripts/executor_model_probe.py` compares hosted models as executors and critics.** `python scripts/executor_model_probe.py --models <id> [<id> ...] --runs 10` runs a new-file task, an edit task on a file over 8 KB, and a planted-defect and a clean critic diff through the real `execute_task` pipeline, then prints a markdown table of applied rate, failure classes (explore-only, empty, mismatch, bad hunk, no patch, escalate, wrong placement, wrong content, crash, verdict) and median wall time; `--json-out` keeps the per-trial results with the run date and runs per model. The key is read from `NVIDIA_API_KEY` and never printed. A blog post reports a 10-run comparison of four nemotron models.
 
 - **`ANCHOR_BUILD_MODEL` picks the NVIDIA Build model.** When the local fleet is down and Anchor falls back to NVIDIA Build, set `ANCHOR_BUILD_MODEL=nvidia/<catalog id>` to use another catalog model instead of the default; a value that is not in the live catalog is ignored.

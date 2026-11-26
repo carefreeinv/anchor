@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ 4773271bf17cda9a843a391dcf61140a11046db1 -->
+<!-- synced-from: anchor/cli.md @ bece2aacd20f55371bfe86b5d6fbe9bc75a495b6 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -100,7 +100,9 @@ append reasoning to the project `var/log/reasoning-YYYY-MM-DD.log`
 `ANCHOR_NO_REASONING_LOG=1` to disable, `ANCHOR_LOG_PROMPTS=1` to include
 prompt bodies (local debug only). Task transcripts remain
 `var/task-transcripts/` — full executor replies, not the per-HTTP reasoning
-field.
+field. A reply whose edit cannot be applied is also kept, with the error, as
+`var/patches/<plan-slug>/s<step>-a<attempt>.{patch,err}` in the worktree (newest
+10 per step; the directory ignores itself in Git).
 
 ## The rule for the split
 

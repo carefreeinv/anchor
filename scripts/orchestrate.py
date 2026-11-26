@@ -50,6 +50,7 @@ from apply_executor_diff import (
     apply_reply,
     is_explore_only_reply,
     reply_has_applyable,
+    save_rejected_patch,
 )
 from commit_prep import PARTIAL_COMMIT_PREFIX, PARTIAL_RUN_EXIT
 from fleet_metrics import (
@@ -948,7 +949,8 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                  outcome_sink: dict | None = None,
                  transcript_root: Path | None = None,
                  worktree: Path | None = None,
-                 retry_note: str = "") -> dict:
+                 retry_note: str = "",
+                 step: int = 1) -> dict:
     if task_touches_denied_plans(task) and not insist:
         msg = (
             "EXECUTOR write-deny: task Touches `.plans/**`; escalate before chat"
@@ -1204,6 +1206,13 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
             except ApplyError as exc:
                 print(f"[apply] {ep.name}: {exc}", file=sys.stderr)
                 history.append(f"APPLY: {exc}")
+                try:
+                    saved = save_rejected_patch(
+                        Path(tree), task_slug or "goal", step, attempt, out, str(exc),
+                    )
+                    print(f"[apply] rejected patch saved: {saved}", file=sys.stderr)
+                except OSError as save_exc:
+                    print(f"[apply] could not save rejected patch: {save_exc}", file=sys.stderr)
                 continue
 
         after_fp = worktree_fingerprint(tree) if tree is not None else None
@@ -1307,7 +1316,8 @@ def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: s
                                events: list[dict] | None = None,
                                transcript_root: Path | None = None,
                                worktree: Path | None = None,
-                               retry_note: str = "") -> dict:
+                               retry_note: str = "",
+                               step: int = 1) -> dict:
     """Run one task, respawning fresh contexts from handoffs up to the cap.
 
     Each continuation is a *new* context seeded with the handoff — never a longer
@@ -1330,7 +1340,7 @@ def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: s
             spec, plan, fleet, verify_cmd, hold_on_fail, insist, scope,
             metrics_ledger=metrics_ledger, task_slug=task_slug,
             outcome_sink=outcome_sink, transcript_root=transcript_root,
-            worktree=worktree, retry_note=retry_note,
+            worktree=worktree, retry_note=retry_note, step=step,
         )
         if result["status"] != "handoff":
             if windows:
@@ -1627,7 +1637,7 @@ def main() -> None:
 
     def run_executor_pass(exec_fleet: Fleet) -> list[dict]:
         pass_results: list[dict] = []
-        for t in tasks:
+        for step, t in enumerate(tasks, 1):
             before = snapshot_changes(root)
             outcome_sink: dict = {}
             r = execute_with_continuations(
@@ -1636,6 +1646,7 @@ def main() -> None:
                 outcome_sink=outcome_sink, max_respawns=args.max_respawns, events=events,
                 transcript_root=transcript_root, worktree=root,
                 retry_note=NO_TOOLS_RETRY_NOTE if args.no_tools_retry else "",
+                step=step,
             )
             if r.get("status") == "human-report":
                 report_path = write_human_report(

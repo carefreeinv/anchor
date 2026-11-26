@@ -1,8 +1,10 @@
+import subprocess
 from pathlib import Path
 
 import pytest
 from apply_executor_diff import (
     EDIT_FORMAT,
+    REJECTED_PER_STEP,
     ApplyError,
     NoApplyableHunks,
     apply_reply,
@@ -10,6 +12,7 @@ from apply_executor_diff import (
     extract_patches,
     is_explore_only_reply,
     reply_has_applyable,
+    save_rejected_patch,
 )
 
 
@@ -360,3 +363,41 @@ def test_hunk_context_that_exists_nowhere_still_fails(tmp_path):
     (tmp_path / "f.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
     with pytest.raises(ApplyError, match="context mismatch"):
         apply_reply(_diff("f.txt", 1, " context\n old line\n+new\n x\n"), tmp_path)
+
+
+def test_save_rejected_patch_writes_pair_and_is_git_ignored(tmp_path: Path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+
+    saved = save_rejected_patch(tmp_path, "my-plan", 2, 1, "the reply", "boom")
+
+    assert saved == tmp_path / "var" / "patches" / "my-plan" / "s2-a1.patch"
+    assert saved.read_text(encoding="utf-8") == "the reply"
+    assert saved.with_suffix(".err").read_text(encoding="utf-8") == "boom\n"
+    status = subprocess.run(
+        ["git", "-C", str(tmp_path), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True, text=True, check=True,
+    )
+    assert status.stdout == ""
+
+
+def test_save_rejected_patch_keeps_newest_per_step_without_overwriting(tmp_path: Path):
+    other = save_rejected_patch(tmp_path, "p", 2, 1, "other step", "e")
+    saved = [
+        save_rejected_patch(tmp_path, "p", 1, 1, f"reply {i}", "e")
+        for i in range(REJECTED_PER_STEP + 3)
+    ]
+
+    left = list(saved[0].parent.glob("s1-a*"))
+    assert len(left) == 2 * REJECTED_PER_STEP
+    assert [p.read_text() for p in saved[-REJECTED_PER_STEP:]] == [
+        f"reply {i}" for i in range(3, REJECTED_PER_STEP + 3)
+    ]
+    assert not any(p.exists() for p in saved[:3])
+    assert other.exists()
+
+
+@pytest.mark.parametrize("slug", ["../../escape", "", "a/b"])
+def test_save_rejected_patch_keeps_slug_inside_patches_dir(tmp_path: Path, slug):
+    saved = save_rejected_patch(tmp_path, slug, 1, 1, "r", "e")
+
+    assert saved.parent.parent == tmp_path / "var" / "patches"
