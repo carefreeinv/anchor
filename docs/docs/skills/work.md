@@ -122,7 +122,7 @@ Plan headers SHOULD include **Preferred models** (tiers `small | mid | reasoner 
 
 ## Change map offer
 
-A plan may end with a [`## Change map`](/tooling/scripts) block naming the files and symbols to change. The CLI uses it when present and works a plan without it as usual. In an interactive harness (Claude Code, Grok Build, Cursor), `/work` first offers to add a missing block, once, before claiming the plan. If you accept, it lists only files and symbols it has read, checks the block with `plan_changes.py`, and then works the plan. Unattended runs never ask.
+A plan may end with a [`## Change map`](/tooling/scripts) block naming the files and symbols to change. The CLI uses it when present and works a plan without it as usual. When you are in a Claude Code or Grok Build session, `/work` first offers to add a missing block, once, before working the plan. It edits the plan only on a clear yes, lists the files and symbols it has read and the new files the steps create, and checks the block with `plan_changes.py` (in a project scaffolded without fleet tooling it says the block was not checked). If the block cannot be made to pass, it leaves it out and works the plan. Unattended runs, `--list` and `--batch` never ask.
 
 ## Lifecycle
 
