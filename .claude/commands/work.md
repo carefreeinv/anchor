@@ -50,6 +50,9 @@ execution. Do not wait for the operator to say “do it yourself.” Mention
 | Finish / return | `anchor work --finish|--return <slug> --agent-id <id>` |
 | No-TTY fallback | `python scripts/work_once.py --once --ensure-worktree --endpoint <name>` if `anchor` is missing |
 
+With a person in the session, **before any `anchor` argv above that claims a plan**, run
+the step in §3, [Offer a missing change map](#offer-a-missing-change-map-interactive-harness-only).
+
 ## Usage
 
 | Invocation | Behavior |
@@ -428,6 +431,64 @@ the queue moving. Small models do not grab architecture plans to "try hard."
 - Do **not** rewrite the plan unless a step is impossible (then stop and say why).
 - If a `## Progress` checklist exists, resume from its first unchecked
   (`- [ ]`) bullet — that is what "first incomplete step" means concretely.
+
+### Offer a missing change map (interactive harness only)
+
+When a person is talking with you in this session (Claude Code or Grok Build) and
+the plan you are about to work has no change map (no `## Change map` heading, or
+an empty section under it), **offer to add one before working it**: before you
+claim it, before any `anchor work` call that claims it, or before resuming your
+own in-progress plan. Your own `anchor` calls report "non-interactive"; that does
+not make the session unattended.
+
+On a bare `/work`, first find the plan **without claiming it**, then pass its
+slug. A named claim skips the fit filter, so never choose by eye: use
+`python scripts/plan_select.py --next --tier <yours>` (add `--model`, `--effort`
+or `--no-fit-check` as this run uses them). Without that script, run
+`anchor work --list --json --tier <yours>` (with `--model` / `--effort` as this
+run uses them) and take the first plan whose lane is `bugs` or `features` (never
+`in-progress`), whose fit is `good` or `unknown` (any fit under
+`--no-fit-check`), whose dependencies are met and which is not assigned to a
+person.
+
+Ask once, then stop for the answer:
+
+```text
+Plan '<slug>' has no change map. Add one before working it?
+  1. Add it (recommended) — list the files and symbols to change, then work the plan
+  2. Work it as it is
+```
+
+Edit the plan only on a clear yes. Any other reply works it as it is; do not ask
+again about that plan this session.
+
+**Adding it:**
+
+- Read the files first. Append the section at the end of the plan (or fill the
+  empty one) in the format in `.anchor/templates/plan.md`
+  (`anchor/templates/plan.md` in the Anchor source tree). List files and symbols
+  you have read, plus new files the Steps create (`action: add`); never guess.
+  This is the one addition to a plan allowed here; change nothing else.
+- Check it: `python scripts/plan_changes.py <plan> --root <checkout to be edited>`.
+  It passes only when it prints `N change(s) OK`; `no change map` means the block
+  was not recognized. If two attempts do not pass without editing other sections
+  (for example, `## Steps` has no numbered steps to point at), or nothing can be
+  named with confidence, remove what you added, say why, and work the plan.
+- In a project without that script (scaffolded without fleet tooling), follow
+  the format, re-read each path and symbol, and say the block was not checked.
+- Do not commit it on its own. Where `.plans/` is tracked, it travels with the
+  plan's next lane-move commit (the claim, or the finish on a resumed plan).
+
+If a plan already has a change map that the checker rejects, report the error and
+ask before claiming it.
+
+**Never ask or add one** when no person is in the session (`work_once.py`, fleet
+workers, coordinator MCP, scheduled or headless harness runs), for `--list` or
+`--batch`, or on a plan you may not execute (human-assigned, unmet dependencies,
+another agent's claim).
+
+The map stays optional: the CLI uses it when present and works a plan without it
+as usual.
 
 ### 4. Mark in progress
 

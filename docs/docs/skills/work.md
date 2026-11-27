@@ -120,6 +120,10 @@ Plan headers SHOULD include **Preferred models** (tiers `small | mid | reasoner 
 
 **Assignee (human-owned plans):** an optional `- **Assignee:**` header names who owns *completion*, separate from **Preferred models** (which model *executes*). It defaults to **ai** — absent, `ai`, `agent`, or `unassigned` means any agent may claim it. A person's name, username, email, or `human` means a person completes it: `/work`, `plan_fit.py`, `work_once.py`, and the coordinator MCP all **auto-skip** claiming it, whatever its fit. Agents may still read it and edit its body (status/comments) and commit that — only claiming/completing it (`in-progress/` / `review-needed/` / `completed/`) is reserved. `work_once.py --allow-assigned` forces a named claim when an operator wants an agent to take it anyway.
 
+## Change map offer
+
+A plan may end with a [`## Change map`](/tooling/scripts) block naming the files and symbols to change. The CLI uses it when present and works a plan without it as usual. When you are in a Claude Code or Grok Build session, `/work` first offers to add a missing block, once, before working the plan. It edits the plan only on a clear yes, lists the files and symbols it has read and the new files the steps create, and checks the block with `plan_changes.py` (in a project scaffolded without fleet tooling it says the block was not checked). If the block cannot be made to pass, it leaves it out and works the plan. Unattended runs, `--list` and `--batch` never ask.
+
 ## Lifecycle
 
 ```mermaid
