@@ -201,6 +201,13 @@ validate_priority_key() {
 priority_csv_from() {
   # Runs in a command substitution, where set -e does not apply: check every step.
   local part cleaned csv="" raw_parts=()
+  if [ -z "$1" ]; then
+    return 0
+  fi
+  # read stops at a newline and xargs eats a backslash: refuse both.
+  case "$1" in
+    *$'\n'*|*\\*) echo "Invalid model list: $1" >&2; return 1 ;;
+  esac
   IFS=',' read -ra raw_parts <<< "$1"
   for part in ${raw_parts[@]+"${raw_parts[@]}"}; do
     cleaned="$(echo "$part" | xargs | tr '[:upper:]' '[:lower:]'; exit "${PIPESTATUS[1]}")" || {
@@ -214,6 +221,9 @@ priority_csv_from() {
     validate_priority_key "$cleaned"
     csv="${csv:+$csv,}$cleaned"
   done
+  if [ -z "$csv" ]; then
+    echo "No model token in '$1' (pass \"\" to clear a list)." >&2; return 1
+  fi
   printf '%s' "$csv"
 }
 
@@ -238,7 +248,7 @@ if [ "$effort_given" = "1" ] && [ "$other_arg" = "0" ]; then
   mkdir -p "$CONFIG_DIR"
   kept=""
   if [ -f "$CONFIG_FILE" ]; then
-    kept="$(grep -Ev '^MODEL_PRIORITY_(LOW|MEDIUM|HIGH|XHIGH)=' "$CONFIG_FILE" || true)"
+    kept="$(grep -aEv '^MODEL_PRIORITY_(LOW|MEDIUM|HIGH|XHIGH)=' "$CONFIG_FILE" || true)"
   fi
   # Written in place, so a symlinked file stays a link and keeps its mode.
   {

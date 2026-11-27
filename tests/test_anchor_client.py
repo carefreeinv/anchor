@@ -1002,6 +1002,22 @@ def test_unreachable_preferred_endpoint_falls_through(tmp_path, monkeypatch, cap
     assert "skipped nim — unreachable" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("saved", ["claude:opus", "nim:nemo-big", "local:nothing"])
+def test_a_list_with_no_usable_executor_ranks_nothing(tmp_path, monkeypatch, saved):
+    fleet = priority_fleet(tmp_path, monkeypatch, f"MODEL_PRIORITY_HIGH={saved}\n")
+    assert not fleet.ranks_effort("high")
+
+
+def test_an_unreachable_listed_executor_ranks_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "anchor_client.endpoint_reachable", lambda ep, **_: ep.name != "exec-nim"
+    )
+    fleet = priority_fleet(
+        tmp_path, monkeypatch, "MODEL_PRIORITY_HIGH=nim\n", probe_health=True
+    )
+    assert not fleet.ranks_effort("high")
+
+
 def test_uncallable_and_unmatched_tokens_are_reported_once(tmp_path, monkeypatch, capsys):
     saved = "MODEL_PRIORITY_HIGH=gemini:gemini-4-neon,claude:opus,local:llama33,nim\n"
     fleet = priority_fleet(tmp_path, monkeypatch, saved)

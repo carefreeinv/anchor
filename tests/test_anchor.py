@@ -1111,7 +1111,11 @@ def test_manifest_without_effort_priorities_regenerates_the_same_conventions(tmp
     assert "effort level" not in old[1]
 
 
-@pytest.mark.parametrize("bad", ["bogus'", "nim,local:bob's-model", 'claude:o"pus,nim', "-n"])
+@pytest.mark.parametrize(
+    "bad",
+    ["bogus'", "nim,local:bob's-model", 'claude:o"pus,nim', "-n", "\nnim", "nim,\ngrok",
+     "nim\\", ",", "   "],
+)
 def test_config_effort_priority_never_drops_a_token_silently(tmp_path, bad):
     assert _config(tmp_path, "--model-priority-high", "local:qwen3,nim").returncode == 0
     p = _config(tmp_path, "--model-priority-high", bad)
@@ -1134,3 +1138,11 @@ def test_config_effort_priority_writes_through_a_symlink(tmp_path):
 def test_config_script_avoids_bash_4_only_syntax():
     text = CONFIG_SH.read_text()
     assert not re.search(r"declare -A|mapfile|readarray|\$\{\w+(\^\^|,,)", text)
+
+
+def test_config_effort_priority_keeps_lines_that_are_not_utf8(tmp_path):
+    (tmp_path / "cfg").mkdir()
+    (tmp_path / "cfg" / "defaults").write_bytes(b"LANGUAGE=caf\xe9\n")
+    assert _config(tmp_path, "--model-priority-high", "nim").returncode == 0
+    saved = (tmp_path / "cfg" / "defaults").read_bytes()
+    assert saved == b"LANGUAGE=caf\xe9\nMODEL_PRIORITY_HIGH=nim\n"

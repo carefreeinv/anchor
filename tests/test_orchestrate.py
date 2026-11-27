@@ -2492,3 +2492,44 @@ def test_main_failover_never_repeats_an_endpoint_for_a_task(git_repo, monkeypatc
         orchestrate.main()
     # Two tries per dispatch: the low task visits c, a, b; the high task b, a.
     assert (a.calls, b.calls, c.calls) == (4, 4, 2)
+
+
+def test_main_no_failover_ignores_a_list_with_no_usable_executor(
+    git_repo, monkeypatch, tmp_path_factory
+):
+    import orchestrate
+    from anchor_client import Fleet
+
+    cfg = tmp_path_factory.mktemp("cfg")
+    (cfg / "defaults").write_text("MODEL_PRIORITY_HIGH=claude:opus\n")
+    monkeypatch.setenv("ANCHOR_CONFIG_DIR", str(cfg))
+    registry = cfg / "reg.yaml"
+    registry.write_text(
+        "endpoints:\n"
+        '  - {name: a, tier: executor, base_url: "http://10.0.0.1/v1", model: a}\n'
+        '  - {name: b, tier: executor, base_url: "http://10.0.0.2/v1", model: b}\n'
+        "roles: {executor: [executor]}\n"
+    )
+    real = Fleet(registry, probe_health=False)
+
+    def writer(text):
+        return (lambda: (git_repo / "README").write_text(text), GOOD_OUTPUT)
+
+    planner = NamedEndpoint("planner", [ROUTED_PLAN.rsplit("| 3 |", 1)[0]], model="p")
+    first = NamedEndpoint("a", [writer("one\n"), writer("two\n")], model="a")
+    second = NamedEndpoint("b", [], model="b")
+    critic = NamedEndpoint("critic", ["review: ok"], model="c")
+
+    class Wired(RosterFleet):
+        def ranks_effort(self, effort):
+            return real.ranks_effort(effort)
+
+        def pick(self, role, effort=None):
+            if role != "executor":
+                return super().pick(role)
+            return {"a": first, "b": second}[real.pick(role, effort).name]
+
+    fleet = Wired(planner=planner, executors=[first, second], critic=critic)
+    _run_main(monkeypatch, git_repo, fleet, extra_args=["--no-failover"])
+    orchestrate.main()
+    assert (first.calls, second.calls) == (2, 0)

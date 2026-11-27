@@ -1202,9 +1202,9 @@ def pick_endpoint(fleet, role: str, effort: str | None):
 
 
 def ranked_effort(fleet, effort: str | None) -> str | None:
-    """*effort*, or None when the fleet has no operator list for it.
+    """*effort*, or None when no operator list ranks a usable executor for it.
 
-    Without a list every task shares one try order, so round-robin picks and
+    Otherwise every task shares one try order, so round-robin picks and
     ``--no-failover`` behave as if no effort had been asked for.
     """
     ranks = getattr(fleet, "ranks_effort", None)

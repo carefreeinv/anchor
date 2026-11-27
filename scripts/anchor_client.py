@@ -829,8 +829,8 @@ class Fleet:
             print(f"[fleet] {message}", file=sys.stderr)
 
     def ranks_effort(self, effort: str | None) -> bool:
-        """Does the operator have a list of their own for *effort*?"""
-        return bool(operator_priority(effort)[1])
+        """Does the operator's own list for *effort* rank a usable executor now?"""
+        return bool(self._preferred("executor", effort))
 
     def _preferred(self, role: str, effort: str | None) -> list[list[Endpoint]]:
         """Healthy endpoints the operator's list ranks first, one group per token.
@@ -877,8 +877,8 @@ class Fleet:
     def pick(self, role: str, effort: str | None = None) -> Endpoint:
         """First *reachable* endpoint for a role, round-robin within the tier.
 
-        With *effort* and saved per-effort lists, the first listed token with a
-        reachable endpoint wins; otherwise the role's tier order applies.
+        With *effort* and a saved list for that level, the first listed token with
+        a reachable endpoint wins; otherwise the role's tier order applies.
 
         Unreachable LAN rows are skipped (connect timeout ~``HEALTH_TIMEOUT_S``).
         When none remain and NVIDIA Build is configured+reachable, return a
