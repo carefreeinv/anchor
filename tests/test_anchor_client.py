@@ -981,11 +981,13 @@ def test_effort_list_ranks_preferred_endpoints_first(tmp_path, monkeypatch):
     assert names(fleet.executor_candidates("high")) == ["exec-a", "exec-b", "exec-nim"]
 
 
-def test_level_without_its_own_list_uses_the_flat_list(tmp_path, monkeypatch):
+def test_the_flat_list_never_reorders_the_fleet(tmp_path, monkeypatch):
     fleet = priority_fleet(
         tmp_path, monkeypatch, "MODEL_PRIORITY=local:gemma3\nMODEL_PRIORITY_HIGH=nim\n"
     )
-    assert fleet.pick("executor", "medium").name == "exec-b"
+    assert not fleet.ranks_effort("medium") and not fleet.ranks_effort(None)
+    assert fleet.ranks_effort("high")
+    assert names(fleet.executor_candidates("medium")) == ["exec-a", "exec-b", "exec-nim"]
     assert fleet.pick("executor", "high").name == "exec-nim"
 
 

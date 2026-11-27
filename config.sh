@@ -56,8 +56,9 @@ Model priority: ordered, comma-separated, highest priority first. Providers:
           claude, openai (ChatGPT), gemini, grok, nim, local, chat — optionally with a
           specific model after a colon (claude:sonnet, openai:gpt-5, gemini:2.5-pro).
 Per-effort priority: --model-priority-low, -medium, -high, -xhigh take the same
-          comma-separated tokens for one reasoning-effort level. A level with no list of
-          its own uses --model-priority. Omitted → keeps the saved list; "" clears it.
+          comma-separated tokens for one reasoning-effort level. The fleet reorders its
+          endpoints only for a level with its own list; elsewhere --model-priority is the
+          order shown. Omitted → keeps the saved list; "" clears it.
           Given without other options, only these lists change (no platform needed).
 Review batch: on|off — machine default for whether bare /review runs in batch mode
           (default on when unset). A project's `**Review batch:**` convention overrides it;
@@ -76,19 +77,24 @@ orchestrator_arg=""
 review_batch_arg=""
 show_only="0"
 EFFORT_LEVELS=(low medium high xhigh)
-declare -A effort_arg=()
+effort_given="0"
 other_arg="0"
 
 set_effort_arg() {
   local level="$1" l
   for l in "${EFFORT_LEVELS[@]}"; do
     if [ "$l" = "$level" ]; then
-      effort_arg["$level"]="$2"
+      printf -v "effort_arg_$level" '%s' "$2"
+      effort_given="1"
       return 0
     fi
   done
   echo "Unknown effort level '$level'. Valid: ${EFFORT_LEVELS[*]}." >&2
   exit 1
+}
+
+effort_key() {
+  printf 'MODEL_PRIORITY_%s' "$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
 }
 
 while [ $# -gt 0 ]; do
@@ -130,7 +136,7 @@ if [ "$show_only" = "1" ]; then
     flat="$(sed -n 's/^MODEL_PRIORITY=//p' "$CONFIG_FILE" | tail -n 1)"
     echo "Model priority by effort level:"
     for level in "${EFFORT_LEVELS[@]}"; do
-      own="$(sed -n "s/^MODEL_PRIORITY_${level^^}=//p" "$CONFIG_FILE" | tail -n 1)"
+      own="$(sed -n "s/^$(effort_key "$level")=//p" "$CONFIG_FILE" | tail -n 1)"
       if [ -n "$own" ]; then
         echo "  $level: $own"
       else
@@ -193,18 +199,22 @@ validate_priority_key() {
 
 # Validate a comma-separated token list; print it trimmed and lowercased.
 priority_csv_from() {
-  local part key keys=() raw_parts=()
+  # Runs in a command substitution, where set -e does not apply: check every step.
+  local part cleaned csv="" raw_parts=()
   IFS=',' read -ra raw_parts <<< "$1"
-  for part in "${raw_parts[@]}"; do
-    part="$(echo "$part" | xargs | tr '[:upper:]' '[:lower:]')"
-    if [ -n "$part" ]; then
-      keys+=("$part")
+  for part in ${raw_parts[@]+"${raw_parts[@]}"}; do
+    cleaned="$(echo "$part" | xargs | tr '[:upper:]' '[:lower:]'; exit "${PIPESTATUS[1]}")" || {
+      echo "Invalid model token: $part" >&2; return 1; }
+    if [ -z "$cleaned" ]; then
+      if [ -n "${part//[[:space:]]/}" ]; then
+        echo "Invalid model token: $part" >&2; return 1
+      fi
+      continue
     fi
+    validate_priority_key "$cleaned"
+    csv="${csv:+$csv,}$cleaned"
   done
-  for key in "${keys[@]}"; do
-    validate_priority_key "$key"
-  done
-  (IFS=,; echo "${keys[*]:-}")
+  printf '%s' "$csv"
 }
 
 # Per-effort lists: a given flag replaces (or, empty, clears) the saved list;
@@ -212,29 +222,33 @@ priority_csv_from() {
 effort_lines=()
 for level in "${EFFORT_LEVELS[@]}"; do
   value=""
-  if [ -n "${effort_arg[$level]+set}" ]; then
-    value="$(priority_csv_from "${effort_arg[$level]}")" || exit 1
+  given="effort_arg_$level"
+  if [ -n "${!given+set}" ]; then
+    value="$(priority_csv_from "${!given}")" || exit 1
   elif [ -f "$CONFIG_FILE" ]; then
-    value="$(sed -n "s/^MODEL_PRIORITY_${level^^}=//p" "$CONFIG_FILE" | tail -n 1)"
+    value="$(sed -n "s/^$(effort_key "$level")=//p" "$CONFIG_FILE" | tail -n 1)"
   fi
   if [ -n "$value" ]; then
-    effort_lines+=("MODEL_PRIORITY_${level^^}=$value")
+    effort_lines+=("$(effort_key "$level")=$value")
   fi
 done
 
 # Only per-effort flags: rewrite those lines and leave every other setting alone.
-if [ "${#effort_arg[@]}" -gt 0 ] && [ "$other_arg" = "0" ]; then
+if [ "$effort_given" = "1" ] && [ "$other_arg" = "0" ]; then
   mkdir -p "$CONFIG_DIR"
-  tmp_file="$(mktemp "$CONFIG_DIR/.defaults.XXXXXX")"
+  kept=""
+  if [ -f "$CONFIG_FILE" ]; then
+    kept="$(grep -Ev '^MODEL_PRIORITY_(LOW|MEDIUM|HIGH|XHIGH)=' "$CONFIG_FILE" || true)"
+  fi
+  # Written in place, so a symlinked file stays a link and keeps its mode.
   {
-    if [ -f "$CONFIG_FILE" ]; then
-      grep -Ev '^MODEL_PRIORITY_(LOW|MEDIUM|HIGH|XHIGH)=' "$CONFIG_FILE" || true
+    if [ -n "$kept" ]; then
+      printf '%s\n' "$kept"
     fi
     if [ "${#effort_lines[@]}" -gt 0 ]; then
       printf '%s\n' "${effort_lines[@]}"
     fi
-  } > "$tmp_file"
-  mv "$tmp_file" "$CONFIG_FILE"
+  } > "$CONFIG_FILE"
   echo "Saved per-effort model priority to $CONFIG_FILE"
   if [ "${#effort_lines[@]}" -gt 0 ]; then
     printf '  %s\n' "${effort_lines[@]}"

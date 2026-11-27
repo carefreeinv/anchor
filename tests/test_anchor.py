@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -1108,3 +1109,28 @@ def test_manifest_without_effort_priorities_regenerates_the_same_conventions(tmp
     new = anchor.plan_conventions(tmp_path, "python", ["nim"], "nim", {})
     assert old == new
     assert "effort level" not in old[1]
+
+
+@pytest.mark.parametrize("bad", ["bogus'", "nim,local:bob's-model", 'claude:o"pus,nim', "-n"])
+def test_config_effort_priority_never_drops_a_token_silently(tmp_path, bad):
+    assert _config(tmp_path, "--model-priority-high", "local:qwen3,nim").returncode == 0
+    p = _config(tmp_path, "--model-priority-high", bad)
+    assert p.returncode == 1, p.stdout
+    assert _saved(tmp_path)["MODEL_PRIORITY_HIGH"] == "local:qwen3,nim"
+
+
+def test_config_effort_priority_writes_through_a_symlink(tmp_path):
+    real = tmp_path / "dotfiles-defaults"
+    real.write_text("PLATFORMS=chat\n")
+    real.chmod(0o644)
+    (tmp_path / "cfg").mkdir()
+    (tmp_path / "cfg" / "defaults").symlink_to(real)
+    assert _config(tmp_path, "--model-priority-high", "nim").returncode == 0
+    assert (tmp_path / "cfg" / "defaults").is_symlink()
+    assert real.read_text() == "PLATFORMS=chat\nMODEL_PRIORITY_HIGH=nim\n"
+    assert real.stat().st_mode & 0o777 == 0o644
+
+
+def test_config_script_avoids_bash_4_only_syntax():
+    text = CONFIG_SH.read_text()
+    assert not re.search(r"declare -A|mapfile|readarray|\$\{\w+(\^\^|,,)", text)

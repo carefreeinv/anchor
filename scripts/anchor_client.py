@@ -720,8 +720,8 @@ def endpoint_reachable(ep: Endpoint, *, timeout: float = HEALTH_TIMEOUT_S) -> bo
 def operator_priority(effort: str | None) -> tuple[str | None, list[str]]:
     """``(level, tokens)`` the operator saved for *effort* with config.sh.
 
-    ``(None, [])`` unless at least one per-effort list is saved, so a setup with
-    only the flat ``MODEL_PRIORITY`` keeps the registry's role order.
+    ``(None, [])`` unless that level has its own list: the flat
+    ``MODEL_PRIORITY`` never reorders the fleet.
     """
     if effort is None:
         return None, []
@@ -740,9 +740,8 @@ def operator_priority(effort: str | None) -> tuple[str | None, list[str]]:
         if sep and not key.startswith("#"):
             values[key.strip()] = val.strip()
     level = plan_select.priority_level(effort)
-    if level is None or not plan_select.effort_priority_lists(values):
-        return None, []
-    return level, plan_select.priority_for_effort(values, level)
+    tokens = plan_select.effort_priority_lists(values).get(level or "")
+    return (level, tokens) if tokens else (None, [])
 
 
 def _is_nim_endpoint(ep: Endpoint) -> bool:
@@ -828,6 +827,10 @@ class Fleet:
         if message not in self._noted:
             self._noted.add(message)
             print(f"[fleet] {message}", file=sys.stderr)
+
+    def ranks_effort(self, effort: str | None) -> bool:
+        """Does the operator have a list of their own for *effort*?"""
+        return bool(operator_priority(effort)[1])
 
     def _preferred(self, role: str, effort: str | None) -> list[list[Endpoint]]:
         """Healthy endpoints the operator's list ranks first, one group per token.

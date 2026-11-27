@@ -2438,3 +2438,57 @@ def test_main_picks_each_task_executor_by_its_effort(git_repo, monkeypatch):
     _run_main(monkeypatch, git_repo, fleet)
     orchestrate.main()
     assert (small.calls, big.calls) == (1, 1)
+
+
+@pytest.mark.parametrize("flags", [[], ["--no-failover"]])
+def test_main_without_effort_lists_shares_one_executor_order(git_repo, monkeypatch, flags):
+    import orchestrate
+
+    def writer(text):
+        return (lambda: (git_repo / "README").write_text(text), GOOD_OUTPUT)
+
+    planner = NamedEndpoint("planner", [ROUTED_PLAN.rsplit("| 3 |", 1)[0]], model="p")
+    first = NamedEndpoint("ep-a", [writer("one\n"), writer("two\n")], model="a")
+    second = NamedEndpoint("ep-b", [], model="b")
+    critic = NamedEndpoint("critic", ["review: ok"], model="c")
+
+    class RoundRobin(RosterFleet):
+        picks = 0
+
+        def ranks_effort(self, effort):
+            return False
+
+        def pick(self, role, effort=None):
+            if role != "executor":
+                return super().pick(role)
+            self.picks += 1
+            return self.executors[(self.picks - 1) % 2]
+
+    fleet = RoundRobin(planner=planner, executors=[first, second], critic=critic)
+    _run_main(monkeypatch, git_repo, fleet, extra_args=flags)
+    orchestrate.main()
+    assert (first.calls, second.calls) == (2, 0)
+
+
+def test_main_failover_never_repeats_an_endpoint_for_a_task(git_repo, monkeypatch):
+    import orchestrate
+
+    planner = NamedEndpoint("planner", [ROUTED_PLAN.rsplit("| 3 |", 1)[0]], model="p")
+    a = NamedEndpoint("ep-a", [BAD_EXEC] * 8, model="a")
+    b = NamedEndpoint("ep-b", [BAD_EXEC] * 8, model="b")
+    c = NamedEndpoint("ep-c", [BAD_EXEC] * 8, model="c")
+    critic = NamedEndpoint("critic", [], model="z")
+
+    class ByEffort(RosterFleet):
+        def executor_candidates(self, effort=None):
+            return [c, a, b] if effort == "low" else [b, a]
+
+        def pick(self, role, effort=None):
+            return super().pick(role)
+
+    fleet = ByEffort(planner=planner, executors=[a, b], critic=critic)
+    _run_main(monkeypatch, git_repo, fleet)
+    with pytest.raises(SystemExit):
+        orchestrate.main()
+    # Two tries per dispatch: the low task visits c, a, b; the high task b, a.
+    assert (a.calls, b.calls, c.calls) == (4, 4, 2)

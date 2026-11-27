@@ -28,8 +28,8 @@ When the user types `/config`:
    (non-interactive form —
    the interactive prompts in `./config.sh` with no flags can't be driven through a chat turn).
    Per-effort lists (optional; ask only if wanted) are
-   `--model-priority-low|-medium|-high|-xhigh <list>`; a level without one uses the
-   flat priority, an omitted flag keeps the saved list and `""` clears it. Passed
+   `--model-priority-low|-medium|-high|-xhigh <list>`; the fleet reorders only for a
+   level with its own list, an omitted flag keeps the saved list and `""` clears it. Passed
    alone, they change only those lists, so no `--platform` is needed.
    `anchor --show-model-priority [--effort L]` prints what is saved.
 3. Relay exactly what it printed: defaults path, model priority, preferred orchestrator,

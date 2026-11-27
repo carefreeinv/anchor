@@ -1201,6 +1201,18 @@ def pick_endpoint(fleet, role: str, effort: str | None):
     return fleet.pick(role) if effort is None else fleet.pick(role, effort=effort)
 
 
+def ranked_effort(fleet, effort: str | None) -> str | None:
+    """*effort*, or None when the fleet has no operator list for it.
+
+    Without a list every task shares one try order, so round-robin picks and
+    ``--no-failover`` behave as if no effort had been asked for.
+    """
+    ranks = getattr(fleet, "ranks_effort", None)
+    if effort is None or ranks is None or ranks(effort):
+        return effort
+    return None
+
+
 def _fit_refuse_or_escalate(ep, plan: str, fleet):
     """If *ep* is underqualified for the plan Preferred, hop up or refuse.
 
@@ -1962,9 +1974,14 @@ def main() -> None:
         except ValueError:
             spec_deny = ()  # spec lives outside the worktree — unreachable anyway
 
-    def run_executor_pass(picks: list[Endpoint]) -> list[dict]:
+    def run_executor_pass(
+        picks: list[Endpoint | None], previous: list[dict],
+    ) -> list[dict]:
         pass_results: list[dict] = []
         for step, (t, ep) in enumerate(zip(tasks, picks), 1):
+            if ep is None:  # no endpoint left to try: keep its last result
+                pass_results.append(previous[step - 1])
+                continue
             exec_fleet = PinExecutorFleet(fleet, ep)
             before = snapshot_changes(root)
             outcome_sink: dict = {}
@@ -1998,7 +2015,7 @@ def main() -> None:
 
     # One try order per effort level in the plan: the operator's per-effort list
     # can rank different endpoints first for different tasks.
-    efforts = [task_effort(t, plan) for t in tasks]
+    efforts = [ranked_effort(fleet, task_effort(t, plan)) for t in tasks]
     try:
         orders = {
             e: executor_try_order(
@@ -2010,11 +2027,12 @@ def main() -> None:
         ap.error(str(exc))
     rounds = max((len(order) for order in orders.values()), default=0)
 
-    def picks_for(i: int) -> list[Endpoint]:
-        return [orders[e][min(i, len(orders[e]) - 1)] for e in efforts]
+    def picks_for(i: int) -> list[Endpoint | None]:
+        """Round *i* endpoint per task; None once a task has tried all of its own."""
+        return [orders[e][i] if i < len(orders[e]) else None for e in efforts]
 
-    def names_of(picks: list[Endpoint]) -> str:
-        return ", ".join(dict.fromkeys(ep.name for ep in picks))
+    def names_of(picks: list[Endpoint | None]) -> str:
+        return ", ".join(dict.fromkeys(ep.name for ep in picks if ep is not None))
 
     results: list[dict] = []
     for i in range(rounds):
@@ -2025,7 +2043,7 @@ def main() -> None:
             file=sys.stderr,
         )
         log_event(events, "executor-try", endpoint=names, index=i + 1)
-        results = run_executor_pass(picks)
+        results = run_executor_pass(picks, results)
         ok_here = sum(r["status"] == "ok" for r in results)
         if ok_here:
             break

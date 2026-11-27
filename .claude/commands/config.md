@@ -15,8 +15,8 @@ Help the user set their Anchor defaults, then show them how to use them.
      (ChatGPT), `gemini`, `grok`, `nim`, `local`, `chat`; e.g.
      `nim,grok,openai:gpt-5,claude:sonnet,claude:opus,claude:fable`;
    - optionally, a different order for one **reasoning-effort level** (`low`,
-     `medium`, `high`, `xhigh`), same tokens — only ask if they want one; a level
-     without its own list uses the flat priority;
+     `medium`, `high`, `xhigh`), same tokens — only ask if they want one; the fleet
+     reorders only for a level with its own list;
    - their **preferred orchestrator** (who plans/coordinates multi-step work; lesser
      models should recommend this instead of orchestrating themselves) — same token
      form, e.g. `claude:opus`. Blank = last model-priority entry.

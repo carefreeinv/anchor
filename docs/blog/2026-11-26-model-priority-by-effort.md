@@ -17,7 +17,8 @@ order for a reasoning-effort level, and the fleet follows it.
 anchor --show-model-priority --effort high
 ```
 
-A level with no list of its own uses `--model-priority`.
+The fleet reorders its endpoints only for a level with its own list;
+`--model-priority` never reorders it.
 
 ## What changes in the fleet
 
@@ -30,9 +31,10 @@ saved and shown, but no fleet call asks for them.
 
 - Only `nim` and `local` entries name endpoints the fleet can call. Others are
   skipped with a `[fleet]` note.
-- A listed endpoint is used only if it is reachable and its tier already serves
-  that role, so a list reorders endpoints and does not widen a role.
+- A listed registry endpoint is used only if it is reachable and its tier already
+  serves that role. The exception: with no NIM endpoint in the registry, `nim`
+  ranks hosted NVIDIA Build where you listed it (never under `ANCHOR_PREFER_LOCAL`).
 - `--endpoint` still goes first.
-- With no per-level list saved, endpoint order is unchanged.
+- For a level with no list of its own, endpoint order is unchanged.
 
 Details: [CLI](/tooling/cli#model-priority-by-effort-level).

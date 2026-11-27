@@ -50,7 +50,7 @@ Manual options (same script):
 
 ### Model priority by effort level
 
-You can also save one ordered list for each reasoning-effort level: `--model-priority-low`, `-medium`, `-high` and `-xhigh`. They take the same tokens as `--model-priority`. A level with no list of its own uses the flat list. Passing only these flags changes only these lists (no `--platform` needed); an omitted list is kept and `""` clears one.
+You can also save one ordered list for each reasoning-effort level: `--model-priority-low`, `-medium`, `-high` and `-xhigh`. They take the same tokens as `--model-priority`. For a level with no list of its own, `--show-model-priority` and the scaffolded conventions fall back to the flat list. Passing only these flags changes only these lists (no `--platform` needed); an omitted list is kept and `""` clears one.
 
 ```bash
 ./config.sh --model-priority-low nim --model-priority-high local:qwen3,nim
@@ -63,9 +63,9 @@ Scaffolding records the lists in the manifest and in `.anchor/conventions.md`.
 The fleet reorders its endpoints by these lists:
 
 - **Which calls.** `orchestrate.py` executor tasks, using the tier in the Steps table's last column, `Route to` (`small` → low, `mid` → low, `reasoner` → high, `frontier` → high). The critic and planner calls made by `anchor` delegation ask for `high`. A task with no tier there, and the orchestrator's own planner and review calls, use the registry's role order. Only the `low` and `high` lists affect fleet calls today; `medium` and `xhigh` are saved, shown and recorded.
-- **When.** Only once at least one per-effort list is saved. With only `--model-priority`, endpoint order is the registry's, as before.
+- **When.** Only for a level with its own saved list. For other levels, and with only `--model-priority`, endpoint order is the registry's, as before: the flat list never reorders the fleet.
 - **Which tokens.** `nim[:<model>]` matches registry endpoints on an `nvidia.com` host or serving an `nvidia/` model; `<model>` must be the exact model, endpoint name or alias. `local[:<family>]` matches local registry endpoints (`local:qwen3` covers `qwen3-32b`, not `qwen3.5`). Other providers (`claude`, `openai`, `gemini`, `grok`, `chat`) name nothing the fleet can call: they are skipped with a `[fleet]` note.
-- **Limits.** A listed endpoint is used only if it is reachable and its tier already serves that role; otherwise the next token, then the role order, applies. NVIDIA Build ranks by your list only when the registry has no NIM endpoint, and never under `ANCHOR_PREFER_LOCAL`. An explicit `--endpoint` still goes first.
+- **Limits.** A listed registry endpoint is used only if it is reachable and its tier already serves that role; otherwise the next token, then the role order, applies. One exception adds an endpoint to a role: when the registry has no NIM endpoint at all, a `nim` token ranks hosted NVIDIA Build where your list puts it, for executor calls too, though never under `ANCHOR_PREFER_LOCAL`. An explicit `--endpoint` still goes first.
 
 ## Preferred orchestrator (per project)
 
