@@ -32,6 +32,7 @@ Newest first.
 
 ### Changed
 
+- **`/work` offers to add a missing change map.** In an interactive Claude Code or Grok Build session, the `/work` command asks once, before claiming a plan that has no `## Change map`, whether to add one; unattended runs and the `anchor` CLI work such a plan as before.
 - **Bare `/review` no longer asks promotion-vs-feature.** With a non-empty `review-needed/` queue it goes straight to plan review (batch or single pick) from any branch, even when `dev` is also ahead of `main`. `/review --promote` still forces promotion review, and an empty queue still falls through to it. Claude command, Grok skill, and docs updated.
 
 - **A per-agent worktree refuses to switch `feature/<slug>` while dirty.** `ensure_worktree` raises `DirtyWorktreeError` (naming both branches and the dirty paths, untracked included) instead of checking the next slug out on top of the last plan's uncommitted files; nothing is stashed or reset. `anchor work --run` surfaces it and the plan stays in `in-progress/`. Resuming the same slug with a dirty tree still works.

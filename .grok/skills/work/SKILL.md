@@ -436,6 +436,37 @@ the queue moving. Small models do not grab architecture plans to "try hard."
 - If a `## Progress` checklist exists, resume from its first unchecked
   (`- [ ]`) bullet — that is what "first incomplete step" means concretely.
 
+### Offer a missing change map (interactive harness only)
+
+When a person is in the session (Claude Code, Grok Build, Cursor) and the chosen
+plan has no `## Change map` heading, **offer to add one before working it**: before
+claiming, and before running `anchor work` (which claims and executes in one
+call, so on a bare `/work` pick the plan first, then pass its slug).
+
+Ask once, then stop for the answer:
+
+```text
+Plan '<slug>' has no change map. Add one before working it?
+  1. Add it (default) — list the files and symbols to change, then work the plan
+  2. Work it as it is
+```
+
+- **Add it:** read the files first, then append the `## Change map` section at the
+  end of the plan in the format in `.anchor/templates/plan.md`
+  (`anchor/templates/plan.md` in the Anchor source tree). List only files and
+  symbols you have read; never guess. Change nothing else in the plan. Check it
+  with `python scripts/plan_changes.py <plan> --root <repo>` and fix it until it
+  passes; if nothing can be named with confidence, leave the section out, say so
+  and work the plan. A tracked plan's edit is a `.plans/`-only commit.
+- **Work it as it is,** or no clear answer to add it: proceed, and do not ask
+  again about that plan this session.
+- **Never ask or add one** on unattended runs (`work_once.py`, fleet workers,
+  coordinator MCP, headless `anchor work`), for `--list`, or on a plan you may not
+  execute (human-assigned, unmet dependencies, another agent's claim).
+
+The map stays optional: the CLI uses it when present and works a plan without it
+as usual.
+
 ### 4. Mark in progress
 
 - If the plan is still under `bugs/` or `features/`, **claim it** — move it to
