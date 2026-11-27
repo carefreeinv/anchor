@@ -59,7 +59,7 @@ Named “do it in this chat” still executes here.
 | Finish / return | `anchor work --finish|--return <slug> --agent-id <id>` |
 | No-TTY fallback | `python scripts/work_once.py --once --ensure-worktree --endpoint <name>` if `anchor` is missing |
 
-With a person in the session, **before any argv above that claims a plan**, run
+With a person in the session, **before any `anchor` argv above that claims a plan**, run
 the step in §3, [Offer a missing change map](#offer-a-missing-change-map-interactive-harness-only).
 
 ## Usage
@@ -451,9 +451,12 @@ not make the session unattended.
 On a bare `/work`, first find the plan **without claiming it**, then pass its
 slug. A named claim skips the fit filter, so never choose by eye: use
 `python scripts/plan_select.py --next --tier <yours>` (add `--model`, `--effort`
-or `--no-fit-check` as this run uses them). Without that script, take the first
-plan in `anchor work --list --json` whose fit is `good` or `unknown`, whose
-dependencies are met and which is not assigned to a person.
+or `--no-fit-check` as this run uses them). Without that script, run
+`anchor work --list --json --tier <yours>` (with `--model` / `--effort` as this
+run uses them) and take the first plan whose lane is `bugs` or `features` (never
+`in-progress`), whose fit is `good` or `unknown` (any fit under
+`--no-fit-check`), whose dependencies are met and which is not assigned to a
+person.
 
 Ask once, then stop for the answer:
 
