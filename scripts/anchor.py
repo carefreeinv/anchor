@@ -402,15 +402,47 @@ def load_saved_language() -> str | None:
     return _read_defaults_file().get("LANGUAGE", "").strip().lower() or None
 
 
-def load_model_priority() -> list[str]:
+def load_model_priority(effort: str | None = None) -> list[str]:
     """Read the ordered model-priority preference saved by config.sh (highest first).
 
     Tokens are provider or provider:model (e.g. nim, grok, openai:gpt-5, claude:sonnet).
-    Empty list if unset. Recorded in each scaffold's manifest so the project carries
-    the user's preferred escalation order.
+    With *effort*, that level's own list, else the flat list (``none``/``minimal``
+    count as ``low``; an unknown word gets the flat list). Empty list if unset.
+    Recorded in each scaffold's manifest so the project carries the user's
+    preferred escalation order.
     """
-    raw = _read_defaults_file().get("MODEL_PRIORITY", "")
-    return [tok.strip().lower() for tok in raw.split(",") if tok.strip()]
+    import plan_select
+
+    return plan_select.priority_for_effort(_read_defaults_file(), effort)
+
+
+def load_effort_priorities() -> dict[str, list[str]]:
+    """The per-effort lists saved by config.sh; levels without their own are omitted."""
+    import plan_select
+
+    return plan_select.effort_priority_lists(_read_defaults_file())
+
+
+def format_model_priority(effort: str | None = None) -> str:
+    """Text for ``anchor --show-model-priority``."""
+    import plan_select
+
+    own = load_effort_priorities()
+
+    def line(level: str | None, label: str) -> str:
+        tokens = load_model_priority(level)
+        note = "" if level in own else " (flat list)"
+        return f"{label}: {', '.join(tokens) or '(none saved)'}{note}"
+
+    if effort is None:
+        rows = [f"flat: {', '.join(load_model_priority()) or '(none saved)'}"]
+        rows += [line(lv, lv) for lv in plan_select.PRIORITY_EFFORT_LEVELS]
+        return "\n".join(rows)
+    level = plan_select.priority_level(effort)
+    if level is None:
+        valid = ", ".join(plan_select.EFFORT_LEVELS)
+        raise SystemExit(f"Unknown effort {effort!r}. Valid: {valid}.")
+    return line(level, level)
 
 
 def load_orchestrator() -> str | None:
@@ -602,6 +634,7 @@ def format_scaffold_findings(
     preferred_orch: str | None,
     plan: list[tuple[Path, Path]],
     conventions: tuple[Path, str] | None,
+    effort_priority: dict[str, list[str]] | None = None,
 ) -> str:
     """Human-readable draft findings + recommended action (no writes)."""
     framework_line = framework if framework else f"(none — no {CONVENTIONS_REL} language section)"
@@ -625,6 +658,8 @@ def format_scaffold_findings(
         f"Fleet tooling:       {'yes' if want_fleet else 'no'}",
         f"Preferred orchestrator: {orch_line}",
         f"Model priority:      {priority_line}",
+        *(f"  {level} effort:".ljust(21) + " > ".join(tokens)
+          for level, tokens in (effort_priority or {}).items()),
         "Overwrite conflicts: none",
         "",
         "## Recommended action",
@@ -763,13 +798,14 @@ def plan_conventions(
     framework: str | None,
     model_priority: list[str] | None = None,
     orchestrator: str | None = None,
+    effort_priority: dict[str, list[str]] | None = None,
 ) -> tuple[Path, str] | None:
     """Build the (dest, content) pair for generated ``.anchor/conventions.md``.
 
     None only when there is nothing to say (no framework, priority, or orchestrator).
     """
     orch = (orchestrator or "").strip().lower() or None
-    if not framework and not model_priority and not orch:
+    if not framework and not model_priority and not orch and not effort_priority:
         return None
     parts = ["# Anchor conventions for this project\n"]
     if framework:
@@ -845,6 +881,12 @@ shaky output `(unverified)`.
     else:
         parts.append("No saved model priority — set one with `./config.sh --model-priority ...` "
                      "and re-scaffold, or edit this section by hand.\n")
+    if effort_priority:
+        parts.append("\n## Model priority by effort level\n\n"
+                     "The operator's own order for work at these reasoning-effort levels; "
+                     "a level not listed here uses the flat list.\n\n")
+        parts.extend(f"- **{level}:** " + ", ".join(f"`{t}`" for t in tokens) + "\n"
+                     for level, tokens in effort_priority.items())
     content = "".join(parts)
     return conventions_path(project_dir, for_write=True), content
 
@@ -1111,7 +1153,8 @@ def build_manifest(project_dir: Path, plan: list[tuple[Path, Path]],
                     conventions: tuple[Path, str] | None, platform_keys: list[str],
                     want_fleet: bool, framework: str | None,
                     model_priority: list[str] | None = None,
-                    preferred_orchestrator: str | None = None) -> dict:
+                    preferred_orchestrator: str | None = None,
+                    effort_priority: dict[str, list[str]] | None = None) -> dict:
     """Record what was scaffolded so a later --check can tell drift from local edits."""
     files: dict[str, dict] = {}
     for src, dest in plan:
@@ -1130,6 +1173,7 @@ def build_manifest(project_dir: Path, plan: list[tuple[Path, Path]],
         "fleet": want_fleet,
         "framework": framework,
         "model_priority": model_priority or [],
+        "model_priority_by_effort": effort_priority or {},
         "preferred_orchestrator": preferred_orchestrator or "",
         "files": files,
     }
@@ -1198,6 +1242,11 @@ def _manifest_meta(manifest: dict) -> tuple[list[str], list[str], str | None]:
         orch = resolve_orchestrator(None, priority, None)
     framework = manifest.get("framework")
     return priority, orch, framework
+
+
+def _manifest_effort_priority(manifest: dict) -> dict[str, list[str]]:
+    """Per-effort lists recorded at scaffold time; empty for older manifests."""
+    return dict(manifest.get("model_priority_by_effort") or {})
 
 
 def _print_scaffold_banner(project_dir: Path, manifest: dict) -> None:
@@ -1305,8 +1354,8 @@ def detect_layout_moves(project_dir: Path, manifest: dict) -> list[LayoutMove]:
 def classify_project(project_dir: Path, manifest: dict) -> list[FileStatus]:
     """Classify each manifest-tracked file against current Anchor source."""
     priority, orch, framework = _manifest_meta(manifest)
-    regenerated = (plan_conventions(project_dir, framework, priority, orch)
-                   if framework or priority or orch else None)
+    regenerated = plan_conventions(project_dir, framework, priority, orch,
+                                   _manifest_effort_priority(manifest))
     statuses: list[FileStatus] = []
     for dest_rel, info in sorted((manifest.get("files") or {}).items()):
         dest = project_dir / dest_rel
@@ -1370,7 +1419,8 @@ def classify_new_scaffold_files(project_dir: Path, manifest: dict) -> list[FileS
     want_fleet = bool(manifest.get("fleet"))
     plan = plan_copy(project_dir, platforms, want_fleet)
     priority, orch, framework = _manifest_meta(manifest)
-    conventions = plan_conventions(project_dir, framework, priority, orch)
+    conventions = plan_conventions(project_dir, framework, priority, orch,
+                                   _manifest_effort_priority(manifest))
     known = set(manifest.get("files") or {})
     # After layout moves, also treat new_rel as known if old_rel was known
     for m in detect_layout_moves(project_dir, manifest):
@@ -1691,6 +1741,7 @@ def main(argv: list[str] | None = None) -> None:
 _SCAFFOLD_OK_WITHOUT_PATH = (
     "--upgrade", "--update", "--check", "--diff", "--list",
     "--set-orchestrator", "--set-review-batch", "--show-review-batch",
+    "--show-model-priority",
 )
 
 
@@ -1748,6 +1799,10 @@ def scaffold_main(argv: list[str] | None = None) -> None:
     ap.add_argument("--show-review-batch", action="store_true",
                     help="print the effective `/review` batch-by-default setting and its source "
                          "(project convention → machine default → built-in) and exit")
+    ap.add_argument("--show-model-priority", action="store_true",
+                    help="print the saved model-priority lists (config.sh) and exit")
+    ap.add_argument("--effort", metavar="LEVEL",
+                    help="with --show-model-priority: only this reasoning-effort level")
     ap.add_argument("--list", action="store_true", help="print available platform keys and exit")
     ap.add_argument("--dry-run", action="store_true",
                     help="preview only (scaffold findings or upgrade plan); never write")
@@ -1768,6 +1823,12 @@ def scaffold_main(argv: list[str] | None = None) -> None:
 
     if args.list:
         print_platform_list()
+        return
+
+    if args.effort is not None and not args.show_model_priority:
+        ap.error("--effort needs --show-model-priority")
+    if args.show_model_priority:
+        print(format_model_priority(args.effort))
         return
 
     project_dir = resolve_project_dir(args.project_dir)
@@ -1836,7 +1897,9 @@ def scaffold_main(argv: list[str] | None = None) -> None:
     preferred_orch = resolve_orchestrator(
         args.orchestrator, model_priority, load_orchestrator()
     )
-    conventions = plan_conventions(project_dir, framework, model_priority, preferred_orch)
+    effort_priority = load_effort_priorities()
+    conventions = plan_conventions(project_dir, framework, model_priority, preferred_orch,
+                                   effort_priority)
 
     plan = plan_copy(project_dir, platform_keys, want_fleet)
     manifest_path = project_dir / MANIFEST_NAME
@@ -1864,6 +1927,7 @@ def scaffold_main(argv: list[str] | None = None) -> None:
         preferred_orch,
         plan,
         conventions,
+        effort_priority,
     ), end="")
 
     if args.dry_run:
@@ -1889,7 +1953,8 @@ def scaffold_main(argv: list[str] | None = None) -> None:
         aider_gi = ensure_aider_local_gitignored(project_dir)
         print(f"  .gitignore: Aider machine-local config + session artifacts [{aider_gi}]")
     manifest = build_manifest(project_dir, plan, conventions, platform_keys, want_fleet,
-                              framework, model_priority, preferred_orch)
+                              framework, model_priority, preferred_orch,
+                              effort_priority)
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"  {MANIFEST_NAME} (generated)")
     print("\nDone.")

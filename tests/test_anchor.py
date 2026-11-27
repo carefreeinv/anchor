@@ -991,3 +991,120 @@ def test_bin_anchor_works_through_a_symlink(tmp_path):
         p = subprocess.run([str(exe), "--list"], capture_output=True, text=True, timeout=60)
         assert p.returncode == 0, p.stderr
         assert "claude" in p.stdout
+
+
+# ---- per-effort model priority ---------------------------------------------
+
+CONFIG_SH = Path(__file__).resolve().parent.parent / "config.sh"
+
+
+def _config(tmp_path, *args):
+    env = {"PATH": "/usr/bin:/bin", "ANCHOR_CONFIG_DIR": str(tmp_path / "cfg"), "HOME": str(tmp_path)}
+    return subprocess.run(
+        ["bash", str(CONFIG_SH), *args], env=env, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=60,
+    )
+
+
+def _saved(tmp_path):
+    text = (tmp_path / "cfg" / "defaults").read_text()
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+
+def test_config_effort_priority_saves_and_shows_without_a_platform(tmp_path):
+    p = _config(tmp_path, "--model-priority-high", " Gemini:gemini-4-neon , nim",
+                "--model-priority-low=nim")
+    assert p.returncode == 0, p.stderr
+    assert _saved(tmp_path) == {
+        "MODEL_PRIORITY_LOW": "nim",
+        "MODEL_PRIORITY_HIGH": "gemini:gemini-4-neon,nim",
+    }
+    shown = _config(tmp_path, "--show").stdout
+    assert "high: gemini:gemini-4-neon,nim" in shown
+    assert "medium: (no own list; flat list: none saved)" in shown
+
+
+def test_config_effort_priority_keeps_other_settings_and_survives_a_full_rewrite(tmp_path):
+    assert _config(tmp_path, "--platform", "chat", "--model-priority", "nim,grok").returncode == 0
+    assert _config(tmp_path, "--model-priority-medium", "local:qwen3").returncode == 0
+    saved = _saved(tmp_path)
+    assert saved["PLATFORMS"] == "chat" and saved["MODEL_PRIORITY"] == "nim,grok"
+    assert saved["MODEL_PRIORITY_MEDIUM"] == "local:qwen3"
+    assert "low: (no own list; flat list: nim,grok)" in _config(tmp_path, "--show").stdout
+
+    assert _config(tmp_path, "--platform", "claude").returncode == 0
+    assert _saved(tmp_path)["MODEL_PRIORITY_MEDIUM"] == "local:qwen3"
+
+    assert _config(tmp_path, "--model-priority-medium", "").returncode == 0
+    assert "MODEL_PRIORITY_MEDIUM" not in _saved(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--model-priority-low", "nim,bogus"], "Valid providers:"),
+        (["--platform", "chat", "--model-priority-low", "bogus"], "Valid providers:"),
+        (["--model-priority-huge", "nim"], "Valid: low medium high xhigh"),
+        (["--model-priority-low"], "needs a value"),
+    ],
+)
+def test_config_effort_priority_rejects_bad_input_without_writing(tmp_path, args, message):
+    p = _config(tmp_path, *args)
+    assert p.returncode == 1
+    assert message in p.stderr
+    assert not (tmp_path / "cfg" / "defaults").exists()
+
+
+def test_load_model_priority_by_effort_falls_back_to_flat(tmp_path, monkeypatch):
+    defaults_file = tmp_path / "defaults"
+    defaults_file.write_text(
+        "MODEL_PRIORITY=nim,grok\nMODEL_PRIORITY_LOW=local\nMODEL_PRIORITY_HIGH=claude:opus\n"
+    )
+    monkeypatch.setattr(anchor, "DEFAULTS_FILE", defaults_file)
+
+    assert anchor.load_model_priority("high") == ["claude:opus"]
+    assert anchor.load_model_priority("max") == ["nim", "grok"]  # xhigh: no own list
+    assert anchor.load_model_priority("none") == ["local"]
+    assert anchor.load_model_priority("medium") == ["nim", "grok"]
+    assert anchor.load_model_priority("sideways") == ["nim", "grok"]
+    assert anchor.load_model_priority() == ["nim", "grok"]
+    assert anchor.load_effort_priorities() == {"low": ["local"], "high": ["claude:opus"]}
+
+
+def test_show_model_priority_cli(tmp_path):
+    (tmp_path / "cfg").mkdir()
+    (tmp_path / "cfg" / "defaults").write_text("MODEL_PRIORITY=nim\nMODEL_PRIORITY_HIGH=grok\n")
+
+    assert _run_anchor(tmp_path, "--show-model-priority", "--effort", "high").stdout == "high: grok\n"
+    medium = _run_anchor(tmp_path, "--show-model-priority", "--effort", "medium")
+    assert medium.stdout == "medium: nim (flat list)\n"
+    everything = _run_anchor(tmp_path, "--show-model-priority").stdout
+    assert "flat: nim" in everything and "xhigh: nim (flat list)" in everything
+    bad = _run_anchor(tmp_path, "--show-model-priority", "--effort", "huge")
+    assert bad.returncode != 0 and "Valid:" in bad.stderr
+    assert _run_anchor(tmp_path, "--effort", "high").returncode == 2
+
+
+def test_scaffold_records_effort_priorities_without_drift(tmp_path, capsys):
+    (tmp_path / "cfg").mkdir()
+    (tmp_path / "cfg" / "defaults").write_text("MODEL_PRIORITY_HIGH=claude:opus,nim\n")
+    project = tmp_path / "proj"
+    project.mkdir()
+
+    p = _run_anchor(tmp_path, "proj", "--platform", "claude", "--yes")
+    assert p.returncode == 0, p.stderr
+    assert "high effort:" in p.stdout
+    manifest = json.loads((project / anchor.MANIFEST_NAME).read_text())
+    assert manifest["model_priority_by_effort"] == {"high": ["claude:opus", "nim"]}
+    text = anchor.conventions_path(project).read_text()
+    assert "- **high:** `claude:opus`, `nim`" in text
+
+    statuses = {s.dest_rel: s.state for s in anchor.classify_project(project, manifest)}
+    assert statuses[".anchor/conventions.md"] == "unchanged"
+
+
+def test_manifest_without_effort_priorities_regenerates_the_same_conventions(tmp_path):
+    old = anchor.plan_conventions(tmp_path, "python", ["nim"], "nim")
+    new = anchor.plan_conventions(tmp_path, "python", ["nim"], "nim", {})
+    assert old == new
+    assert "effort level" not in old[1]

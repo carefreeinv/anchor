@@ -929,3 +929,143 @@ def test_fleet_pick_fails_fast_when_lan_and_build_down(_mock_down, tmp_path, mon
     fleet = Fleet(_lan_registry(tmp_path), prefer_local=False)
     with pytest.raises(LookupError, match="No healthy endpoint"):
         fleet.pick("executor")
+
+
+# ---- per-effort model priority ---------------------------------------------
+
+PRIORITY_REGISTRY = """
+endpoints:
+  - {name: exec-a, tier: executor, base_url: "http://10.0.0.1/v1", model: Qwen/Qwen3-32B}
+  - {name: exec-b, tier: executor, base_url: "http://10.0.0.2/v1", model: "gemma3:12b"}
+  - {name: exec-nim, tier: executor-heavy, base_url: "http://10.0.0.3/v1", model: nvidia/nemo-x}
+  - {name: crit, tier: reasoner, base_url: "http://10.0.0.4/v1", model: nvidia/nemo-big}
+roles:
+  executor: [executor, executor-heavy]
+  critic: [reasoner, executor-heavy]
+"""
+
+
+def priority_fleet(tmp_path, monkeypatch, saved: str, *, registry=PRIORITY_REGISTRY, **kw):
+    monkeypatch.setenv("ANCHOR_CONFIG_DIR", str(tmp_path / "cfg"))
+    (tmp_path / "cfg").mkdir(exist_ok=True)
+    (tmp_path / "cfg" / "defaults").write_text(saved)
+    path = tmp_path / "reg.yaml"
+    path.write_text(registry)
+    kw.setdefault("probe_health", False)
+    return Fleet(path, **kw)
+
+
+def names(eps):
+    return [e.name for e in eps]
+
+
+@pytest.mark.parametrize("saved", ["", "MODEL_PRIORITY=nim,local:gemma3\n"])
+def test_without_per_effort_lists_order_is_unchanged(tmp_path, monkeypatch, saved):
+    fleet = priority_fleet(tmp_path, monkeypatch, saved)
+    plain = priority_fleet(tmp_path, monkeypatch, saved)
+    for effort in (None, "low", "high"):
+        assert names(fleet.executor_candidates(effort)) == ["exec-a", "exec-b", "exec-nim"]
+        assert fleet.pick("critic", effort).name == "crit"
+    assert [fleet.pick("executor", "low").name for _ in range(3)] == [
+        plain.pick("executor").name for _ in range(3)
+    ]
+
+
+def test_effort_list_ranks_preferred_endpoints_first(tmp_path, monkeypatch):
+    fleet = priority_fleet(tmp_path, monkeypatch, "MODEL_PRIORITY_LOW=nim,local:gemma3\n")
+    assert fleet.pick("executor", "low").name == "exec-nim"
+    assert fleet.pick("executor", "minimal").name == "exec-nim"
+    assert names(fleet.executor_candidates("low")) == ["exec-nim", "exec-b", "exec-a"]
+    # no effort, and a level with neither its own nor a flat list: role order
+    assert fleet.pick("executor").name == "exec-a"
+    assert names(fleet.executor_candidates("high")) == ["exec-a", "exec-b", "exec-nim"]
+
+
+def test_level_without_its_own_list_uses_the_flat_list(tmp_path, monkeypatch):
+    fleet = priority_fleet(
+        tmp_path, monkeypatch, "MODEL_PRIORITY=local:gemma3\nMODEL_PRIORITY_HIGH=nim\n"
+    )
+    assert fleet.pick("executor", "medium").name == "exec-b"
+    assert fleet.pick("executor", "high").name == "exec-nim"
+
+
+def test_unreachable_preferred_endpoint_falls_through(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(
+        "anchor_client.endpoint_reachable", lambda ep, **_: ep.name != "exec-nim"
+    )
+    fleet = priority_fleet(
+        tmp_path, monkeypatch, "MODEL_PRIORITY_LOW=nim,local:gemma3\n", probe_health=True
+    )
+    assert fleet.pick("executor", "low").name == "exec-b"
+    assert "skipped nim — unreachable" in capsys.readouterr().err
+
+
+def test_uncallable_and_unmatched_tokens_are_reported_once(tmp_path, monkeypatch, capsys):
+    saved = "MODEL_PRIORITY_HIGH=gemini:gemini-4-neon,claude:opus,local:llama33,nim\n"
+    fleet = priority_fleet(tmp_path, monkeypatch, saved)
+    assert fleet.pick("critic", "high").name == "crit"
+    assert fleet.pick("critic", "high").name == "crit"
+    err = capsys.readouterr().err
+    assert err.count("skipped gemini:gemini-4-neon") == 1
+    assert "skipped claude:opus — the fleet cannot call this provider" in err
+    assert "skipped local:llama33 — no matching endpoint for this role" in err
+
+
+def test_preference_never_leaves_the_roles_tiers(tmp_path, monkeypatch):
+    fleet = priority_fleet(tmp_path, monkeypatch, "MODEL_PRIORITY_LOW=nim:nemo-big\n")
+    assert fleet.pick("executor", "low").name == "exec-a"
+
+
+def test_nim_model_must_match_exactly(tmp_path, monkeypatch):
+    fleet = priority_fleet(tmp_path, monkeypatch, "MODEL_PRIORITY_LOW=nim:nemo\n")
+    assert fleet.pick("executor", "low").name == "exec-a"
+    fleet = priority_fleet(tmp_path, monkeypatch, "MODEL_PRIORITY_LOW=nim:nvidia/nemo-x\n")
+    assert fleet.pick("executor", "low").name == "exec-nim"
+
+
+def test_local_family_stops_at_a_name_boundary(tmp_path, monkeypatch):
+    registry = PRIORITY_REGISTRY.replace("Qwen/Qwen3-32B", "Qwen/Qwen3.5-32B")
+    fleet = priority_fleet(
+        tmp_path, monkeypatch, "MODEL_PRIORITY_LOW=local:qwen3,local:gemma3\n",
+        registry=registry,
+    )
+    assert fleet.pick("executor", "low").name == "exec-b"
+
+
+NO_NIM_REGISTRY = """
+endpoints:
+  - {name: exec-a, tier: executor, base_url: "http://10.0.0.1/v1", model: Qwen/Qwen3-32B}
+roles:
+  executor: [executor]
+"""
+
+
+@pytest.mark.parametrize(
+    ("saved", "prefer_local", "expected"),
+    [
+        ("MODEL_PRIORITY_LOW=nim\n", False, [NVIDIA_BUILD_ENDPOINT_NAME, "exec-a"]),
+        ("MODEL_PRIORITY_LOW=local,nim\n", False, ["exec-a", NVIDIA_BUILD_ENDPOINT_NAME]),
+        ("MODEL_PRIORITY_LOW=nim\n", True, ["exec-a"]),
+        ("MODEL_PRIORITY_LOW=local\n", False, ["exec-a"]),
+        ("MODEL_PRIORITY_LOW=nim:other-model\n", False, ["exec-a"]),
+    ],
+)
+def test_build_ranks_only_where_the_operator_put_nim(
+    tmp_path, monkeypatch, saved, prefer_local, expected
+):
+    build = Endpoint(name=NVIDIA_BUILD_ENDPOINT_NAME, tier="reasoner",
+                     base_url="https://integrate.api.nvidia.com/v1", model="nvidia/b")
+    monkeypatch.setattr(Fleet, "_nvidia_build_fallback", lambda self: (build, "stub"))
+    fleet = priority_fleet(
+        tmp_path, monkeypatch, saved, registry=NO_NIM_REGISTRY, prefer_local=prefer_local
+    )
+    assert names(fleet.executor_candidates("low")) == expected
+
+
+def test_build_is_not_preferred_while_the_registry_has_a_nim_row(tmp_path, monkeypatch):
+    def boom(self):
+        raise AssertionError("Build probed")
+
+    monkeypatch.setattr(Fleet, "_nvidia_build_fallback", boom)
+    fleet = priority_fleet(tmp_path, monkeypatch, "MODEL_PRIORITY_LOW=nim\n")
+    assert fleet.pick("executor", "low").name == "exec-nim"

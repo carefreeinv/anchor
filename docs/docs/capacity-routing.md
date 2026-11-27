@@ -3,7 +3,7 @@ sidebar_position: 5
 sidebar_label: Capacity Routing
 ---
 
-<!-- synced-from: anchor/capacity-routing.md @ a58ae6db3c35329da30a5219600937686af36508 -->
+<!-- synced-from: anchor/capacity-routing.md @ f9fd015f6fa41e6cfa47936647c5061a2af907fa -->
 
 # Capacity routing
 
@@ -27,6 +27,8 @@ Work the order and take the first that applies.
 | Alternatives exist but all sit **below** the fitness floor | **Wait** if reset is near; otherwise **stop and report**. Do not demote the task. |
 | No alternative, reset soon (minutes to ~an hour) | **Wait**, with a stated resume time. Checkpoint first. |
 | No alternative, reset far or unknown | **Stop and report.** Leave the tree and plan resumable. |
+
+Where the operator saved a separate list for the task's reasoning-effort level (`./config.sh --model-priority-high …`; read it with `anchor --show-model-priority --effort high`), follow that list; a level without one uses the flat list. The fitness floor still applies.
 
 The fitness floor is the whole point. [Model priority](/skills/overview) is an escalation ladder, not a menu of equals. Rerouting a rename or a formatting pass down a tier costs nothing; rerouting architecture work, a security review, or a subtle debugging session down a tier produces confident, wrong output — the exact failure Anchor exists to prevent. Consult [model fitness](/model-fitness): if the task lands in the fallback model's weak column, **waiting is correct**, and so is stopping. Never let a quota reset decide the quality bar.
 

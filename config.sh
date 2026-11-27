@@ -45,6 +45,7 @@ Usage:
     --model-priority nim,grok,claude:sonnet,claude:opus,claude:fable \
     --orchestrator claude:opus                                    non-interactive
   ./config.sh --review-batch on|off                       does bare /review batch by default?
+  ./config.sh --model-priority-high nim,claude:opus       change per-effort lists only
   ./config.sh --show                                      print saved defaults and exit
 
 Platforms: claude, grok, nemotron, local:<model>, chat
@@ -54,6 +55,10 @@ Language: free-form (e.g. node, python, rust, go, java, ruby, dotnet, php) — p
 Model priority: ordered, comma-separated, highest priority first. Providers:
           claude, openai (ChatGPT), gemini, grok, nim, local, chat — optionally with a
           specific model after a colon (claude:sonnet, openai:gpt-5, gemini:2.5-pro).
+Per-effort priority: --model-priority-low, -medium, -high, -xhigh take the same
+          comma-separated tokens for one reasoning-effort level. A level with no list of
+          its own uses --model-priority. Omitted → keeps the saved list; "" clears it.
+          Given without other options, only these lists change (no platform needed).
 Review batch: on|off — machine default for whether bare /review runs in batch mode
           (default on when unset). A project's `**Review batch:**` convention overrides it;
           `/review --no-batch` overrides both for one run. Omitted → keeps the saved value.
@@ -70,8 +75,36 @@ priority_arg=""
 orchestrator_arg=""
 review_batch_arg=""
 show_only="0"
+EFFORT_LEVELS=(low medium high xhigh)
+declare -A effort_arg=()
+other_arg="0"
+
+set_effort_arg() {
+  local level="$1" l
+  for l in "${EFFORT_LEVELS[@]}"; do
+    if [ "$l" = "$level" ]; then
+      effort_arg["$level"]="$2"
+      return 0
+    fi
+  done
+  echo "Unknown effort level '$level'. Valid: ${EFFORT_LEVELS[*]}." >&2
+  exit 1
+}
 
 while [ $# -gt 0 ]; do
+  case "$1" in
+    --model-priority-*=*)
+      level="${1#--model-priority-}"
+      set_effort_arg "${level%%=*}" "${1#*=}"; shift; continue ;;
+    --model-priority-*)
+      level="${1#--model-priority-}"
+      if [ $# -lt 2 ]; then
+        echo "$1 needs a value." >&2; exit 1
+      fi
+      set_effort_arg "$level" "$2"; shift 2; continue ;;
+    --show|-h|--help) ;;
+    *) other_arg="1" ;;
+  esac
   case "$1" in
     --platform) platform_arg="$2"; shift 2 ;;
     --platform=*) platform_arg="${1#--platform=}"; shift ;;
@@ -94,6 +127,16 @@ if [ "$show_only" = "1" ]; then
   if [ -f "$CONFIG_FILE" ]; then
     echo "Saved defaults ($CONFIG_FILE):"
     cat "$CONFIG_FILE"
+    flat="$(sed -n 's/^MODEL_PRIORITY=//p' "$CONFIG_FILE" | tail -n 1)"
+    echo "Model priority by effort level:"
+    for level in "${EFFORT_LEVELS[@]}"; do
+      own="$(sed -n "s/^MODEL_PRIORITY_${level^^}=//p" "$CONFIG_FILE" | tail -n 1)"
+      if [ -n "$own" ]; then
+        echo "  $level: $own"
+      else
+        echo "  $level: (no own list; flat list: ${flat:-none saved})"
+      fi
+    done
   else
     echo "No saved defaults yet. Run ./config.sh to set them."
   fi
@@ -147,6 +190,57 @@ validate_priority_key() {
     exit 1
   fi
 }
+
+# Validate a comma-separated token list; print it trimmed and lowercased.
+priority_csv_from() {
+  local part key keys=() raw_parts=()
+  IFS=',' read -ra raw_parts <<< "$1"
+  for part in "${raw_parts[@]}"; do
+    part="$(echo "$part" | xargs | tr '[:upper:]' '[:lower:]')"
+    if [ -n "$part" ]; then
+      keys+=("$part")
+    fi
+  done
+  for key in "${keys[@]}"; do
+    validate_priority_key "$key"
+  done
+  (IFS=,; echo "${keys[*]:-}")
+}
+
+# Per-effort lists: a given flag replaces (or, empty, clears) the saved list;
+# an omitted one keeps it. Validated here so a bad token writes nothing.
+effort_lines=()
+for level in "${EFFORT_LEVELS[@]}"; do
+  value=""
+  if [ -n "${effort_arg[$level]+set}" ]; then
+    value="$(priority_csv_from "${effort_arg[$level]}")" || exit 1
+  elif [ -f "$CONFIG_FILE" ]; then
+    value="$(sed -n "s/^MODEL_PRIORITY_${level^^}=//p" "$CONFIG_FILE" | tail -n 1)"
+  fi
+  if [ -n "$value" ]; then
+    effort_lines+=("MODEL_PRIORITY_${level^^}=$value")
+  fi
+done
+
+# Only per-effort flags: rewrite those lines and leave every other setting alone.
+if [ "${#effort_arg[@]}" -gt 0 ] && [ "$other_arg" = "0" ]; then
+  mkdir -p "$CONFIG_DIR"
+  tmp_file="$(mktemp "$CONFIG_DIR/.defaults.XXXXXX")"
+  {
+    if [ -f "$CONFIG_FILE" ]; then
+      grep -Ev '^MODEL_PRIORITY_(LOW|MEDIUM|HIGH|XHIGH)=' "$CONFIG_FILE" || true
+    fi
+    if [ "${#effort_lines[@]}" -gt 0 ]; then
+      printf '%s\n' "${effort_lines[@]}"
+    fi
+  } > "$tmp_file"
+  mv "$tmp_file" "$CONFIG_FILE"
+  echo "Saved per-effort model priority to $CONFIG_FILE"
+  if [ "${#effort_lines[@]}" -gt 0 ]; then
+    printf '  %s\n' "${effort_lines[@]}"
+  fi
+  exit 0
+fi
 
 echo "Anchor setup — $HELP_URL"
 echo
@@ -289,6 +383,9 @@ mkdir -p "$CONFIG_DIR"
   fi
   if [ -n "$review_batch" ]; then
     echo "REVIEW_BATCH=$review_batch"
+  fi
+  if [ "${#effort_lines[@]}" -gt 0 ]; then
+    printf '%s\n' "${effort_lines[@]}"
   fi
 } > "$CONFIG_FILE"
 

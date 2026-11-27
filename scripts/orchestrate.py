@@ -1177,6 +1177,30 @@ def _flush_outcome(sink: dict, *, role_verdict: str | None) -> None:
         sink.clear()
 
 
+_ROUTE_TIER_RE = re.compile(r"^[\s`*]*(small|mid|reasoner|frontier)\b", re.IGNORECASE)
+
+
+def task_effort(task: str, plan: str) -> str | None:
+    """Reasoning effort for a Steps row, from the tier in its ``Route to`` cell.
+
+    None (no preference) when the table has no final ``Route to`` column or the
+    cell does not start with a tier name.
+    """
+    if not re.search(r"^\|.*\|\s*Route to\s*\|\s*$", plan, re.MULTILINE | re.IGNORECASE):
+        return None
+    m = _ROUTE_TIER_RE.match(task.rstrip(" |").rsplit("|", 1)[-1])
+    if not m:
+        return None
+    from plan_select import TIER_EFFORT
+
+    return TIER_EFFORT[m.group(1).lower()][0]
+
+
+def pick_endpoint(fleet, role: str, effort: str | None):
+    """``fleet.pick``, passing *effort* only when there is one."""
+    return fleet.pick(role) if effort is None else fleet.pick(role, effort=effort)
+
+
 def _fit_refuse_or_escalate(ep, plan: str, fleet):
     """If *ep* is underqualified for the plan Preferred, hop up or refuse.
 
@@ -1224,7 +1248,9 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                  transcript_root: Path | None = None,
                  worktree: Path | None = None,
                  retry_note: str = "",
-                 step: int = 1) -> dict:
+                 step: int = 1,
+                 effort: str | None = None) -> dict:
+    effort = effort or task_effort(task, plan)
     if task_touches_denied_plans(task) and not insist:
         msg = (
             "EXECUTOR write-deny: task Touches `.plans/**`; escalate before chat"
@@ -1245,7 +1271,7 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
     tid = task_id_for(task, slug=task_slug)
     fit_tiers = available_fit_tiers(fleet)
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        ep = fleet.pick("executor")
+        ep = pick_endpoint(fleet, "executor", effort)
         last_ep = ep
         escalation_suffix = ""
 
@@ -1620,6 +1646,8 @@ def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: s
     in_scope = tuple(scope.in_scope) if scope is not None else ()
     history: Handoff | None = None
     windows: list[dict] = []
+    # A continuation spec is not a Steps row: take the effort from the original.
+    effort = task_effort(task, plan)
 
     def log(event: str, **details) -> None:
         if events is not None:
@@ -1630,7 +1658,7 @@ def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: s
             spec, plan, fleet, verify_cmd, hold_on_fail, insist, scope,
             metrics_ledger=metrics_ledger, task_slug=task_slug,
             outcome_sink=outcome_sink, transcript_root=transcript_root,
-            worktree=worktree, retry_note=retry_note, step=step,
+            worktree=worktree, retry_note=retry_note, step=step, effort=effort,
         )
         if result["status"] != "handoff":
             if windows:
@@ -1678,23 +1706,25 @@ class PinExecutorFleet:
         self._inner = inner
         self._executor = executor
 
-    def pick(self, role: str) -> Endpoint:
+    def pick(self, role: str, effort: str | None = None) -> Endpoint:
         if role == "executor":
             return self._executor
-        return self._inner.pick(role)
+        return pick_endpoint(self._inner, role, effort)
 
     def __getattr__(self, name: str):
         return getattr(self._inner, name)
 
 
 def executor_try_order(
-    fleet: Fleet, *, endpoint: str | None, no_failover: bool
+    fleet: Fleet, *, endpoint: str | None, no_failover: bool,
+    effort: str | None = None,
 ) -> list[Endpoint]:
     """First executor, then remaining healthy executor-role candidates.
 
     ``--endpoint`` is the first try, not a pin of every role. ``--no-failover``
     keeps a single try. Fake fleets without ``executor_candidates`` stay
-    one-shot (``pick('executor')``).
+    one-shot (``pick('executor')``). *effort* puts the operator's list for
+    that level ahead of role order (after ``--endpoint``).
     """
     order: list[Endpoint] = []
     seen_names: set[str] = set()
@@ -1717,16 +1747,17 @@ def executor_try_order(
     if endpoint:
         _add(fleet.lookup(endpoint))
     if no_failover:
-        return order or [fleet.pick("executor")]
-    extras = (
-        list(fleet.executor_candidates())
-        if hasattr(fleet, "executor_candidates")
-        else []
-    )
+        return order or [pick_endpoint(fleet, "executor", effort)]
+    extras = []
+    if hasattr(fleet, "executor_candidates"):
+        extras = list(
+            fleet.executor_candidates() if effort is None
+            else fleet.executor_candidates(effort=effort)
+        )
     for ep in extras:
         _add(ep)
     if not order:
-        _add(fleet.pick("executor"))
+        _add(pick_endpoint(fleet, "executor", effort))
     return order
 
 
@@ -1931,9 +1962,10 @@ def main() -> None:
         except ValueError:
             spec_deny = ()  # spec lives outside the worktree — unreachable anyway
 
-    def run_executor_pass(exec_fleet: Fleet) -> list[dict]:
+    def run_executor_pass(picks: list[Endpoint]) -> list[dict]:
         pass_results: list[dict] = []
-        for step, t in enumerate(tasks, 1):
+        for step, (t, ep) in enumerate(zip(tasks, picks), 1):
+            exec_fleet = PinExecutorFleet(fleet, ep)
             before = snapshot_changes(root)
             outcome_sink: dict = {}
             r = execute_with_continuations(
@@ -1964,34 +1996,50 @@ def main() -> None:
             pass_results.append(r)
         return pass_results
 
+    # One try order per effort level in the plan: the operator's per-effort list
+    # can rank different endpoints first for different tasks.
+    efforts = [task_effort(t, plan) for t in tasks]
     try:
-        try_order = executor_try_order(
-            fleet, endpoint=args.endpoint, no_failover=args.no_failover,
-        )
+        orders = {
+            e: executor_try_order(
+                fleet, endpoint=args.endpoint, no_failover=args.no_failover, effort=e,
+            )
+            for e in dict.fromkeys(efforts)
+        }
     except LookupError as exc:
         ap.error(str(exc))
+    rounds = max((len(order) for order in orders.values()), default=0)
+
+    def picks_for(i: int) -> list[Endpoint]:
+        return [orders[e][min(i, len(orders[e]) - 1)] for e in efforts]
+
+    def names_of(picks: list[Endpoint]) -> str:
+        return ", ".join(dict.fromkeys(ep.name for ep in picks))
+
     results: list[dict] = []
-    for i, ep in enumerate(try_order):
+    for i in range(rounds):
+        picks = picks_for(i)
+        names = names_of(picks)
         print(
-            f"[fleet] executor try {i + 1}/{len(try_order)}: {ep.name}",
+            f"[fleet] executor try {i + 1}/{rounds}: {names}",
             file=sys.stderr,
         )
-        log_event(events, "executor-try", endpoint=ep.name, index=i + 1)
-        results = run_executor_pass(PinExecutorFleet(fleet, ep))
+        log_event(events, "executor-try", endpoint=names, index=i + 1)
+        results = run_executor_pass(picks)
         ok_here = sum(r["status"] == "ok" for r in results)
         if ok_here:
             break
         if any(r.get("status") in HARD_STOP_STATUSES for r in results):
             print(
-                f"[fleet] failover stopped on {ep.name}: "
+                f"[fleet] failover stopped on {names}: "
                 "failed-scope or failed-role",
                 file=sys.stderr,
             )
             break
-        if i + 1 < len(try_order):
+        if i + 1 < rounds:
             print(
-                f"[fleet] 0 ok on {ep.name}; failing over to "
-                f"{try_order[i + 1].name}",
+                f"[fleet] 0 ok on {names}; failing over to "
+                f"{names_of(picks_for(i + 1))}",
                 file=sys.stderr,
             )
 

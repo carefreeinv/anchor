@@ -84,6 +84,11 @@ REGISTRY_TIER_TO_FIT: dict[str, str] = {
 EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh")
 EFFORT_RANK = {e: i for i, e in enumerate(EFFORT_LEVELS)}
 
+# Levels an operator can save a model-priority list for (config.sh).
+PRIORITY_EFFORT_LEVELS = tuple(
+    e for e in EFFORT_LEVELS if e not in ("none", "minimal")
+)
+
 # Plan's highest Preferred tier → the effort band that tier's work deserves.
 # This is the /work "same-model cost right-size" table as data. First entry of
 # each band is the recommended setting (cheapest that still does the job).
@@ -676,6 +681,37 @@ def normalize_effort(effort: str | None) -> str | None:
     }
     e = aliases.get(e, e)
     return e if e in EFFORT_RANK else None
+
+def priority_level(effort: str | None) -> str | None:
+    """The model-priority level for an effort word; None when unrecognized.
+
+    ``none`` and ``minimal`` share the ``low`` list.
+    """
+    e = normalize_effort(effort)
+    if e in ("none", "minimal"):
+        return "low"
+    return e
+
+
+def priority_tokens(raw: str | None) -> list[str]:
+    """Split a saved comma-separated model-priority value."""
+    return [tok.strip().lower() for tok in (raw or "").split(",") if tok.strip()]
+
+
+def effort_priority_lists(values: dict[str, str]) -> dict[str, list[str]]:
+    """The per-effort lists present in config.sh defaults (levels with none omitted)."""
+    found = {
+        level: priority_tokens(values.get(f"MODEL_PRIORITY_{level.upper()}"))
+        for level in PRIORITY_EFFORT_LEVELS
+    }
+    return {level: tokens for level, tokens in found.items() if tokens}
+
+
+def priority_for_effort(values: dict[str, str], effort: str | None) -> list[str]:
+    """The level's own list, else the flat ``MODEL_PRIORITY`` list."""
+    own = effort_priority_lists(values).get(priority_level(effort) or "")
+    return own or priority_tokens(values.get("MODEL_PRIORITY"))
+
 
 def _model_tokens(name: str) -> list[str]:
     """Split a product / endpoint id on common separators (incl. OpenRouter ``/``)."""

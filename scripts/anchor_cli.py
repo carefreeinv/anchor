@@ -247,6 +247,10 @@ def _chat_bounded(ep, msgs, *, wall: float, **kw) -> str:
     return str(box.get("text") or "")
 
 
+# Reasoning effort asked of the fleet for judgment steps (per-effort priority lists).
+JUDGMENT_EFFORT = {"critic": "high", "planner": "high"}
+
+
 def delegate(
     mode: Mode,
     *,
@@ -280,7 +284,8 @@ def delegate(
         raise NotDelegated(f"no endpoints configured in {reg}")
     if endpoint == "auto":
         try:
-            ep = fleet.pick(role)
+            effort = JUDGMENT_EFFORT.get(role)
+            ep = fleet.pick(role) if effort is None else fleet.pick(role, effort=effort)
         except LookupError as exc:
             raise NotDelegated(str(exc)) from exc
     else:

@@ -216,7 +216,7 @@ class FakeFleet:
     def __init__(self, replies, quirks=None):
         self.ep = FakeEndpoint(replies, quirks=quirks)
 
-    def pick(self, role):
+    def pick(self, role, effort=None):
         return self.ep
 
 
@@ -523,7 +523,7 @@ class SideEffectFleet:
     def __init__(self, replies):
         self.ep = SideEffectEndpoint(replies)
 
-    def pick(self, role):
+    def pick(self, role, effort=None):
         return self.ep
 
 
@@ -779,7 +779,7 @@ class RecordingFleet:
     def __init__(self, replies, quirks=None):
         self.ep = RecordingEndpoint(replies, quirks=quirks)
 
-    def pick(self, role):
+    def pick(self, role, effort=None):
         return self.ep
 
 
@@ -1069,7 +1069,7 @@ class TopTierFleet:
         self.ep = TopTierEndpoint(replies)
         self.endpoints = [self.ep]
 
-    def pick(self, role):
+    def pick(self, role, effort=None):
         return self.ep
 
 
@@ -1667,7 +1667,7 @@ def test_empty_assistant_text_fails_the_task_instead_of_crashing(tmp_path):
     from orchestrate import execute_task
 
     class Boom(FakeFleet):
-        def pick(self, role):
+        def pick(self, role, effort=None):
             ep = super().pick(role)
 
             def chat(*a, **k):
@@ -1712,7 +1712,7 @@ class RosterFleet:
         self.executors = list(executors)
         self.critic = critic
 
-    def pick(self, role):
+    def pick(self, role, effort=None):
         if role == "planner":
             return self.planner
         if role == "critic":
@@ -1725,7 +1725,7 @@ class RosterFleet:
                 return ep
         raise LookupError(name)
 
-    def executor_candidates(self):
+    def executor_candidates(self, effort=None):
         return list(self.executors)
 
 
@@ -2372,3 +2372,69 @@ def test_markdown_section_survives_backticks_and_issue_numbers(before):
 
     assert section in got
 
+
+
+# ---- effort passed to the fleet --------------------------------------------
+
+ROUTED_PLAN = """## Goal
+do it
+
+## Steps
+| # | Task | Touches | Verify by | Route to |
+|---|------|---------|-----------|----------|
+| 1 | write it | README | none | small |
+| 2 | think hard | README | none | Reasoner (security) |
+| 3 | ship it | README | none | Opus |
+"""
+
+
+def test_task_effort_reads_the_route_tier():
+    from orchestrate import split_tasks, task_effort
+
+    assert [task_effort(t, ROUTED_PLAN) for t in split_tasks(ROUTED_PLAN)] == [
+        "low", "high", None,
+    ]
+    no_route = ROUTED_PLAN.replace("Route to", "Notes")
+    assert {task_effort(t, no_route) for t in split_tasks(no_route)} == {None}
+
+
+class EffortFleet:
+    def __init__(self, replies):
+        self.ep = FakeEndpoint(replies)
+        self.asked = []
+
+    def pick(self, role, effort=None):
+        self.asked.append((role, effort))
+        return self.ep
+
+
+@pytest.mark.parametrize(
+    ("row", "effort"), [("edit | README | none | mid", "low"), ("edit it", None)]
+)
+def test_execute_task_asks_for_the_task_effort(row, effort):
+    from orchestrate import execute_with_continuations
+
+    fleet = EffortFleet([GOOD_OUTPUT])
+    execute_with_continuations(row, ROUTED_PLAN, fleet, verify_cmd=None, hold_on_fail=False)
+    assert fleet.asked == [("executor", effort)]
+
+
+def test_main_picks_each_task_executor_by_its_effort(git_repo, monkeypatch):
+    import orchestrate
+
+    def writer(text):
+        return (lambda: (git_repo / "README").write_text(text), GOOD_OUTPUT)
+
+    planner = NamedEndpoint("planner", [ROUTED_PLAN.rsplit("| 3 |", 1)[0]], model="p")
+    small = NamedEndpoint("ep-low", [writer("one\n")], model="a")
+    big = NamedEndpoint("ep-high", [writer("two\n")], model="b")
+    critic = NamedEndpoint("critic", ["review: ok"], model="c")
+
+    class ByEffort(RosterFleet):
+        def executor_candidates(self, effort=None):
+            return [big, small] if effort == "high" else [small, big]
+
+    fleet = ByEffort(planner=planner, executors=[small, big], critic=critic)
+    _run_main(monkeypatch, git_repo, fleet)
+    orchestrate.main()
+    assert (small.calls, big.calls) == (1, 1)

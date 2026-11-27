@@ -134,6 +134,10 @@ types `/config`:
    ```
    ./config.sh --platform <keys> [--fleet] [--model-priority <ordered,list>] [--orchestrator <token>]
    ```
+   Optionally, a separate order for one reasoning-effort level:
+   `./config.sh --model-priority-high <list>` (also `-low`, `-medium`, `-xhigh`);
+   a level without one uses the flat priority, and passed alone these flags change
+   only those lists.
    Per-project later: `anchor init <project-dir> --set-orchestrator <token>`.
 3. Tell them what it will do: save those defaults (default location
    `~/.config/anchor/defaults`) and print the `anchor init <project-dir>` command to

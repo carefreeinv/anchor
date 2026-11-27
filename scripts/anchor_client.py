@@ -45,6 +45,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 import requests
 import yaml
@@ -716,6 +717,67 @@ def endpoint_reachable(ep: Endpoint, *, timeout: float = HEALTH_TIMEOUT_S) -> bo
     return resp.status_code == 200
 
 
+def operator_priority(effort: str | None) -> tuple[str | None, list[str]]:
+    """``(level, tokens)`` the operator saved for *effort* with config.sh.
+
+    ``(None, [])`` unless at least one per-effort list is saved, so a setup with
+    only the flat ``MODEL_PRIORITY`` keeps the registry's role order.
+    """
+    if effort is None:
+        return None, []
+    try:
+        import plan_select
+    except ImportError:  # standalone copy of this client
+        return None, []
+    cfg = Path(os.environ.get("ANCHOR_CONFIG_DIR") or (Path.home() / ".config/anchor"))
+    try:
+        text = (cfg / "defaults").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None, []
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        key, sep, val = line.strip().partition("=")
+        if sep and not key.startswith("#"):
+            values[key.strip()] = val.strip()
+    level = plan_select.priority_level(effort)
+    if level is None or not plan_select.effort_priority_lists(values):
+        return None, []
+    return level, plan_select.priority_for_effort(values, level)
+
+
+def _is_nim_endpoint(ep: Endpoint) -> bool:
+    host = (urlparse(ep.base_url).hostname or "").lower()
+    return host.endswith(".nvidia.com") or ep.model.lower().startswith("nvidia/")
+
+
+def _model_matches(ep: Endpoint, wanted: str, *, family: bool) -> bool:
+    """Is *wanted* this endpoint's name, alias or model (or, for *family*, its family)?"""
+    model = ep.model.lower()
+    base = model.rsplit("/", 1)[-1]
+    if wanted in {ep.name.lower(), model, base, *(a.lower() for a in ep.aliases)}:
+        return True
+    # "qwen3" covers "qwen3-32b" and "qwen3:8b", not "qwen3.5".
+    return family and base.startswith(wanted) and base[len(wanted):][:1] in {"-", ":", "_"}
+
+
+def resolve_priority_token(token: str, endpoints: list[Endpoint]) -> list[Endpoint] | None:
+    """Registry endpoints a model-priority token names.
+
+    ``None`` when the fleet cannot call that provider at all (``claude``,
+    ``grok``, ``gemini``, ...); an empty list when nothing registered matches.
+    """
+    provider, _, model = token.strip().lower().partition(":")
+    if provider == "nim":
+        found = [e for e in endpoints if _is_nim_endpoint(e)]
+    elif provider == "local":
+        found = [e for e in endpoints if e.is_local]
+    else:
+        return None
+    if model:
+        found = [e for e in found if _model_matches(e, model, family=provider == "local")]
+    return found
+
+
 class Fleet:
     def __init__(
         self,
@@ -739,6 +801,8 @@ class Fleet:
             prefer_local = _truthy_env("ANCHOR_PREFER_LOCAL")
         self.prefer_local = bool(prefer_local)
         self.probe_health = probe_health
+        self._noted: set[str] = set()
+        self._preferred_build: tuple[Endpoint | None, str] | None = None
 
     def lookup(self, name: str) -> Endpoint:
         """Resolve a canonical ``name:`` or an overlay alias."""
@@ -760,13 +824,71 @@ class Fleet:
         self._health[ep.name] = ok
         return ok
 
-    def pick(self, role: str) -> Endpoint:
+    def _note(self, message: str) -> None:
+        if message not in self._noted:
+            self._noted.add(message)
+            print(f"[fleet] {message}", file=sys.stderr)
+
+    def _preferred(self, role: str, effort: str | None) -> list[list[Endpoint]]:
+        """Healthy endpoints the operator's list ranks first, one group per token.
+
+        Only endpoints this role may already use: its tiers, plus NVIDIA Build
+        for a ``nim`` token when the registry has no NIM endpoint at all.
+        """
+        level, tokens = operator_priority(effort)
+        allowed: list[Endpoint] = []
+        for tier in self.roles.get(role, []):
+            allowed.extend(self.by_tier(tier))
+        groups: list[list[Endpoint]] = []
+        seen: set[str] = set()
+        for token in tokens:
+            skip = f"priority ({level}, {role}): skipped {token}"
+            registered = resolve_priority_token(token, self.endpoints)
+            if registered is None:
+                self._note(f"{skip} — the fleet cannot call this provider")
+                continue
+            names = {e.name for e in registered}
+            usable = [e for e in allowed if e.name in names]
+            healthy = [e for e in usable if self._is_healthy(e)]
+            provider, _, model = token.partition(":")
+            if (
+                provider == "nim"
+                and not self.prefer_local
+                and not any(_is_nim_endpoint(e) for e in self.endpoints)
+            ):
+                if self._preferred_build is None:
+                    self._preferred_build = self._nvidia_build_fallback()
+                fb, why = self._preferred_build
+                if fb is not None and (not model or _model_matches(fb, model, family=False)):
+                    healthy = [fb]
+                    self._note(f"priority ({level}, {role}): NVIDIA Build for {token} — {why}")
+            fresh = [e for e in healthy if e.name not in seen]
+            if fresh:
+                seen.update(e.name for e in fresh)
+                groups.append(fresh)
+            elif not healthy:
+                reason = "unreachable" if usable else "no matching endpoint for this role"
+                self._note(f"{skip} — {reason}")
+        return groups
+
+    def pick(self, role: str, effort: str | None = None) -> Endpoint:
         """First *reachable* endpoint for a role, round-robin within the tier.
+
+        With *effort* and saved per-effort lists, the first listed token with a
+        reachable endpoint wins; otherwise the role's tier order applies.
 
         Unreachable LAN rows are skipped (connect timeout ~``HEALTH_TIMEOUT_S``).
         When none remain and NVIDIA Build is configured+reachable, return a
         hosted Build endpoint — unless ``prefer_local`` / ``ANCHOR_PREFER_LOCAL``.
         """
+        preferred = self._preferred(role, effort)
+        if preferred:
+            # Round-robin stays inside one tier, as without a preference.
+            group = [e for e in preferred[0] if e.tier == preferred[0][0].tier]
+            key = f"preferred:{role}:{effort}"
+            i = self._rr.get(key, 0)
+            self._rr[key] = (i + 1) % len(group)
+            return group[i % len(group)]
         skipped: list[str] = []
         for tier in self.roles.get(role, []):
             candidates = self.by_tier(tier)
@@ -799,10 +921,13 @@ class Fleet:
             f"NVIDIA Build: {build_note})"
         )
 
-    def executor_candidates(self) -> list[Endpoint]:
-        """Healthy executor-role endpoints, unique by name, role-tier order."""
-        found: list[Endpoint] = []
-        seen: set[str] = set()
+    def executor_candidates(self, effort: str | None = None) -> list[Endpoint]:
+        """Healthy executor-role endpoints, unique by name.
+
+        The operator's list for *effort* first, then role-tier order.
+        """
+        found = [ep for group in self._preferred("executor", effort) for ep in group]
+        seen = {ep.name for ep in found}
         for tier in self.roles.get("executor", []):
             for ep in self.by_tier(tier):
                 if ep.name in seen:

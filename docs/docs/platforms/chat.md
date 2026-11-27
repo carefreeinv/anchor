@@ -3,7 +3,7 @@ sidebar_position: 5
 sidebar_label: Generic Chat
 ---
 
-<!-- synced-from: platforms/chat/CHAT.md @ 3685fac3417d7391487fc056c493375e4b879dee -->
+<!-- synced-from: platforms/chat/CHAT.md @ 8dca8241402ae290cfbcc07922a455c95442a59e -->
 
 # Generic Chat
 
@@ -42,7 +42,8 @@ product docs), all addressed to the human who will actually run and check things
 platform(s)/fleet tooling the user wants plus their model priority (highest first,
 e.g. `nim,grok,openai:gpt-5,claude:sonnet,claude:opus,claude:fable`), then hands
 them the exact `./config.sh --platform <keys> [--fleet] [--model-priority <list>]`
-command to run in their own terminal. Help: https://carefreeinv.com/anchor
+command to run in their own terminal. A reasoning-effort level can have its own
+order (`--model-priority-low`, `-medium`, `-high`, `-xhigh`). Help: https://carefreeinv.com/anchor
 
 ## /commit-prep without a shell
 

@@ -14,18 +14,25 @@ Help the user set their Anchor defaults, then show them how to use them.
      Tokens are `<provider>` or `<provider>:<model>` — providers are `claude`, `openai`
      (ChatGPT), `gemini`, `grok`, `nim`, `local`, `chat`; e.g.
      `nim,grok,openai:gpt-5,claude:sonnet,claude:opus,claude:fable`;
+   - optionally, a different order for one **reasoning-effort level** (`low`,
+     `medium`, `high`, `xhigh`), same tokens — only ask if they want one; a level
+     without its own list uses the flat priority;
    - their **preferred orchestrator** (who plans/coordinates multi-step work; lesser
      models should recommend this instead of orchestrating themselves) — same token
      form, e.g. `claude:opus`. Blank = last model-priority entry.
    - whether bare `/review` should **batch by default** (`on` or `off`; on = the
      built-in default when unset) — optional, only ask if they want to change it.
    If `$ARGUMENTS` already looks like `--platform ...` / `--model-priority ...` /
-   `--orchestrator ...` / `--review-batch ...` flags, use those instead of asking.
+   `--model-priority-<level> ...` / `--orchestrator ...` / `--review-batch ...` flags, use those instead of asking.
 2. Run `./config.sh --platform <keys> [--fleet] [--model-priority <ordered,list>]
    [--orchestrator <token>] [--review-batch on|off]` from the Anchor repo root via the Bash tool (non-interactive
    form — don't run it with no flags, since its interactive prompts can't be answered
    through this command). If `./config.sh` isn't at the current directory, find the
    Anchor repo root first (it contains `ANCHOR.md`, `platforms/`, `scripts/anchor.py`).
+   Per-effort lists are `--model-priority-low|-medium|-high|-xhigh <list>`; an
+   omitted one is kept and `""` clears it. Passed alone, they change only those
+   lists, so no `--platform` is needed. `anchor --show-model-priority [--effort L]`
+   prints what is saved.
 3. Report back exactly what it printed: where the defaults were saved, model priority,
    preferred orchestrator, and the `anchor <project-dir>` command. Mention per-project
    change: `anchor <project-dir> --set-orchestrator <token>` (and

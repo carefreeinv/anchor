@@ -37,6 +37,8 @@ Work the order. Take the first that applies.
 | No alternative configured, reset is soon (minutes to ~an hour) | **Wait**, with a stated resume time. Checkpoint first. |
 | No alternative, reset is far (hours/days), or unknown | **Stop and report.** Leave the tree and the plan resumable. |
 
+Where the operator saved a separate list for the task's reasoning-effort level (`./config.sh --model-priority-high …`; read it with `anchor --show-model-priority --effort high`), follow that list; a level without one uses the flat list. The fitness floor still applies.
+
 **The fitness floor is the hard part, and it is the whole point.** Model priority
 is an escalation ladder, not a menu of equals. Rerouting a rename or a formatting
 pass down a tier costs nothing. Rerouting architecture work, a security review, or

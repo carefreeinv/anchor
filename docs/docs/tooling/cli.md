@@ -48,6 +48,25 @@ Manual options (same script):
   --orchestrator claude:opus
 ```
 
+### Model priority by effort level
+
+You can also save one ordered list for each reasoning-effort level: `--model-priority-low`, `-medium`, `-high` and `-xhigh`. They take the same tokens as `--model-priority`. A level with no list of its own uses the flat list. Passing only these flags changes only these lists (no `--platform` needed); an omitted list is kept and `""` clears one.
+
+```bash
+./config.sh --model-priority-low nim --model-priority-high local:qwen3,nim
+anchor --show-model-priority                 # every level
+anchor --show-model-priority --effort high   # one level; none/minimal count as low
+```
+
+Scaffolding records the lists in the manifest and in `.anchor/conventions.md`.
+
+The fleet reorders its endpoints by these lists:
+
+- **Which calls.** `orchestrate.py` executor tasks, using the tier in the Steps table's last column, `Route to` (`small` → low, `mid` → low, `reasoner` → high, `frontier` → high). The critic and planner calls made by `anchor` delegation ask for `high`. A task with no tier there, and the orchestrator's own planner and review calls, use the registry's role order. Only the `low` and `high` lists affect fleet calls today; `medium` and `xhigh` are saved, shown and recorded.
+- **When.** Only once at least one per-effort list is saved. With only `--model-priority`, endpoint order is the registry's, as before.
+- **Which tokens.** `nim[:<model>]` matches registry endpoints on an `nvidia.com` host or serving an `nvidia/` model; `<model>` must be the exact model, endpoint name or alias. `local[:<family>]` matches local registry endpoints (`local:qwen3` covers `qwen3-32b`, not `qwen3.5`). Other providers (`claude`, `openai`, `gemini`, `grok`, `chat`) name nothing the fleet can call: they are skipped with a `[fleet]` note.
+- **Limits.** A listed endpoint is used only if it is reachable and its tier already serves that role; otherwise the next token, then the role order, applies. NVIDIA Build ranks by your list only when the registry has no NIM endpoint, and never under `ANCHOR_PREFER_LOCAL`. An explicit `--endpoint` still goes first.
+
 ## Preferred orchestrator (per project)
 
 Who should **plan multi-step work and coordinate** for this project (including cross-plan **Depends on** analysis). Written into **`.anchor/conventions.md`** so lesser models recommend it instead of attempting orchestration themselves.

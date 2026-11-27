@@ -1027,7 +1027,7 @@ def stub_fleet(monkeypatch, tmp_path):
         def __init__(self, _path, **_kw):
             self.endpoints = [ep]
 
-        def pick(self, _role):
+        def pick(self, _role, effort=None):
             return ep
 
         def lookup(self, _name):
@@ -1074,7 +1074,7 @@ def _named_fleet(monkeypatch, tmp_path, name):
         def __init__(self, _path, **_kw):
             self.endpoints = [ep]
 
-        def pick(self, _role):
+        def pick(self, _role, effort=None):
             picked.append("pick")
             return ep
 
@@ -1311,7 +1311,7 @@ def test_delegate_overlay_root_is_bound_project(tmp_path, monkeypatch):
                 seen.append(Path(overlay).resolve())
             self.endpoints = [ep]
 
-        def pick(self, _role):
+        def pick(self, _role, effort=None):
             return ep
 
         def lookup(self, _name):
@@ -1526,7 +1526,7 @@ def critic_fleet(monkeypatch, tmp_path):
         def __init__(self, _path, **_kw):
             self.endpoints = [ep]
 
-        def pick(self, _role):
+        def pick(self, _role, effort=None):
             return ep
 
         def lookup(self, _name):
@@ -1640,7 +1640,7 @@ def test_review_critic_passes_disagreement_is_revise(project, monkeypatch, tmp_p
         def __init__(self, _path, **_kw):
             self.endpoints = [ep]
 
-        def pick(self, _role):
+        def pick(self, _role, effort=None):
             return ep
 
         def lookup(self, _name):
@@ -2349,7 +2349,7 @@ def _critic_retry_run(project, monkeypatch, tmp_path, replies):
         def __init__(self, _path, **_kw):
             self.endpoints = [ep]
 
-        def pick(self, _role):
+        def pick(self, _role, effort=None):
             return ep
 
         def lookup(self, _name):
@@ -2586,7 +2586,7 @@ def _stub_registry(monkeypatch, tmp_path, ep):
         def __init__(self, _path, **_kw):
             self.endpoints = [ep]
 
-        def pick(self, _role):
+        def pick(self, _role, effort=None):
             return ep
 
         def lookup(self, _name):
@@ -3772,3 +3772,38 @@ def test_moved_head_report_while_origin_is_unreachable(git_repo, tmp_path, publi
     else:
         assert "v0.1.1 is not pushed" in release["error"]
 
+
+
+# ---- effort passed to the fleet --------------------------------------------
+
+
+@pytest.mark.parametrize("role", ["critic", "planner"])
+def test_delegate_asks_the_fleet_for_high_effort(tmp_path, monkeypatch, role):
+    import anchor_client
+
+    asked = []
+
+    class Endpoint:
+        name = "stub"
+
+        def chat(self, messages, **kwargs):
+            return "reply"
+
+    class StubFleet:
+        endpoints = [Endpoint()]
+
+        def __init__(self, *a, **kw):
+            pass
+
+        def pick(self, role, effort=None):
+            asked.append((role, effort))
+            return self.endpoints[0]
+
+    monkeypatch.setattr(anchor_client, "Fleet", StubFleet)
+    registry = tmp_path / "reg.yaml"
+    registry.write_text("endpoints: []\n")
+    anchor_cli.delegate(
+        anchor_cli.Mode(True, "test"), endpoint="auto", role=role,
+        registry=str(registry), user="u", overlay_root=tmp_path,
+    )
+    assert asked == [(role, "high")]
