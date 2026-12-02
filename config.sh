@@ -30,7 +30,7 @@ CONFIG_DIR="${ANCHOR_CONFIG_DIR:-$HOME/.config/anchor}"
 CONFIG_FILE="$CONFIG_DIR/defaults"
 HELP_URL="https://carefreeinv.com/anchor"
 
-VALID_PLATFORMS=(claude grok nemotron local chat)
+VALID_PLATFORMS=(claude grok nemotron local chat opencode pi codex)
 VALID_LOCAL_MODELS=(qwen3 gemma3 mistral-small deepseek-r1-distill llama33)
 # Model-priority tokens: a known provider, optionally with a free-form ":<model/tier>"
 # (e.g. claude:sonnet, openai:gpt-5, gemini:2.5-pro). Provider is validated; the model
@@ -48,7 +48,7 @@ Usage:
   ./config.sh --model-priority-high nim,claude:opus       change per-effort lists only
   ./config.sh --show                                      print saved defaults and exit
 
-Platforms: claude, grok, nemotron, local:<model>, chat
+Platforms: claude, grok, nemotron, local:<model>, chat, opencode, pi, codex
 Local models: qwen3, gemma3, mistral-small, deepseek-r1-distill, llama33
 Language: free-form (e.g. node, python, rust, go, java, ruby, dotnet, php) — proposed
           as the default answer in anchor.py's framework survey, never enforced.
@@ -282,6 +282,9 @@ elif [ -t 0 ]; then
   echo "  3. nemotron   NVIDIA NIM / Nemotron"
   echo "  4. local      Local models (Qwen3, Gemma 3, Mistral Small, DeepSeek-R1 distill, Llama 3.3)"
   echo "  5. chat       Generic chat UI (ChatGPT-style, no tool execution)"
+  echo "  6. opencode   OpenCode (AGENTS.md-based)"
+  echo "  7. pi         Pi (AGENTS.md-based, Agent Skills spec)"
+  echo "  8. codex      OpenAI Codex CLI (AGENTS.md-based)"
   echo
   read -rp "Enter numbers, comma-separated (e.g. 1,2): " raw_choice
   if [ -z "$raw_choice" ]; then
@@ -308,6 +311,9 @@ elif [ -t 0 ]; then
         done
         ;;
       5) platform_keys+=("chat") ;;
+      6) platform_keys+=("opencode") ;;
+      7) platform_keys+=("pi") ;;
+      8) platform_keys+=("codex") ;;
       *) echo "Invalid selection '$n'." >&2; exit 1 ;;
     esac
   done

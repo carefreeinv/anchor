@@ -5,6 +5,9 @@ commit; format loosely follows [Keep a Changelog](https://keepachangelog.com).
 Newest first.
 
 ## [Unreleased]
+### Added
+
+- **OpenCode, Pi, and Codex CLI platforms (AGENTS.md-based).** `anchor init <dir> --platform opencode` (or `pi`, `codex`) scaffolds a self-contained root `AGENTS.md` each harness auto-loads — the full `.plans/` discipline plus harness-specific notes (opencode: global `~/.config/opencode/AGENTS.md` + `opencode.json` `instructions`, `/init` warning; pi: Agent Skills discovery and `.pi/prompts/` template recipes, no plan mode; codex: `~/.codex/AGENTS.md` chain with the 32 KiB cap, `~/.codex/prompts/` template recipes, `/init` warning). Picking several at once still lands exactly one `AGENTS.md` (first listed wins). `config.sh` accepts and validates all three keys and lists them in the interactive menu; docs gained three synced Platforms pages and the README layout row mentions them.
 
 ## [0.5.0] - 2026-12-02
 

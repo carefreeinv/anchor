@@ -20,7 +20,7 @@ A Mythos-class model's edge is not intelligence-per-token — it's **discipline 
 | Path | Purpose |
 |---|---|
 | `anchor/` | Model-agnostic doctrine, system prompts, and templates (scaffolded into projects as **`.anchor/`**) |
-| `platforms/` | Instructions for Claude Code, Grok Build, NVIDIA NIM/Nemotron, local models, and generic chat UIs |
+| `platforms/` | Instructions for Claude Code, Grok Build, NVIDIA NIM/Nemotron, local models, generic chat UIs, and the AGENTS.md-based opencode, pi, and codex |
 | `hardware/personal-devices/` | Mac Mini, AI-optimized laptops, single-GPU desktops |
 | `hardware/h100/` | H100 nodes (vLLM, NIM containers) |
 | `hardware/space-1-vera-rubin/` | Space-1 Vera Rubin modules (latency-tolerant, autonomy-first ops) |

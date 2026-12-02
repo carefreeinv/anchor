@@ -197,5 +197,8 @@ def test_the_one_to_one_pairs_are_still_registered():
         "platforms/local-models/README.md": "docs/docs/platforms/local-models.md",
         "platforms/chat/CHAT.md": "docs/docs/platforms/chat.md",
         "platforms/aider/AIDER.md": "docs/docs/platforms/aider.md",
+        "platforms/opencode/AGENTS.md": "docs/docs/platforms/opencode.md",
+        "platforms/pi/AGENTS.md": "docs/docs/platforms/pi.md",
+        "platforms/codex/AGENTS.md": "docs/docs/platforms/codex.md",
     }
     assert one_to_one == expected

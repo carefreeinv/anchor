@@ -79,6 +79,35 @@ def test_resolve_selection_aider_returns_brief_and_conf_example():
     assert "platforms/aider/.aider.model.settings.yml.example" in dests
 
 
+def test_resolve_selection_opencode_scaffolds_agents_md():
+    pairs = anchor.resolve_selection(["opencode"])
+    assert pairs == anchor.PLATFORMS["opencode"]["files"]
+    dests = {dest for _, dest in pairs}
+    assert dests == {"AGENTS.md"}
+
+
+def test_resolve_selection_pi_scaffolds_agents_md():
+    pairs = anchor.resolve_selection(["pi"])
+    assert pairs == anchor.PLATFORMS["pi"]["files"]
+    dests = {dest for _, dest in pairs}
+    assert dests == {"AGENTS.md"}
+
+
+def test_resolve_selection_codex_scaffolds_agents_md():
+    pairs = anchor.resolve_selection(["codex"])
+    assert pairs == anchor.PLATFORMS["codex"]["files"]
+    dests = {dest for _, dest in pairs}
+    assert dests == {"AGENTS.md"}
+
+
+def test_resolve_selection_multiple_agents_md_platforms_land_one_agents_md(tmp_path):
+    # opencode, pi, and codex each scaffold a root AGENTS.md; picking several
+    # at once must still land exactly one copy (first platform listed wins).
+    plan = anchor.plan_copy(tmp_path, ["opencode", "pi", "codex"], False)
+    dests = [str(dest.relative_to(tmp_path)) for _, dest in plan]
+    assert dests.count("AGENTS.md") == 1
+
+
 def test_ensure_aider_local_gitignored_covers_machine_local_files(tmp_path):
     action = anchor.ensure_aider_local_gitignored(tmp_path)
     assert action == "created"
