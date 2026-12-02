@@ -88,3 +88,4 @@ Ready to try it? The **[Quick Start](/quick-start)** page has two tracks:
 6. [Platforms](/platforms/claude-code) — install instructions per agent/model
 7. [Hardware](/hardware/h100) — serve the fleet
 8. [Tooling](/tooling/scripts) — scripts, [fleet workers](/tooling/fleet-workers), MCP, and the [`anchor` CLI](/tooling/cli)
+9. [Roadmap](/roadmap) — where Anchor is heading (direction, not shipped behavior)

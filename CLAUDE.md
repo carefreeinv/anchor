@@ -7,7 +7,7 @@ This repo's purpose: help less-powerful models behave like Mythos-class models v
 - Hardware tiers: `hardware/{personal-devices,h100,space-1-vera-rubin}/`
 - Fleet tooling: `scripts/` (registry: `scripts/endpoints.yaml`), MCP servers: `mcp/`
 - Docs site: `docs/` (Docusaurus; `npm install && npm start`)
-- Work plans: `.plans/` (dotdir; **fully gitignored in this repo only** — projects track `.plans/` and only ignore `*.local.md`). Draft with **`/draft`** → `drafts/`; execute with **`/work`**. Scaffold source: `anchor/scaffold/plans/`
+- Work plans: `.plans/` (dotdir; **tracked** — `<slug>.md` plans are committed here exactly as in projects; only `*.local.md` stays ignored via `.plans/.gitignore`, plus this repo's private `.plans/.releases/`). Draft with **`/draft`** → `drafts/`; execute with **`/work`**. Scaffold source: `anchor/scaffold/plans/`
 
 Conventions: Python 3.10+, OpenAI-compatible endpoints only, model quirks belong in `anchor_client.py` quirks handling (never in callers). Docs pages mirror repo files — update both when changing doctrine.
 
@@ -70,10 +70,17 @@ plan **ships**, document the code and public contract — not the plan file. See
 
 | Allowed | Forbidden |
 |---------|-----------|
-| Document **shipped** behavior and public contracts | Cite, summarize, or preview plan files by slug or path as docs |
+| Document **shipped** behavior and public contracts | Cite, summarize, or preview plan files by slug or path as docs (except the roadmap page, below) |
 | Document the `.plans/` **workflow** when it is a shipped product feature | “Coming soon” sections sourced from plan backlog |
 | Changelog/blog for **shipped** code/docs | Changelog/blog that tracks unfinished plans |
 
-**This repository:** `.plans/` is fully gitignored private working backlog. Public
-docs describe **released** doctrine and tooling only — never this tree’s contents
-(especially `drafts/` and `*.local.md`).
+**This repository:** tracked plans (`<slug>.md`) are visible in git, but that does not
+make them documentation: public docs describe **released** doctrine and tooling only
+and never restate plan contents (especially `drafts/`). `*.local.md` plans and
+`.plans/.releases/` stay private and untracked.
+
+**One explicit exception — the roadmap page.** `docs/docs/roadmap.md` may summarize the
+*themes* of the tracked backlog as direction. It must say it is non-binding direction and
+not shipped behavior; it must not name or link a plan slug or path, quote acceptance items,
+or promise dates or order; and it is revised when themes ship, move or are dropped. No other
+docs page, README, CHANGELOG, blog post or release note may do this.
