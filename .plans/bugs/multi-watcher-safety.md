@@ -1,0 +1,107 @@
+# Plan: Several watchers can safely share one repo
+
+- **Priority:** P1
+- **Slug:** multi-watcher-safety
+- **Preferred models:** reasoner, coding-agent
+- **Assignee:** ai
+- **Depends on:** none
+- **Soft coord:** `cli-git-operation-policy` (features/; same git call sites —
+  **this plan owns the per-repo git lock helper (Step 3); that plan consumes it and
+  must not add a second one**; bugs-before-features ordering already runs this first),
+  `watch-release-leftovers` (drafts/, P3; same `_commit_release` / `_review_key` area —
+  take it after this lands)
+
+## Likely touch points
+- `scripts/anchor_cli.py: _default_agent_id()` — every terminal gets `anchor-<user>`
+- `scripts/anchor_ops.py: _record_lane_commit(), git_ff_pull(), ff_mainline(), op_work_claim(), _watch_cycle(), _watch_review(), pick_review_slug(), op_watch_loop()`
+- `scripts/worktree_for_agent.py: ensure_worktree(), ensure_integration_branch()`
+- `scripts/plan_lease.py: claim(), claim_and_move(), renew()`
+- `scripts/work_once.py: run_orchestrate_with_resume()`
+- `tests/test_anchor_cli.py`, `anchor/cli.md`, `docs/docs/tooling/plan-verbs.md`, `CHANGELOG.md`
+
+## Progress
+- [ ] Step 1: Multi-watcher test harness
+- [ ] Step 2: One identity per running watcher
+- [ ] Step 3: Per-repo lock around shared git changes
+- [ ] Step 4: Review claims
+- [ ] Step 5: Every queued plan gets reviewed
+- [ ] Step 6: Lease renewal and stuck-plan handling
+- [ ] Step 7: Docs and CHANGELOG
+- [ ] Done when holds
+
+## Refresh 2026-12-01
+`watch-land-release-repeat-review` (the review record Step 5 reuses) is completed, so
+there is no unmet dependency. All function names in Likely touch points still exist
+in `scripts/` (`claim()` also exists in `plan_store.py` and `lease_branch.py` — Step 4
+must use the one the watcher path actually calls). This is defect work (stranded plans,
+crashed watchers), so it belongs in `bugs/`.
+
+## Goal
+An operator can run `anchor watch` in several terminals on one repo: each plan is
+worked and reviewed by one watcher at a time, code lands on its own branch, and a
+collision or crash neither ends the other watchers nor strands a plan.
+
+## Context read
+Observed 2026-11-26 on `dev` at `8366a31`: two watchers, two ready plans, a slow
+local fake model, one run per setup (timing dependent). Script (session scratch,
+may be gone): `scratchpad/multi/run.sh`.
+
+| Agent ids | `.plans/` | Result |
+|---|---|---|
+| distinct | untracked | both plans built; same plan reviewed by both at once |
+| distinct | tracked | one watcher exited 2 (`plans-only commit failed ... Unable to create ...`), its plan left in `in-progress/` |
+| default | untracked | `git branch agent/anchor-dl dev` exit 128; plan left in `in-progress/` |
+| default | tracked | one shared worktree: `feature/p2` got both plans' files, `feature/p1` none, and the critic still accepted `p1` |
+
+- Both watchers kept re-reviewing `p1`; `p2` was reviewed once. `pick_review_slug`
+  always returns the top queued plan.
+- Claim exclusivity held: 150 rounds of 8 processes with distinct ids and 300
+  rounds of 2 sharing an id each had exactly one winner on a single plan.
+- `claim()` lets the same agent id release and retake an active lease.
+- Leases last 24h. `renew` is reached from explicit heartbeat commands; none found
+  in the run path.
+- Not tested: three or more watchers, concurrent land, promote or release,
+  watchers on different machines, real models.
+
+## Constraints
+- Default start (`anchor watch`, no flags) must be safe in several terminals.
+- An explicit `--agent-id` keeps working; resuming your own plan after a restart
+  must stay possible.
+- Hold the git lock only around git changes, never during a model call.
+- Never break a lock or lease held by a live process. Never reclaim a plan without
+  the existing explicit recover rules.
+- Never delete `.git/index.lock` or another git lock file.
+- Stdlib only; works with tracked and untracked `.plans/`.
+- Keep the remote lease branch behavior.
+
+## Steps
+| # | Task | Touches | Verify by | Route to |
+|---|------|---------|-----------|----------|
+| 1 | Test harness: start N watcher processes on a scratch repo with a fake model; cover the four setups above. Failing tests first | `tests/` | The new tests fail on current code | mid |
+| 2 | Give each watcher process its own id by default, shown in the start line; refuse to start when a live local process already uses the id; handle a stale record from a dead process | `scripts/anchor_cli.py`, `scripts/anchor_ops.py`, tests | Two default watchers get different ids and worktrees; a duplicate explicit id is refused | reasoner |
+| 3 | One per-repo lock (shared across worktrees) around pull, lane move plus commit, branch and worktree creation, merge, promote, tag and push; bounded wait; a collision is logged and retried next tick, not fatal | `scripts/anchor_ops.py`, `scripts/worktree_for_agent.py`, tests | Parallel lane commits all succeed; an external `index.lock` ends no loop and strands no plan | reasoner |
+| 4 | Claim a plan before reviewing it, apply the verdict only while holding the claim, free it on exit or failure | `scripts/anchor_ops.py`, `scripts/plan_lease.py`, tests | Two watchers, one queued plan: one critic run | reasoner |
+| 5 | Pick the highest-priority plan that is unclaimed and not yet reviewed at its current head (reuses the review record from `watch-land-release-repeat-review`) | `scripts/anchor_ops.py: pick_review_slug()`, tests | Two queued plans are both reviewed | mid |
+| 6 | Renew the work lease while a run is active; after a failed run, log the stuck plan and the recover command, and return it to ready only if no work was produced | `scripts/anchor_ops.py`, `scripts/work_once.py`, `scripts/plan_lease.py`, tests | A short TTL does not expire mid-run; a failed setup leaves no silently stuck plan | reasoner |
+| 7 | Document running several watchers, ids and recovery; CHANGELOG | `anchor/cli.md`, `docs/docs/tooling/plan-verbs.md`, `CHANGELOG.md` | `python3 scripts/check_docs_sync.py`; docs build | mid |
+
+## Risks
+- A lock that outlives a crashed process would stall every watcher. Use an OS
+  lock that the kernel frees, and test a killed holder.
+- Returning a failed plan to ready can make watchers retry it forever. Bound it.
+- OS locks and process checks differ on Windows and shared filesystems.
+
+## Escalation triggers
+- Safety needs a change to the lease file format or the remote lease branch.
+- A correct fix needs separate clones per watcher instead of worktrees.
+
+## Done when
+- Three default-flag watchers on one repo, tracked and untracked `.plans/`,
+  finish all ready plans: each feature branch holds only its own plan's changes,
+  no watcher exits from a collision, and no plan is left in `in-progress/`.
+- No plan is reviewed by two watchers at once, and every queued plan is reviewed.
+- Concurrent land, promote and release attempts yield one result each; the others
+  report a skip.
+- A killed watcher leaves a lock the others can take and a plan with a logged
+  recovery path.
+- `ruff check .`, `python3 -m pytest -q`, `python3 scripts/check_docs_sync.py` pass.
