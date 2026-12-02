@@ -8,6 +8,50 @@ the whole `.plans/` tree. Exception: `*.local.md` plans are ignored via
 `.plans/.gitignore` (private/dev work you don't want committed). Many UIs hide
 dotfolders — always use the explicit path `.plans/`.
 
+## Contributing: the best way to improve Anchor
+
+Anchor is built with its own workflow, so the most useful contribution is a **well-formed
+plan or a reviewed change** — not a drive-by edit. In rough order of value:
+
+1. **Review what is already finished.** `review-needed/` holds work an agent believes is
+   done and a human has not yet signed off. Run **`/review`** (or `anchor review`): read the
+   critic's findings, run the change, and say Approve or Needs Work. Finished work waiting
+   on a human is the most common bottleneck. If a branch is far behind `dev`, rebasing it
+   onto `dev` and re-running its tests is a contribution on its own.
+2. **Fix a ready bug.** Bugs outrank features. `bugs/` is the ready-bug lane: run **`/work`**
+   (or `anchor work`) and the picker takes the highest-priority plan your model fits. Reproduce
+   the bug first, keep to the plan's listed files, and let the plan's `Done when` decide when
+   you are finished.
+3. **Write a plan for something you need.** Run **`/draft`** (or `anchor draft "<brief>"`).
+   A good plan has a one-paragraph **Goal**, a **Done when** a stranger could check, **Steps**
+   with files and a verification command, and an honest **Depends on**. State what you did
+   *not* verify. Promote it (`/draft --promote`) only when you would be content for an agent
+   to pick it up cold.
+4. **Settle a parked plan.** `ambiguous/` and `blocked/` hold work that needs a decision or an
+   unblock. Confirming that something is obsolete, superseded or ready to return to a ready
+   lane — with evidence — is cheap and helps everyone.
+5. **Improve the docs** for behavior that has **shipped**. See the docs rule below.
+
+**Ground rules**
+- **Tracked vs private.** `<slug>.md` plans are committed and visible; `<slug>.local.md` plans
+  stay private. The `.local` suffix is sticky: agents never drop it, only a human rename
+  tracks a plan.
+- **Branches.** Work happens on `feature/<slug>`, branched from `dev`. Run **`/commit-prep`**
+  (tests, CHANGELOG, a blog post if warranted) before any commit that touches a path outside
+  `.plans/`. A commit entirely under `.plans/` takes the light path: say what moved and why.
+- **Merging.** `/review` Approve merges a feature branch into `dev`; only `/review`'s promotion
+  step moves `dev` to `main`. Nothing merges on an agent's own initiative, and nothing is
+  force-pushed.
+- **Docs describe shipped behavior, not plans.** Do not cite plan slugs or restate a plan's
+  contents in the README, docs, CHANGELOG or blog. The single exception is the roadmap page,
+  which states non-binding themes only.
+- **Say what you did not check.** An honest "unverified" beats a confident guess; reviewers
+  and critics are asked to separate what they verified from what they suspect.
+
+**Support the project.** Anchor is open source from Carefree Investments LLC. If it saves you
+time or compute, donations are welcome and fund continued work:
+[donate via Stripe](https://donate.stripe.com/28E6oHeq8fxQ5p7fmBdjO01).
+
 ## Path is authoritative
 
 **Lane and lifecycle status live only in the filesystem path.** Humans move
