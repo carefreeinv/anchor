@@ -8,6 +8,7 @@
 - **Release:** review-automation
 
 ## Refresh 2026-12-01
+- **Parked (trajectory review): likely redundant.** `anchor draft --promote` (`op_draft_promote`) already promotes a draft, and `work-ask-promote-unpromoted-draft` covers the "name a draft, get asked" path. What is left — a conversational scan that ranks every draft — has little to rank now that `drafts/` is empty by policy. Un-park only if you want the guided scan as its own surface.
 - **Promotion goes through one helper.** `anchor draft --promote` (`op_draft_promote` / `infer_ready_lane` in `scripts/anchor_ops.py`) is the only promote implementation; `promote-skill`, `auto-track-on-promote` and `work-ask-promote-unpromoted-draft` all call it. The `.local.md`→`.md` conversion toggle lives inside that helper so the other two inherit it. Tracked plans are now allowed in this repo, so no repo-specific exception is needed.
 
 ## Refresh 2026-12-01

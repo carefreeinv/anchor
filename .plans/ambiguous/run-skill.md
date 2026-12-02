@@ -8,6 +8,7 @@
 - **Depends on:** none
 
 ## Refresh 2026-12-01
+- **Parked (trajectory review): likely duplicate.** The Claude harness already ships a `run` skill, and the docs-site half overlaps `docs-skill`. If a plain `anchor run` CLI is still wanted, re-scope to that single deliverable and un-park.
 - **Overlap with `docs-skill`:** both start a dev server and open a browser. This plan owns generic detect-and-launch (`scripts/run_project.py`); `docs-skill` should call it for the docs site instead of its own launcher.
 - **Name collision:** the Claude harness already ships a `run` skill, so the canonical name should be `anchor-run` per `anchor-command-prefix-rename`.
 
