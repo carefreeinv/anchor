@@ -304,6 +304,18 @@ PLATFORMS: dict[str, dict] = {
         "label": "Generic chat UI (ChatGPT-style, no tool execution)",
         "files": [("platforms/chat/CHAT.md", "CHAT.md")],
     },
+    "opencode": {
+        "label": "OpenCode (AGENTS.md-based)",
+        "files": [("platforms/opencode/AGENTS.md", "AGENTS.md")],
+    },
+    "pi": {
+        "label": "Pi (AGENTS.md-based, Agent Skills spec)",
+        "files": [("platforms/pi/AGENTS.md", "AGENTS.md")],
+    },
+    "codex": {
+        "label": "OpenAI Codex CLI (AGENTS.md-based)",
+        "files": [("platforms/codex/AGENTS.md", "AGENTS.md")],
+    },
 }
 
 # Marker file (relative to project root) -> language/framework key.

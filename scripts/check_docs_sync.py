@@ -46,6 +46,9 @@ SYNC_MAP: dict[object, str] = {
     "platforms/local-models/README.md": "docs/docs/platforms/local-models.md",
     "platforms/chat/CHAT.md": "docs/docs/platforms/chat.md",
     "platforms/aider/AIDER.md": "docs/docs/platforms/aider.md",
+    "platforms/opencode/AGENTS.md": "docs/docs/platforms/opencode.md",
+    "platforms/pi/AGENTS.md": "docs/docs/platforms/pi.md",
+    "platforms/codex/AGENTS.md": "docs/docs/platforms/codex.md",
     # The install command on this page is copied from all three server READMEs.
     # Registering only one would give partial coverage that reads as complete —
     # and an unbounded `pip install "mcp[cli]"` drifting back in is exactly the
