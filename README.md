@@ -60,9 +60,29 @@ anchor fleet-watch --status
 
 > **Editable install fails with "build backend is missing the 'build_editable' hook"?** That's an old distro pip/setuptools (e.g. Ubuntu 22.04 ships setuptools 59, which predates PEP 660) leaking into pip's build isolation — not a problem with this repo. Install into a virtualenv (`python3 -m venv .venv && . .venv/bin/activate && pip install -e .`), or use `pip install -e . --no-build-isolation`, or `pipx install .`.
 
+## Contributing
+
+Anchor is built with its own workflow, so the most useful contribution is a **well-formed plan or a reviewed change**, not a drive-by edit. In rough order of value:
+
+1. **Review finished work.** Plans in `.plans/review-needed/` are done by an agent's account but not yet signed off. Run `/review` (or `anchor review`), read the critic's findings, run the change, and decide Approve or Needs Work. Rebasing a stale branch onto `dev` and re-running its tests helps too.
+2. **Fix a ready bug.** Bugs outrank features. `/work` (or `anchor work`) takes the highest-priority plan your model fits. Reproduce first, stay within the plan's listed files, and let its `Done when` decide when you are finished.
+3. **Write a plan for something you need.** `/draft` (or `anchor draft "<brief>"`). A good plan has a one-paragraph Goal, a Done when a stranger could check, Steps with files and a verification command, and an honest Depends on. Say what you did not verify.
+4. **Settle a parked plan.** `ambiguous/` and `blocked/` need a decision or an unblock; evidence that one is obsolete or ready is cheap and useful.
+5. **Improve the docs** for behavior that has shipped.
+
+Ground rules:
+
+- Work on `feature/<slug>`, branched from `dev`. Run `/commit-prep` (tests, CHANGELOG, a blog post if warranted) before any commit that touches a path outside `.plans/`.
+- `/review` Approve merges a feature branch into `dev`; only its promotion step moves `dev` to `main`. Nothing is force-pushed.
+- `<slug>.md` plans are tracked; `<slug>.local.md` plans stay private.
+- Docs describe shipped behavior, not plans. The one exception is the non-binding [roadmap](https://carefreeinv.com/anchor/roadmap).
+- Say what you did not check; an honest "unverified" beats a confident guess.
+
+Details: [Plan workflow verbs](https://carefreeinv.com/anchor/tooling/plan-verbs).
+
 ## Support
 
-If Anchor saves you time or compute, consider [donating](https://donate.stripe.com/28E6oHeq8fxQ5p7fmBdjO01) to support continued development.
+If Anchor saves you time or compute, donations are welcome: please consider [donating](https://donate.stripe.com/28E6oHeq8fxQ5p7fmBdjO01) to support continued development.
 
 ## License
 

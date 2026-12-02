@@ -8,6 +8,7 @@ Newest first.
 
 ### Added
 
+- **A Contributing section in the README** covering how to help (review, fix a ready bug, draft a plan, settle a parked plan, docs) and the branch and merge rules.
 - **A roadmap page on the docs site.** `docs/docs/roadmap.md` (linked from the intro) states Anchor's direction as non-binding themes, not shipped behavior.
 
 - **CLI auto-files a bug plan when work/review cannot complete.** `anchor work` / `anchor review` (and `work_once.py --run`) write `.plans/bugs/cli-fail-<verb>-<slug>.local.md` with the in-flight plan path, the command, the error, and a Python traceback when one exists. Duplicate failures append an `## Incident` section. Idle/usage errors (empty queue, missing slug, holder mismatch) do not file. `ANCHOR_NO_INCIDENT_PLANS=1` disables it. Working an auto-filed plan does not file another.
