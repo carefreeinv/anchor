@@ -577,8 +577,14 @@ def pick_claim_one(
     # bare-picked, so no resume candidates to preserve here.
     skip = {r for r in claimed_rels(plans_root) if not r.startswith("in-progress/")}
     named = bool(args.slug or args.path)
+    dupes = plan_store.duplicate_slugs(plans_root)
 
     if named:
+        wanted = args.slug or plan_store.slug_of_path(Path(args.path))
+        if wanted.lower() in dupes:
+            msg = plan_store.duplicate_message(dupes[wanted.lower()])
+            print(f"[work_once] claim refused: {msg}", file=sys.stderr)
+            raise ValueError(msg)
         try:
             rec = select_one(
                 plans_root,
@@ -656,6 +662,11 @@ def pick_claim_one(
         )
         if rec is None:
             return None
+        if rec.slug.lower() in dupes:
+            msg = plan_store.duplicate_message(dupes[rec.slug.lower()])
+            print(f"[work_once] skip {rec.rel}: {msg}", file=sys.stderr)
+            skip_now.add(rec.rel)
+            continue
         if not rec.deps_met and not args.no_dep_check:
             print(
                 f"[work_once] skip {rec.rel}: unmet deps {', '.join(rec.deps_unmet)}",

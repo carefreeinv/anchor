@@ -533,6 +533,7 @@ def op_plans_list(params: PlansListParams, _answers: Answers, _ctx: Ctx) -> Resu
         for r in plan_store.list_lanes(plans, lanes)
     ]
     res.data["counts"] = {lane: plan_store.count(plans, lane) for lane in lanes}
+    res.notes.extend(plan_store.duplicate_notes(plans))
     return res
 
 
@@ -656,6 +657,7 @@ def op_work_list(params: WorkListParams, _answers: Answers, ctx: Ctx) -> Result:
         }
         for r in records
     ]
+    res.notes.extend(plan_store.duplicate_notes(plans))
     if not records:
         res.exit_code = EXIT_NOTHING
     return res
@@ -753,6 +755,9 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
     plans = plans_root(params.root)
     res = Result("work", "claim")
     if params.recover and params.slug:
+        dupes = plan_store.duplicate_slugs(plans).get(params.slug.lower())
+        if dupes:
+            raise CliError(plan_store.duplicate_message(dupes))
         rec = _one(plans, "in-progress", params.slug)
         lease, dest = plan_lease.claim_and_move(
             plans, rec.rel, ctx.agent_id, recover=True,
@@ -778,6 +783,7 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
     if dest is None:
         res.exit_code = EXIT_NOTHING
         res.notes.append("nothing claimed (see stderr for why)")
+        res.notes.extend(plan_store.duplicate_notes(plans))
         miss = lane_miss(plans, params.slug) if params.slug else None
         if miss is not None:
             miss_ref, hint = miss

@@ -509,6 +509,32 @@ def git_pathspecs(lane: str, slug: str) -> tuple[str, ...]:
     return tuple(f"{PLANS_DIRNAME}/{p}" for p in _layout.git_pathspecs(lane, slug))
 
 
+def duplicate_slugs(plans_root: Path) -> dict[str, list[PlanRef]]:
+    """Slugs (lower-cased) with a plan in more than one lane, with every copy.
+
+    Dated completion names (``YYYY-MM-DD-<slug>``) are history, not duplicates.
+    """
+    by_slug: dict[str, list[PlanRef]] = {}
+    for ref in list_all(plans_root):
+        by_slug.setdefault(ref.slug.lower(), []).append(ref)
+    return {
+        slug: refs
+        for slug, refs in sorted(by_slug.items())
+        if len({r.lane for r in refs}) > 1
+    }
+
+
+def duplicate_message(refs: list[PlanRef]) -> str:
+    """One line naming the lanes that hold the same slug."""
+    lanes = list(dict.fromkeys(f"{r.lane}/" for r in refs))
+    where = ", ".join(lanes[:-1]) + f" and {lanes[-1]}"
+    return f"{refs[0].slug} in {where}: keep one"
+
+
+def duplicate_notes(plans_root: Path) -> list[str]:
+    return [duplicate_message(refs) for refs in duplicate_slugs(plans_root).values()]
+
+
 # --- content -----------------------------------------------------------------
 
 

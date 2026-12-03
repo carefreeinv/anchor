@@ -6,6 +6,10 @@ Newest first.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A plan slug in two lanes is now reported and not claimed.** `anchor plans` and `anchor work --list` add a note such as `foo in features/ and review-needed/: keep one`, `anchor work` refuses that slug when named and skips it on a bare pick, and `scripts/check_plans.py` fails on it. Remove the stale copy to work the plan. Dated completion names (`completed/YYYY-MM-DD-<slug>.md`) are not counted.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

@@ -74,3 +74,10 @@ def test_check_plans_drafts_need_no_sections(tmp_path):
     p.parent.mkdir(parents=True)
     p.write_text("# Plan: sketch\n\nrough notes only\n")
     assert check_plans.check_plans(tmp_path) == []
+
+
+def test_check_plans_flags_slug_in_two_lanes(tmp_path):
+    _write_ready(tmp_path / ".plans" / "features" / "twice.md")
+    _write_ready(tmp_path / ".plans" / "review-needed" / "twice.md")
+    problems = check_plans.check_plans(tmp_path)
+    assert "duplicate slug: twice in features/ and review-needed/: keep one" in problems
