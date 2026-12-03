@@ -32,11 +32,21 @@
 - `pytest -q` passes
 
 ## Progress
-- [ ] Step 1
-- [ ] Step 2
-- [ ] Step 3
-- [ ] Step 4
-- [ ] Done when holds
+- [x] Step 1
+- [x] Step 2
+- [x] Step 3
+- [x] Step 4
+- [x] Done when holds
+
+Step 1 finding (2026-12-03, Sonnet 5.5; routed to reasoner, done on mid): claim, park,
+return and finish all go through `plan_store.move`, an atomic rename, and
+`commit_lane_move` stages all of `.plans/`. A search of the `/work` skill files found no
+instruction to copy a plan. The origin of the incident's stale copy is **not
+determined**. `plan_store.create` can create a cross-lane duplicate (different content);
+that and `plan_select.py --next` are in the follow-up
+`duplicate-slug-other-create-and-claim-paths`.
+
+Execution: `anchor work` crashed (no route to `h100-executor`); done in session.
 
 ## Change map
 ```yaml
@@ -99,3 +109,6 @@ changes:
     why: "Record the fix"
     steps: [4]
 ```
+
+## Handoff
+handed to /review 2026-12-03
