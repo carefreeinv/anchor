@@ -14,6 +14,7 @@ EXPECTED = {
     "models.list", "models.nick",
     "release.report", "release.ship",
     "watch.tick", "watch.loop",
+    "ops.catalog",
 }
 
 
