@@ -1,4 +1,5 @@
 ---
+audience: both
 sidebar_position: 1.5
 sidebar_label: Quick Start
 ---
@@ -30,7 +31,7 @@ Anchor is a **process kit**, not a new chat model. It teaches your agent to:
 - **Do one clear job at a time**, then check that it really worked.
 - Use **cheaper / local models** for routine steps and save the expensive model for planning and review.
 
-Day to day, once `anchor` is on PATH, the same loop is **`anchor work`**, **`anchor review`**, and **`anchor draft "<desc>"`**. In Claude or Grok, tell the agent to prefer those verbs after one probe; slash `/work` `/review` `/draft` stay the in-harness aliases.
+Day to day the loop is five steps — **Draft a plan. Promote it. Work it. Review it. Ship it.** — and it runs the same way on three clients: the **interactive CLI** (bare `anchor` on a terminal opens a menu), **Claude Code**, and **Grok Build** (slash `/work` `/review` `/draft` after one CLI probe).
 
 ### Step 1 — Get Anchor on your computer
 
@@ -74,17 +75,17 @@ Open the project you actually work on (your app, website, etc.) in the same agen
 
 When it finishes, your project has Anchor instructions, plan folders under **`.plans/`**, and skills like `/draft` and `/work`.
 
-### Step 5 — Your daily loop
+### Step 5 — Your daily loop: Draft → Promote → Work → Review → Ship
 
-| You want to… | Type this | What happens |
-|--------------|-----------|--------------|
-| Capture an idea as a plan | `anchor draft "fix login button"` (or `/draft`) | Writes a draft under `.plans/drafts/` |
-| See drafts | `anchor draft --list` | Lists what is waiting |
-| Make a draft ready for agents | `anchor draft --promote <name>` | Moves it to bugs or features |
-| Have the agent do ready work | `anchor work` (or `/work`) | Picks a fit plan and implements it |
-| Sign off finished agent work | `anchor review` (or `/review`) | Critic, then you approve or send work back |
-| Empty queue, `dev` ahead of `main` | `anchor review --promote` | Promotion review (you still confirm) |
-| Background workers on a machine | `anchor fleet-watch` | Optional; for always-on pullers |
+| Step | Type this | What happens |
+|------|-----------|--------------|
+| **Draft** a plan | `anchor draft "fix login button"` (or `/draft`; or just `/work "fix login button"` to draft *and* work it) | Writes a plan — a draft under `.plans/drafts/` normally, or straight into the ready queue as P1 with `/work <description>` |
+| **Promote** it | `anchor draft --promote <name>` (`anchor draft --list` to see drafts) | Moves the draft to bugs/ or features/ so agents can pick it |
+| **Work** it | `anchor work` (or `/work`) | Picks the highest-priority ready plan and implements it (`--no-run` claims only) |
+| **Review** it | `anchor review` (or `/review`) | Critic, then you approve or send the work back |
+| **Ship** it | `anchor review --promote`, then `anchor release` when tagging | Promote integration → mainline (you confirm); release tags — never merges |
+
+On a terminal with no coding agent, bare **`anchor`** opens the same loop as an interactive menu. Optional extras stay off the main path: `anchor fleet-watch` for background workers on a machine.
 
 You do **not** need to understand every folder under `.plans/` on day one. Promote drafts when they look clear; run `anchor work` when you want implementation; use `anchor review` when work is ready for you.
 

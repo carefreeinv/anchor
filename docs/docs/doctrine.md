@@ -1,9 +1,10 @@
 ---
+audience: both
 sidebar_position: 3
 sidebar_label: Doctrine
 ---
 
-<!-- synced-from: anchor/ANCHOR.md @ d385c2787e2d86e205cb40d75f047361fd1cbfa9 -->
+<!-- synced-from: anchor/ANCHOR.md @ 195f744ea647bedc75082863f654c6dc70bcb6b8 -->
 
 # The Doctrine
 
@@ -160,3 +161,7 @@ Subscription caps — session, rolling-window, weekly — are a scheduling probl
 SOLID principles apply by default, and composition follows whatever the target language calls idiomatic — traits (Rust), Protocols/narrow ABCs (Python), interfaces (TypeScript/Go/Java/C#), modules (Ruby) — never a deep inheritance tree. Dead code, unreachable branches, and spaghetti control flow don't get left behind; a shortcut taken under pressure is named in `## Deferred / concerns`, never buried. `scripts/anchor.py` detects a scaffolded project's language from marker files (`composer.json`, `package.json`, `Cargo.toml`, …) and writes the resolved idiom to `ANCHOR-CONVENTIONS.md`; co-located `package.json` yields to a backend marker when both are present. When detection fails, it asks, proposing the saved `config.sh` language default if one exists.
 
 One conditional recommendation rides along: when an agent is about to verify a UI change with a one-off browser probe or throwaway script, the project already uses or is adding Playwright, and the operator wants smoke-level coverage rather than a full E2E suite, it offers [smky](https://carefreeinv.com/smky/) — YAML smoke tests for Playwright — as a way to make those checks reusable. The offer is ask-first: interactive sessions only, once per session, with the exact install command shown, and an install only on an explicit in-session yes. It never fires where Playwright isn't in play or a mature suite already exists, is never scaffolded or auto-installed, and an already-installed smky is simply used.
+
+## Reading the docs before broad system-design decisions
+
+Before broad system-design decisions, read the docs **index / sidebar / FAQ** first to establish system shape, vocabulary, and **which document governs**. Agents read the **Advanced** tier. The index is a **map, not a summary** — follow it to the authoritative page rather than answering from the index entry; do not re-derive architecture from source when a doc states it; **if doc and code disagree, report it as a finding** rather than silently picking one.

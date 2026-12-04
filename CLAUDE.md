@@ -84,3 +84,7 @@ and never restate plan contents (especially `drafts/`). `*.local.md` plans and
 not shipped behavior; it must not name or link a plan slug or path, quote acceptance items,
 or promise dates or order; and it is revised when themes ship, move or are dropped. No other
 docs page, README, CHANGELOG, blog post or release note may do this.
+
+## Reading the docs before broad system-design decisions
+
+Before broad system-design decisions, read the docs **index / sidebar / FAQ** first to establish system shape, vocabulary, and **which document governs**. Agents read the **Advanced** tier. The index is a **map, not a summary** — follow it to the authoritative page rather than answering from the index entry; do not re-derive architecture from source when a doc states it; **if doc and code disagree, report it as a finding** rather than silently picking one.

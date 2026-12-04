@@ -1,4 +1,5 @@
 ---
+audience: advanced
 sidebar_position: 6
 sidebar_label: Site load via MQTT
 ---

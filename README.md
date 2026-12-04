@@ -33,16 +33,32 @@ A Mythos-class model's edge is not intelligence-per-token — it's **discipline 
 
 ## Quick start
 
-1. Read `anchor/ANCHOR.md` — the doctrine everything else implements.
-2. Run `./config.sh` (or type `/config` in Claude Code / Grok Build) to pick your default platform(s), whether you want fleet tooling, model priority, and **preferred orchestrator** (who coordinates multi-step work; e.g. `claude:opus`). It saves your answer and shows you the exact `anchor init <project-dir>` command to scaffold a project with it.
-3. Scaffold a project (`cd my-app && anchor init`, or `anchor init <project-dir>`). From the Anchor repo, **`/anchor <project-path>`** (path required) runs the CLI with conflict-aware help when the project already has agent config. **Inside a scaffolded project**, `/anchor` (no path) locates the local Anchor checkout and conforms **this** project. Daily loop: **`anchor work`**, **`anchor review`**, **`anchor draft "<desc>"`**. Slash `/work` `/review` `/draft` are the in-harness aliases after one CLI probe. **`anchor fleet-watch`** (or `/fleet-watch`) installs reboot-persistent pullers. Set a durable orchestrator anytime: `anchor --set-orchestrator …`. Refresh an existing install: `anchor --check` / `anchor --diff` / `anchor --upgrade --yes` (or project `/anchor`).
-4. Point `scripts/endpoints.yaml` at your endpoints; use `scripts/orchestrate.py` to run the orchestrator pattern across them — see your `hardware/` folder's README to serve models on your own fleet. Fleet design: docs **Tooling → Fleet workers**.
+> **Hey Agent! Draft a plan. Promote it. Work it. Review it. Ship it.**
 
-Skipping step 2 is fine too — `anchor --platform claude,grok` (etc.) or the interactive survey it falls back to both still work without saved defaults.
+Anchor is a narrowly tailored way to vibe-code — the same chat-driven energy, moored in time-tested project management: written plans, explicit acceptance criteria, a critic plus a human review, and regular documented releases. The same five-step loop runs on the **interactive CLI** (bare `anchor` on a terminal opens a menu), **Claude Code**, and **Grok Build** — see [Plan workflow verbs](https://carefreeinv.com/anchor/tooling/plan-verbs) for the verb-level contract.
 
-Register the CLI with **`/install-anchor`** (agent skill: user-local symlink, no sudo), or symlink `bin/anchor` onto your PATH yourself. `pip install -e .` (or `pipx install .`) from the repo root also works if you'd rather have a packaged `anchor` command — that install is the scaffolder plus the plan-workflow verbs; fleet scripts under `scripts/` stay copy-paste by design.
+1. Clone the repo: `git clone https://github.com/carefreeinv/anchor.git && cd anchor`
+2. From the Anchor repo, in your CLI of choice (Claude Code, Grok Build, chat, …), run **`/anchor <target-project-path>`** (path required) to scaffold your first project
+3. Run **`/config`** (or `./config.sh` headless) to save your default platform(s), fleet choice, model priority, and **preferred orchestrator** for future scaffolds
+4. Run the plain **`anchor <project-dir>`** CLI for any additional project(s) — it picks up the saved defaults
+5. (Optional) Register `anchor` on your PATH once with **`/install-anchor`**
 
-Once `anchor` is on PATH, the same binary runs the `.plans/` workflow from a terminal (no chat harness, no model on the default path):
+### Notes
+
+- PATH alternatives: symlink `bin/anchor` onto your PATH yourself, or `pip install -e .` / `pipx install .` from the repo root for a packaged `anchor` command — the scaffolder plus the plan-workflow verbs; fleet scripts under `scripts/` stay copy-paste by design.
+- Skipping step 3 is fine too — `anchor --platform claude,grok` (etc.) or the interactive survey still work without saved defaults.
+- Refresh an existing install: `anchor --check` / `anchor --diff` / `anchor --upgrade --yes`. Set a durable orchestrator anytime: `anchor --set-orchestrator …`.
+- Point `scripts/endpoints.yaml` at your endpoints; use `scripts/orchestrate.py` for the orchestrator pattern across them — see your `hardware/` folder's README. Fleet design: docs **Tooling → Fleet workers**.
+
+Once `anchor` is on PATH, the same binary runs the `.plans/` workflow from a terminal (no chat harness, no model on the default path). The five steps map to verbs:
+
+| Step | Verb |
+|------|------|
+| Draft a plan | `anchor draft "fix leftover worktrees"` |
+| Promote it | `anchor draft --promote <slug>` |
+| Work it | `anchor work` (or `--no-run` to claim only; `--list --tier mid` to preview) |
+| Review it | `anchor review` |
+| Ship it | `anchor review --promote`, then `anchor release` when tagging (never merges) |
 
 ```bash
 anchor plans                 # every plan, by lane
@@ -56,7 +72,7 @@ anchor models list           # registry + overlay nicknames
 anchor fleet-watch --status
 ```
 
-`anchor --help` is the scaffolder. Use `anchor work --help` (and the other verbs) for the plan workflow. Contract: `anchor/cli.md` / docs **Tooling → Plan workflow verbs**. `--root` if the cwd has no `.plans/`. A TTY prints tables; no TTY (or `--json` / `--non-interactive`) prints schema-v1 JSON.
+`anchor --help` is the scaffolder; on a terminal, bare `anchor` opens the interactive menu. Use `anchor work --help` (and the other verbs) for the plan workflow. Contract: `anchor/cli.md` / docs **Tooling → Plan workflow verbs**. `--root` if the cwd has no `.plans/`. A TTY prints tables; no TTY (or `--json` / `--non-interactive`) prints schema-v1 JSON.
 
 > **Editable install fails with "build backend is missing the 'build_editable' hook"?** That's an old distro pip/setuptools (e.g. Ubuntu 22.04 ships setuptools 59, which predates PEP 660) leaking into pip's build isolation — not a problem with this repo. Install into a virtualenv (`python3 -m venv .venv && . .venv/bin/activate && pip install -e .`), or use `pip install -e . --no-build-isolation`, or `pipx install .`.
 

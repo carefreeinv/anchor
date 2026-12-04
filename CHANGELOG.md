@@ -6,6 +6,12 @@ Newest first.
 
 ## [Unreleased]
 
+### Changed
+
+- **Basic/Advanced audience mode on the docs site.** Every page under `docs/docs/` declares `audience: basic | advanced | both`; `sidebars.js` projects the single corpus into `basic` and `advanced` sidebars (Basic is the default projection). The navbar carries a mode switcher (persisted in `localStorage`, `?mode=basic|advanced` shareable override), `<Advanced>` MDX blocks collapse behind an "Advanced detail" affordance in Basic mode and stay visible without JS, and a new [FAQ](/faq) page answers the *why* questions. Agent doctrine in `anchor/ANCHOR.md`, `platforms/claude-code/CLAUDE.md`, and this repo's `CLAUDE.md`: read the docs index/sidebar/FAQ before broad system-design decisions; the index is a map, not a summary; doc-vs-code disagreements are reported as findings. The mechanism and its honest limits (sidebar swaps on navigation, not in place) are documented on [Tooling → Docs audience modes](/tooling/audience-modes).
+
+- **A gentler start in the docs.** README and the docs intro/quick-start now lead with the five-step loop — **Draft a plan. Promote it. Work it. Review it. Ship it.** (mapped to `anchor draft` / `draft --promote` / `anchor work` / `anchor review` / `review --promote` + `release`) — and name the three clients that run it (interactive `anchor` menu, Claude Code, Grok Build). The Quick start is a ≤5-step sequence (clone → `/anchor <path>` → `/config` → `anchor <dir>` → optional PATH registration) with PATH/pip/troubleshooting moved to an adjacent Notes subsection; README and `docs/docs/intro.md` state the same order and step count.
+
 ### Added
 
 - **Bare `anchor` on a terminal opens a lean interactive menu.** Empty `anchor` with both stdio streams on a TTY shows lane counts and a numbered `plans` / `draft` / promote / `work` / `review` / `release --dry-run` menu whose actions run the same CLI verbs (work defaults to `--no-run` there). In a directory without `.plans/` it first asks whether to scaffold. Headless empty argv is unchanged (exit 2, never hangs); `ANCHOR_TUI=0` or `anchor --no-tui` keeps the old refuse path.

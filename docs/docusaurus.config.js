@@ -102,7 +102,7 @@ const config = {
       navbar: {
         title: 'Anchor',
         items: [
-          { type: 'docSidebar', sidebarId: 'docs', position: 'left', label: 'Docs' },
+          { type: 'docSidebar', sidebarId: 'basic', position: 'left', label: 'Docs' },
           { to: 'savings', label: 'Savings', position: 'left' },
           { to: 'blog', label: 'Blog', position: 'left' },
           {

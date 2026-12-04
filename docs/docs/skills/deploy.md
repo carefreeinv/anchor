@@ -1,4 +1,5 @@
 ---
+audience: basic
 sidebar_position: 3.7
 sidebar_label: /deploy · ship the project
 ---

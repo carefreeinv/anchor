@@ -1,4 +1,5 @@
 ---
+audience: basic
 sidebar_position: 7
 sidebar_label: NVIDIA Build
 ---

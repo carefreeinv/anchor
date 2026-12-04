@@ -1,4 +1,5 @@
 ---
+audience: basic
 sidebar_position: 3.92
 sidebar_label: /release · ship a version
 ---

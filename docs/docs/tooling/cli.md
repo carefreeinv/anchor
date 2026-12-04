@@ -1,4 +1,5 @@
 ---
+audience: advanced
 sidebar_position: 1
 sidebar_label: The anchor CLI
 ---

@@ -1,4 +1,5 @@
 ---
+audience: basic
 sidebar_position: 3.8
 sidebar_label: /optimize · standards → improvement plans
 ---

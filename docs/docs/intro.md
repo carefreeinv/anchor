@@ -1,9 +1,14 @@
 ---
+audience: both
 sidebar_position: 1
 slug: /
 ---
 
 # Anchor
+
+> **Hey Agent! Draft a plan. Promote it. Work it. Review it. Ship it.**
+
+Anchor is a narrowly tailored way to vibe-code — the same chat-driven energy, moored in time-tested project management: written plans, explicit acceptance criteria, a critic plus a human review, and regular documented releases. The loop runs on the **interactive CLI** (bare `anchor` on a terminal opens a menu), **Claude Code**, and **Grok Build** — one loop, three clients.
 
 **Make less-powerful models behave like a Mythos-class model through structure, not capability.**
 
@@ -73,10 +78,13 @@ cd anchor
 
 ## Quick start
 
-Ready to try it? The **[Quick Start](/quick-start)** page has two tracks:
+1. Clone the repo: `git clone https://github.com/carefreeinv/anchor.git && cd anchor`
+2. From the Anchor repo, run **`/anchor <target-project-path>`** (path required) in your CLI of choice to scaffold your first project
+3. Run **`/config`** (or `./config.sh` headless) once to save your defaults
+4. Run the plain **`anchor <project-dir>`** CLI for any additional project(s)
+5. (Optional) Register `anchor` on your PATH once with `/install-anchor`
 
-- **[For Non-Technical People](/quick-start#for-non-technical-people)** — install `anchor`, then tell the agent to run `anchor work`, `anchor review`, `anchor draft "<desc>"` (slash `/work` `/review` `/draft` after one probe).
-- **[For Technical People](/quick-start#for-technical-people)** — CLI, defaults, scaffold flags, `anchor plans | work | review | draft`, and optional fleet endpoints.
+The **[Quick Start](/quick-start)** page has two tracks — [non-technical](/quick-start#for-non-technical-people) and [technical](/quick-start#for-technical-people) — with the same steps in more detail, and the five-step daily loop (**Draft → Promote → Work → Review → Ship**) mapped to verbs.
 
 ## Start here
 
@@ -85,6 +93,7 @@ Ready to try it? The **[Quick Start](/quick-start)** page has two tracks:
 3. [The Playbook](/playbook) — the economics that motivate it
 4. [Savings](/savings) — projected day/month/year inference savings + donate
 5. [Skills](/skills/overview) — where each skill is best used: [`/anchor`](/skills/anchor), [`/draft`](/skills/draft), [`/work`](/skills/work), [`/fleet-watch`](/skills/fleet-watch), [`/install-anchor`](/skills/install-anchor), [`/local-models`](/skills/local-models)
+6. [FAQ](/faq) — why Anchor is the way it is (lanes over trackers, OpenAI-compatible only, docs describe shipped state, …)
 6. [Platforms](/platforms/claude-code) — install instructions per agent/model
 7. [Hardware](/hardware/h100) — serve the fleet
 8. [Tooling](/tooling/scripts) — scripts, [fleet workers](/tooling/fleet-workers), MCP, and the [`anchor` CLI](/tooling/cli)

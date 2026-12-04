@@ -186,6 +186,10 @@ for `review-needed/` plans. Optional: `/work --list`, `/work <slug>`,
 `scripts/orchestrate.py --plan-file .plans/features/<slug>.md` (refuses `drafts/`
 and `completed/`). Process contract: `.plans/README.md` in repos that use the tree.
 
+## Reading the docs before broad system-design decisions
+
+Before broad system-design decisions, read the docs **index / sidebar / FAQ** first to establish system shape, vocabulary, and **which document governs**. Agents read the **Advanced** tier. The index is a **map, not a summary** — follow it to the authoritative page rather than answering from the index entry; do not re-derive architecture from source when a doc states it; **if doc and code disagree, report it as a finding** rather than silently picking one.
+
 ## System prompts
 
 `system-prompts/mythos-core.md` is the model-agnostic behavioral prompt. Per-model adaptations (chat-template quirks, thinking toggles, context budgets) live alongside it and in `platforms/`.

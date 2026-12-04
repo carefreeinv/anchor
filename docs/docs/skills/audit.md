@@ -1,4 +1,5 @@
 ---
+audience: basic
 sidebar_position: 3.6
 sidebar_label: /audit · security → bug plans
 ---
