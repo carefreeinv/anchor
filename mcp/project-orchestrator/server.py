@@ -389,6 +389,30 @@ def register_tools(server, role: str | None = None) -> list[str]:
     return names
 
 
+def operations_catalog() -> str:
+    """The ops catalog as the ``anchor://operations`` MCP resource payload.
+
+    Structure only — derived from ``anchor_ops.REGISTRY``; no plan contents,
+    no paths, no secrets. Identical to what ``anchor ops --json`` prints.
+    """
+    import anchor_ops as _ops
+
+    return _out(_ops.operations_catalog())
+
+
+CATALOG_RESOURCE_URI = "anchor://operations"
+
+
+def register_resources(server) -> list[str]:
+    """Serve the ops catalog as an MCP resource. Returns registered URIs."""
+    uris: list[str] = []
+    resource = getattr(server, "resource", None)
+    if resource is not None:
+        resource(CATALOG_RESOURCE_URI)(operations_catalog)
+        uris.append(CATALOG_RESOURCE_URI)
+    return uris
+
+
 def build_server(role: str | None = None):
     """MCP server exposing the role's toolset (import deferred so the
     registration logic stays testable without the mcp package installed)."""
@@ -399,6 +423,7 @@ def build_server(role: str | None = None):
 
     server = MCPServer("project-orchestrator")
     register_tools(server, role)
+    register_resources(server)
     return server
 
 

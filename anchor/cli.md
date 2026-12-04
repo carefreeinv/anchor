@@ -1,6 +1,6 @@
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
-`anchor plans | work | review | draft | fleet-watch | models | release | watch` runs the `.plans/` workflow from a
+`anchor plans | work | review | draft | fleet-watch | models | release | watch | ops` runs the `.plans/` workflow from a
 terminal, with no chat harness. It is a small, deterministic program: every
 decision it makes comes from a fixed set of outcomes with a rule you can name,
 and it runs no model on list/heartbeat/finish/return. **`anchor work`** picks
@@ -52,12 +52,23 @@ registry). `scripts/anchor_cli.py` is the terminal adapter — parser, prompts,
 text/JSON rendering — reached through `scripts/anchor.py` (`bin/anchor`) when
 the first argument is a verb. `anchor init` (and `anchor init <dir>`) is the
 scaffolder selector — not a plan verb, and not listed in `anchor_ops.VERBS`.
+**`anchor ops --json`** prints the operations catalog — every registered
+operation with params, mutates/requires, exit codes, lanes, and its declared
+MCP disposition — derived solely from the registry, structure only (no plan
+contents, no paths, no secrets), offline with no model configured. The
+project-orchestrator MCP server serves the identical JSON as the
+`anchor://operations` resource, and `tests/test_cli_mcp_parity.py` fails if the
+two transports ever disagree about what exists or what an operation returns.
 Every other non-verb invocation is the scaffolder, including `anchor <dir>`
 (compat). A project directory that happens to be named `plans`, `work`,
 `review`, `draft`, or `init` is scaffolded as `./work` / `./init`. `anchor --help`
 is the scaffolder; verb help is `anchor work --help` (etc.). Empty `anchor`
-never writes: it names `anchor init`, or `anchor work` / `anchor plans` when
-`.plans/` already exists. A verb plus a
+on a terminal opens a lean interactive menu (lane counts plus numbered
+`plans` / `draft` / promote / `work` / `review` / `release` actions that run
+the same verbs; `work` defaults to `--no-run` there) instead of refusing —
+`ANCHOR_TUI=0` or `anchor --no-tui` keeps the old path. Headless, empty
+`anchor` never writes and never hangs: it names `anchor init`, or
+`anchor work` / `anchor plans` when `.plans/` already exists. A verb plus a
 scaffolder-only flag (`--platform`, `--fleet`, …) still exits 2 and prints
 ``did you mean `anchor ./work …` to scaffold the directory?``.
 

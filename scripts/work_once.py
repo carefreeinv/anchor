@@ -886,6 +886,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
 
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if args.orchestrate_args and "--" not in raw:
+        print(
+            "[work_once] free text is not a plan; unattended runs take --slug/--path only "
+            "(use `/work <description>` in an interactive harness to author one)",
+            file=sys.stderr,
+        )
+        return 2
+
     root = Path(args.root).resolve()
     plans_root = plans_root_for(root)
     if not plans_root.is_dir():

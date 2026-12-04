@@ -35,6 +35,8 @@ Plans are git-tracked markdown under the **`.plans/`** dotdir. Do not gitignore 
 | `/work --no-fit-check` | Same priority as bare `/work`, skip model-fit filtering (still **one** plan) |
 | `/work --no-fit-check <slug>` | Execute that plan even if Preferred models say otherwise |
 | `/work <slug>` | Match `slug.md` or `slug.local.md` under ready lanes |
+| `/work <description>` | Free text (≥2 words, not a slug/path) → draft a full **P1** plan from it, work it now unless the bare pick outranks it; then it is just queued and you are told what won |
+| `/work --new <description>` | Force the description reading |
 | `/work .plans/features/foo.md` | Execute that path if it is a ready-lane file |
 | `/work in-progress/<slug>.md` | Explicit named resume of **your own** in-progress work (leased or your just-expired lease) |
 | `/work --batch [N]` | **Opt-in**: select and prepare up to `N` (default 10) non-conflicting ready plans for *separate* parallel sessions — never runs them |

@@ -63,6 +63,8 @@ the step in §3, [Offer a missing change map](#offer-a-missing-change-map-intera
 | `/work --no-fit-check <slug>` | Execute that plan even if Preferred models say otherwise |
 | `/work <slug>` | Match `slug.md` or `slug.local.md` under ready lanes |
 | `/work .plans/features/foo.md` | Execute that path if it is a ready-lane file |
+| `/work <description>` | Remaining text is not a slug/path and has ≥2 words → draft a full plan from it, file it as a **P1** ready plan, and work it now unless the bare pick outranks it (Step 2) |
+| `/work --new <description>` | Force the description reading of the argument |
 | `/work --batch [N]` | Select + prepare up to `N` (default 10) mutually non-conflicting ready plans for **parallel** dispatch; does not execute any of them itself — see "Batch dispatch" below |
 
 ## Lanes (hard rules)
@@ -92,6 +94,8 @@ If the user names a draft: refuse execution; offer **edit-only**. Do **not** pro
 Agents may relocate plan files **only** as:
 
 ```text
+(none)             →  bugs|features/   (only via operator-typed `/work <description>`,
+                                        which places a P1 plan via plan_new.py)
 bugs|features/     →  in-progress/     (start work + lease)
 in-progress/       →  review-needed/   (human-assisted: Done when holds AND
                                         real plan-related work; empty claims
@@ -420,6 +424,22 @@ the queue moving. Small models do not grab architecture plans to "try hard."
 - Path under `drafts/` or `completed/` → refuse execute (see lanes).
 - Slug: find unique match for `{slug}.md` or `{slug}.local.md` under ready
   lanes; if zero or many matches, report and stop or disambiguate.
+- **Description trigger:** after flags are stripped, if the remaining argument is
+  **not** a path, does **not** resolve to a ready-lane slug, and contains
+  whitespace (≥2 tokens) → it is a *description* (`--new <text>` forces this
+  reading). Draft the full plan body per the plan template + `/draft` rules; if it
+  is too thin for a machine-checkable **Done when**, ask **one** clarifying
+  question and stop — create nothing. Place it with
+  `python scripts/plan_new.py --lane auto --body-file <file>` (forced
+  `Priority: P1`, `.local.md` default, never `drafts/`), then run
+  `plan_new.py --outranked` with this worker's tier/model/effort: if the new plan
+  is the bare pick, claim it via the normal atomic claim and continue with
+  Steps 3–6 unchanged; if another plan outranks it, report
+  `queued as <lane>/<slug>.local.md behind <winner> (<why: bug lane | P1 older | …>)`
+  and **stop** — do not start the winner automatically. A **single** unresolved
+  token stays today's "no match" error (typo guard). Unattended runners
+  (`work_once.py`, fleet watchers, the coordinator MCP) take no free text —
+  they refuse it.
 
 ### 3. Load the plan
 
