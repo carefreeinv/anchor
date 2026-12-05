@@ -8,6 +8,7 @@ Newest first.
 
 ### Fixed
 
+- **`Depends on: none` is no longer overridden by the detail section.** A plan whose header says `none` now has no dependencies even when its `## Depends on (detail)` section lists coordination-only slugs, so `anchor work` and `plan_fit.py` no longer report it as `deps UNMET`. With no header, detail bullets still count. The plan template states that the header wins.
 - **A plan slug in two lanes is now reported and not claimed.** `anchor plans` and `anchor work --list` add a note such as `foo in features/ and review-needed/: keep one`, `anchor work` refuses that slug when named and skips it on a bare pick, and `scripts/check_plans.py` fails on it. Remove the stale copy to work the plan. Dated completion names (`completed/YYYY-MM-DD-<slug>.md`) are not counted.
 
 ## [0.5.0] - 2026-12-02

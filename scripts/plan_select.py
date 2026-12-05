@@ -321,7 +321,11 @@ def _depends_token(raw: str) -> str:
 
 
 def parse_depends_on(text: str) -> list[str]:
-    """Parse Depends on header and optional ## Depends on detail bullets → slugs."""
+    """Parse Depends on header and optional ## Depends on detail bullets → slugs.
+
+    A header that resolves to no slugs (``none``) wins over the detail section;
+    with no header at all, the detail bullets are the source.
+    """
     slugs: list[str] = []
     seen: set[str] = set()
 
@@ -348,6 +352,10 @@ def parse_depends_on(text: str) -> list[str]:
     if m:
         for part in m.group(1).split(","):
             _add(part)
+        if not slugs:
+            # An explicit `none`-class header is authoritative: the detail
+            # section then only documents coordination, never blockers.
+            return slugs
 
     sec = DEPENDS_SECTION_RE.search(text)
     if sec:
