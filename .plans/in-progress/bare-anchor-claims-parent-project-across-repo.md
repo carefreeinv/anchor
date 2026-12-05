@@ -86,3 +86,37 @@ repo. Nothing climbed above the repo root. Keep the branch; add to it:
    document it.
 5. **(nit) Line wrapping.** Re-wrap the long line the docs paragraph change left in
    `anchor/cli.md` and `plan-verbs.md`.
+
+## Change map
+
+```yaml
+version: 1
+changes:
+  - id: C1
+    path: tests/test_anchor.py
+    symbol: test_bare_anchor_stops_at_git_repo_root
+    action: modify
+    why: "Add linked-worktree cases next to the repo-boundary tests (review note 1)"
+    steps: [1]
+  - id: C2
+    path: scripts/anchor.py
+    symbol: anchor_project_root
+    action: modify
+    why: "Use the public plan_store helper; document the git-failure fallback (notes 2-4)"
+    steps: [2]
+  - id: C3
+    path: scripts/plan_store.py
+    action: modify
+    why: "Add a public helper for a linked worktree's primary checkout with plans (note 3)"
+    steps: [2]
+  - id: C4
+    path: anchor/cli.md
+    action: modify
+    why: "State the git-failure fallback; re-wrap the bare-anchor paragraph (notes 2, 5)"
+    steps: [3]
+  - id: C5
+    path: docs/docs/tooling/plan-verbs.md
+    action: modify
+    why: "Mirror of anchor/cli.md; re-stamp"
+    steps: [3]
+```
