@@ -121,3 +121,23 @@ may be gone): `scratchpad/multi/run.sh`.
 
 **Concerns for the reviewer:** human `anchor review` does not take the review claim (can still race a watcher); Windows (`msvcrt`) and network-FS locking untested; stranded-plan logging is same-machine only; return counts persist in `anchor-locks/watch-returns.json`; the released 0.5.0 CHANGELOG note ("multiple watchers unsupported") left as history. `cli-git-operation-policy` should reuse `repo_lock`.
 
+
+## Review notes (2026-12-04 — /review Approve, merge NOT landed)
+
+Critic verdict **ACCEPT** (no blockers); human survey **Approve + file draft**. The merge was
+aborted on a **red `/commit-prep`**, so the plan stays here unmerged.
+
+- `tests/test_multi_watcher.py::test_a_foreign_index_lock_ends_no_loop_and_strands_no_plan`
+  fails in the **full suite** (`python3 -m pytest -q`: 1 failed) both on the `dev`-merged tree and on
+  the unmerged branch @ `96adb9a` (a fresh detached checkout: 1 failed, 1909 passed — the executor's
+  "1910 passed" did not reproduce). It passes alone (3/3) and with `tests/test_multi_watcher.py`
+  alone; pairing it with `test_anchor_ops*`, `test_watch*`, `test_worktree*`, `test_plan_lease*`
+  does not reproduce it. Failing assertion (line ~321): `review-needed/p1.md` absent after
+  `watch --watch-cycles 1` with a foreign `index.lock`. Likely order-dependent shared state
+  (module-level lock/identity state, env, or cwd) set by an earlier test file — bisect the 37
+  files sorted before it.
+- Merging also needs `dev` merged in first: `CHANGELOG.md` conflicts (both sides add under
+  Unreleased/Fixed — keep all bullets).
+- Edge-case findings (non-blocking) are filed as draft `multi-watcher-followups`.
+
+Next: fix the order-dependent failure on this branch, merge `dev` in, re-run the full suite, then `/review multi-watcher-safety` again.
