@@ -31,6 +31,7 @@ import argparse
 import ast
 import json
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -55,7 +56,11 @@ from apply_executor_diff import (
     reply_has_applyable,
     save_rejected_patch,
 )
-from commit_prep import PARTIAL_COMMIT_PREFIX, PARTIAL_RUN_EXIT
+from commit_prep import (
+    PARTIAL_COMMIT_PREFIX,
+    PARTIAL_RUN_EXIT,
+    UNVERIFIED_RUN_EXIT,
+)
 from fleet_metrics import (
     DEFAULT_FOOTER_MAX_LINES,
     FIT_TIER_LADDER,
@@ -77,6 +82,7 @@ from handoff import (
     looks_like_handoff,
     parse_handoff,
 )
+from plan_parse import step_verify_cells, verify_commands
 from roles import CRITIC, EXECUTOR, PLANNER, RoleCapabilities, check_role_writes
 from router import fleet_summary_block
 from scope_gate import (
@@ -92,6 +98,8 @@ MAX_ATTEMPTS = 2  # Anchor stop condition: two failures → escalate/hold, never
 ROLE_VIOLATION_EXIT = 4
 FAILED_NOOP_EXIT = 2
 HARD_STOP_STATUSES = frozenset({"failed-scope", "failed-role"})
+# The step's edit landed, whether or not its check could be run.
+APPLIED_STATUSES = frozenset({"ok", "unverified"})
 
 BUDGET_CHARS_PER_TOKEN = 4  # matches prompt_tuner's conservative estimate
 
@@ -224,6 +232,71 @@ def run_cmd(cmd: str) -> tuple[bool, str]:
     p = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=1800)
     out = (p.stdout + p.stderr)[-4000:]
     return p.returncode == 0, out
+
+
+VERIFY_TIMEOUT_SECONDS = 600
+VERIFY_OUTPUT_CHARS = 1500
+_SKIP_DIRS = frozenset({".git", "var", "node_modules", ".venv"})
+
+
+def _find_script(tree: Path, name: str) -> Path | None:
+    """``name`` in the worktree, or the only file with that bare name."""
+    direct = tree / name
+    if direct.is_file():
+        return direct
+    if "/" in name:
+        return None
+    hits = [
+        p for p in tree.rglob(name)
+        if p.is_file() and not _SKIP_DIRS & set(p.relative_to(tree).parts[:-1])
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
+def run_step_check(cell: str, tree: Path | str | None) -> dict:
+    """Run one step's "Verify by" cell in the worktree.
+
+    ``status`` is ``passed``, ``failed`` or ``unverified``; ``log`` says what ran.
+    """
+    commands, why = verify_commands(cell)
+    if tree is None:
+        commands, why = [], "no worktree to run it in"
+    if not commands:
+        return {"status": "unverified", "cell": cell, "log": why}
+    root = Path(tree).resolve()
+    log: list[str] = []
+    for argv in commands:
+        shown = " ".join(argv)
+        head, rest = argv[0], argv[1:]
+        if head.endswith((".py", ".sh")):
+            script = _find_script(root, head)
+            if script is None:
+                log.append(f"$ {shown}\nscript not found (or ambiguous) in the worktree")
+                return {"status": "failed", "cell": cell, "log": "\n".join(log)}
+            runner = sys.executable if head.endswith(".py") else "bash"
+            run = [runner, str(script), *rest]
+        elif head in ("python", "python3"):
+            run = [sys.executable, *rest]
+        elif shutil.which(head) is None:
+            return {"status": "unverified", "cell": cell, "log": f"{head} is not installed"}
+        else:
+            run = argv
+        try:
+            p = subprocess.run(
+                run, cwd=root, capture_output=True, text=True, errors="replace",
+                timeout=VERIFY_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
+            )
+        except subprocess.TimeoutExpired:
+            log.append(f"$ {shown}\ntimed out after {VERIFY_TIMEOUT_SECONDS}s")
+            return {"status": "failed", "cell": cell, "log": "\n".join(log)}
+        except OSError as exc:
+            log.append(f"$ {shown}\ncould not start: {exc}")
+            return {"status": "failed", "cell": cell, "log": "\n".join(log)}
+        tail = (p.stdout + p.stderr)[-VERIFY_OUTPUT_CHARS:]
+        log.append(f"$ {shown}\nexit {p.returncode}\n{tail}")
+        if p.returncode != 0:
+            return {"status": "failed", "cell": cell, "log": "\n".join(log)}
+    return {"status": "passed", "cell": cell, "log": "\n".join(log)}
 
 
 # --- harness-enforced stop condition (mythos-core rule 6, mirrored harness-side) --
@@ -1261,7 +1334,8 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                  worktree: Path | None = None,
                  retry_note: str = "",
                  step: int = 1,
-                 effort: str | None = None) -> dict:
+                 effort: str | None = None,
+                 check: str | None = None) -> dict:
     effort = effort or task_effort(task, plan)
     if task_touches_denied_plans(task) and not insist:
         msg = (
@@ -1280,6 +1354,7 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
     last_ep = None
     last_out: str | None = None
     recorded = False
+    check_failure: dict | None = None
     tid = task_id_for(task, slug=task_slug)
     fit_tiers = available_fit_tiers(fleet)
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -1587,6 +1662,7 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                         "output": relay_text(out)}
             scope_label = "pass"
 
+        verify_exit: int | None = None
         if verify_cmd:
             ok, log = run_cmd(verify_cmd)
             if not ok:
@@ -1601,24 +1677,46 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                     )
                     recorded = True
                 continue
-            _ledger_outcome(
-                task=task, out=relay_text(out), ep=ep, verify_exit=0,
-                scope_verdict=scope_label, metrics_ledger=metrics_ledger, sink=outcome_sink,
-                task_slug=task_slug,
-            )
-            recorded = True
-            return {"task": task, "status": "ok", "attempts": attempt, "output": relay_text(out)}
+            verify_exit = 0
 
-        # No verify command: still record claim vs unknown actual (exit None).
+        status = "ok"
+        checked: dict | None = None
+        if check is not None:
+            checked = run_step_check(check, tree)
+            if checked["status"] == "failed":
+                print(f"[verify] step {step} failed", file=sys.stderr)
+                check_failure = checked
+                history.append(f"VERIFY: this step's check failed.\n{checked['log']}")
+                if attempt >= MAX_ATTEMPTS:
+                    _ledger_outcome(
+                        task=task, out=relay_text(out), ep=ep, verify_exit=1,
+                        scope_verdict=scope_label, metrics_ledger=metrics_ledger,
+                        sink=outcome_sink, task_slug=task_slug,
+                    )
+                    recorded = True
+                continue
+            check_failure = None
+            if checked["status"] == "passed":
+                verify_exit = 0
+            else:
+                status = "unverified"
+                print(f"[verify] step {step} unverified: {checked['log']}", file=sys.stderr)
+
+        # With nothing run, record claim vs unknown actual (exit None).
         _ledger_outcome(
-            task=task, out=relay_text(out), ep=ep, verify_exit=None,
+            task=task, out=relay_text(out), ep=ep, verify_exit=verify_exit,
             scope_verdict=scope_label, metrics_ledger=metrics_ledger, sink=outcome_sink,
             task_slug=task_slug,
         )
         recorded = True
-        return {"task": task, "status": "ok", "attempts": attempt, "output": relay_text(out)}
+        result = {"task": task, "status": status, "attempts": attempt, "output": relay_text(out)}
+        if checked is not None:
+            result["verify"] = checked
+        return result
 
-    if any(h.startswith("NOOP:") for h in history):
+    if check_failure is not None:
+        status = "hold" if hold_on_fail else "failed-verify"
+    elif any(h.startswith("NOOP:") for h in history):
         status = "failed-noop"
     elif hold_on_fail:
         status = "hold"
@@ -1631,7 +1729,10 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
             scope_verdict=None, metrics_ledger=metrics_ledger, sink=outcome_sink,
             task_slug=task_slug,
         )
-    return {"task": task, "status": status, "attempts": attempt, "history": history}
+    result = {"task": task, "status": status, "attempts": attempt, "history": history}
+    if check_failure is not None:
+        result["verify"] = check_failure
+    return result
 
 
 def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
@@ -1645,7 +1746,8 @@ def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: s
                                transcript_root: Path | None = None,
                                worktree: Path | None = None,
                                retry_note: str = "",
-                               step: int = 1) -> dict:
+                               step: int = 1,
+                               check: str | None = None) -> dict:
     """Run one task, respawning fresh contexts from handoffs up to the cap.
 
     Each continuation is a *new* context seeded with the handoff — never a longer
@@ -1671,6 +1773,7 @@ def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: s
             metrics_ledger=metrics_ledger, task_slug=task_slug,
             outcome_sink=outcome_sink, transcript_root=transcript_root,
             worktree=worktree, retry_note=retry_note, step=step, effort=effort,
+            check=check,
         )
         if result["status"] != "handoff":
             if windows:
@@ -1776,8 +1879,11 @@ def executor_try_order(
 def review(goal: str, plan: str, results: list[dict], fleet: Fleet) -> str:
     ep = fleet.pick("critic")
     print(f"[review] {ep.name}", file=sys.stderr)
-    summary = "\n\n".join(f"### {r['task']}\nstatus={r['status']}\n{r.get('output', '')[:2000]}"
-                          for r in results)
+    summary = "\n\n".join(
+        f"### {r['task']}\nstatus={r['status']}\n{r.get('output', '')[:2000]}"
+        + (f"\nVERIFY ({r['verify']['status']}):\n{r['verify']['log'][-VERIFY_OUTPUT_CHARS:]}"
+           if r.get("verify") else "")
+        for r in results)
     return ep.chat(
         [{"role": "system", "content": load_prompt("anchor/system-prompts/mythos-core.md")
           + "\nYou are the critic. Review only; do not fix. Use the review template."},
@@ -1962,6 +2068,11 @@ def main() -> None:
         print(f"\n{ok}/{len(results)} tasks ok → {args.out}\n\n{verdict}")
         return
 
+    # Only a plan file's checks are run; a planner's own table is model output.
+    checks = step_verify_cells(plan) if args.plan_file else []
+    if len(checks) != len(tasks):
+        checks = [None] * len(tasks)
+
     scope = None
     spec_deny: tuple[str, ...] = ()
     if args.scope_spec:
@@ -1991,7 +2102,7 @@ def main() -> None:
                 outcome_sink=outcome_sink, max_respawns=args.max_respawns, events=events,
                 transcript_root=transcript_root, worktree=root,
                 retry_note=NO_TOOLS_RETRY_NOTE if args.no_tools_retry else "",
-                step=step,
+                step=step, check=checks[step - 1],
             )
             if r.get("status") == "human-report":
                 report_path = write_human_report(
@@ -2044,8 +2155,7 @@ def main() -> None:
         )
         log_event(events, "executor-try", endpoint=names, index=i + 1)
         results = run_executor_pass(picks, results)
-        ok_here = sum(r["status"] == "ok" for r in results)
-        if ok_here:
+        if any(r["status"] in APPLIED_STATUSES for r in results):
             break
         if any(r.get("status") in HARD_STOP_STATUSES for r in results):
             print(
@@ -2062,7 +2172,8 @@ def main() -> None:
             )
 
     ok = sum(r["status"] == "ok" for r in results)
-    if ok == 0:
+    applied = any(r["status"] in APPLIED_STATUSES for r in results)
+    if not applied:
         statuses = ", ".join(f"{r.get('status')}" for r in results) or "(no tasks)"
         verdict = f"critic skipped: 0/{len(results)} tasks ok; statuses: {statuses}"
         log_event(events, "role-transition", role_from="executor", role_to="critic",
@@ -2087,6 +2198,14 @@ def main() -> None:
     if any(r.get("status") == "refused-fit" for r in results):
         sys.exit(2)
     not_ok = [r for r in results if r.get("status") != "ok"]
+    if not_ok and all(r.get("status") == "unverified" for r in not_ok):
+        steps = ", ".join(str(i) for i, r in enumerate(results, 1) if r["status"] != "ok")
+        print(
+            f"\nstep(s) {steps} unverified: check them by hand; "
+            "the plan's Steps are not all done",
+            file=sys.stderr,
+        )
+        sys.exit(UNVERIFIED_RUN_EXIT)
     if not_ok:
         statuses = ", ".join(str(r.get("status")) for r in not_ok)
         print(
@@ -2096,7 +2215,7 @@ def main() -> None:
         )
         # Out-of-scope or out-of-role edits must not be committed as partial work.
         unsafe = any(r.get("status") in ("failed-scope", "failed-role") for r in not_ok)
-        partial = len(not_ok) < len(results) and not unsafe
+        partial = applied and not unsafe
         sys.exit(PARTIAL_RUN_EXIT if partial else FAILED_NOOP_EXIT)
 
 

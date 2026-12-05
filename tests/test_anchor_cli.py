@@ -514,6 +514,22 @@ def test_work_run_interactive_exit_2_stays_in_progress(project, monkeypatch):
     assert "bugs/cli-fail-work-f1.local.md" in doc
 
 
+def test_work_run_unverified_stays_in_progress_without_incident(project, monkeypatch):
+    import work_once
+
+    monkeypatch.setattr(work_once, "run_orchestrate", lambda *a, **k: 6)
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run"],
+        interactive=True,
+    )
+    assert code == 3
+    assert (project / ".plans" / "in-progress" / "f1.md").is_file()
+    assert "anchor work --finish f1" in doc
+    assert not (project / ".plans" / "bugs" / "cli-fail-work-f1.local.md").exists()
+
+
 def test_work_run_format_noop_resumes_until_ok(project, monkeypatch, tmp_path):
     import work_once
 

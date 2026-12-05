@@ -1149,21 +1149,27 @@ def _one_claim(root: Path, plans_root: Path, worker, args) -> tuple[int, int]:
             extra,
             resume=resume_enabled(bool(getattr(args, "no_resume", False))),
         )
-        from commit_prep import PARTIAL_RUN_EXIT, after_partial_run, after_run_success
+        from commit_prep import (
+            PARTIAL_RUN_EXIT,
+            UNVERIFIED_RUN_EXIT,
+            after_partial_run,
+            after_run_success,
+        )
 
+        kept_work = (PARTIAL_RUN_EXIT, UNVERIFIED_RUN_EXIT)
         wt = worktree_path
         if wt is None and "--worktree" in extra:
             i = extra.index("--worktree")
             if i + 1 < len(extra):
                 wt = Path(extra[i + 1])
         if code != 0:
-            if code != PARTIAL_RUN_EXIT:  # a partial run is resumable, not a failure
+            if code not in kept_work:  # kept work is resumable, not a failure
                 _file_run_incident(
                     plans_root, _plan_rel(plans_root, plan_path), plan_path,
                     error=f"orchestrate.py exited {code}; plan stays in in-progress/",
                     extra=f"orchestrate_exit={code}",
                 )
-            if code == PARTIAL_RUN_EXIT:
+            if code in kept_work:
                 kept = after_partial_run(
                     wt,
                     slug,
@@ -1176,7 +1182,7 @@ def _one_claim(root: Path, plans_root: Path, worker, args) -> tuple[int, int]:
                 f"(release with --release or wait for TTL)",
                 file=sys.stderr,
             )
-            return (2 if code == PARTIAL_RUN_EXIT else code), 1
+            return (2 if code in kept_work else code), 1
         prep = after_run_success(
             wt,
             slug,

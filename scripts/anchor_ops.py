@@ -837,13 +837,37 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
             resume=resume_enabled(bool(params.no_resume)),
         )
         res.data["orchestrate_exit"] = code
-        from commit_prep import PARTIAL_RUN_EXIT, after_partial_run, after_run_success
+        from commit_prep import (
+            PARTIAL_RUN_EXIT,
+            UNVERIFIED_RUN_EXIT,
+            after_partial_run,
+            after_run_success,
+        )
 
         wt = None
         if "--worktree" in extra:
             i = extra.index("--worktree")
             if i + 1 < len(extra):
                 wt = Path(extra[i + 1])
+        if code == UNVERIFIED_RUN_EXIT:
+            res.notes.append(
+                after_partial_run(wt, slug, dest, no_commit=params.no_commit)
+            )
+            # Not a failure (no incident plan): a person has to judge those steps.
+            res.exit_code = EXIT_NEEDS_OPERATOR
+            res.error = (
+                "some steps are unverified (their Verify by could not be run); "
+                "plan stays in in-progress/"
+            )
+            res.need(
+                "review",
+                NEEDS_OPERATOR,
+                next_command(
+                    f"anchor work --finish {slug}",
+                    f"park {title} once you have checked those steps by hand",
+                ),
+            )
+            return res
         if code != 0:
             if code == PARTIAL_RUN_EXIT:
                 res.notes.append(

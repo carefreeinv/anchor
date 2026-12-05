@@ -512,6 +512,7 @@ class SideEffectEndpoint:
         self.quirks: dict = {}  # real Endpoint always has one; budget gate reads it
 
     def chat(self, messages, **kwargs):
+        self.last_messages = messages
         self.calls = getattr(self, "calls", 0) + 1
         side_effect, reply = self.replies.pop(0)
         if side_effect:
@@ -2533,3 +2534,89 @@ def test_main_no_failover_ignores_a_list_with_no_usable_executor(
     _run_main(monkeypatch, git_repo, fleet, extra_args=["--no-failover"])
     orchestrate.main()
     assert (first.calls, second.calls) == (2, 0)
+
+
+# --- per-step "Verify by" -----------------------------------------------------
+
+ROOF_CELL = (
+    "`make_roof_target.py --category 7 --id TEST0001 --out /tmp/t.svg` "
+    "exits 0 and prints sizes"
+)
+
+
+def _steps_plan(cell: str) -> str:
+    return (
+        "# Plan: greet\n\n## Goal\ng\n\n## Steps\n"
+        "| # | Task | Touches | Verify by | Route to |\n"
+        "|---|------|---------|-----------|----------|\n"
+        f"| 1 | edit the readme | `README` | {cell} | mid |\n\n"
+        "## Done when\n- done\n"
+    )
+
+
+def _run_steps(monkeypatch, git_repo, tmp_path, cell, replies):
+    import json
+
+    import orchestrate
+
+    plan = tmp_path / "greet.md"
+    plan.write_text(_steps_plan(cell), encoding="utf-8")
+    fleet = SideEffectFleet(replies)
+    out = _run_main(monkeypatch, git_repo, fleet, ("--plan-file", str(plan)))
+    code = 0
+    try:
+        orchestrate.main()
+    except SystemExit as exc:
+        code = exc.code
+    return code, json.loads(out.read_text(encoding="utf-8")), fleet
+
+
+def _readme(git_repo, text):
+    return lambda: (git_repo / "README").write_text(text, encoding="utf-8")
+
+
+def test_step_with_a_failing_verify_by_is_not_ok(git_repo, tmp_path, monkeypatch):
+    script = git_repo / "scripts" / "make_roof_target.py"
+    script.parent.mkdir()
+    script.write_text("import sys\nsys.exit('mode alphanumeric is not applicable')\n")
+    replies = [(_readme(git_repo, f"v{i}\n"), GOOD_OUTPUT) for i in range(6)]
+    code, run, _ = _run_steps(monkeypatch, git_repo, tmp_path, ROOF_CELL, replies)
+    assert code != 0
+    assert run["results"][0]["status"] == "failed-verify"
+
+
+def test_failing_check_output_reaches_the_retry_prompt(git_repo, tmp_path, monkeypatch):
+    (git_repo / "check.py").write_text("import sys\nsys.exit('BOOM-MARK ' + 'x' * 9000)\n")
+    replies = [(_readme(git_repo, f"v{i}\n"), GOOD_OUTPUT) for i in range(6)]
+    _, run, fleet = _run_steps(monkeypatch, git_repo, tmp_path, "`python check.py` passes", replies)
+    prompt = fleet.ep.last_messages[1]["content"]
+    assert "this step's check failed" in prompt
+    assert "exit 1" in prompt
+    assert prompt.count("x") < 4000
+    assert run["results"][0]["verify"]["status"] == "failed"
+
+
+def test_passing_check_runs_in_the_worktree(git_repo, tmp_path, monkeypatch):
+    (git_repo / "check.py").write_text("open('README').read()\nprint('CHECKED')\n")
+    replies = [(_readme(git_repo, "v\n"), GOOD_OUTPUT), (None, "review: ok")]
+    code, run, fleet = _run_steps(monkeypatch, git_repo, tmp_path, "`python check.py` passes", replies)
+    assert code == 0
+    assert run["results"][0]["status"] == "ok"
+    assert "CHECKED" in fleet.ep.last_messages[1]["content"]  # the critic sees it
+
+
+def test_prose_check_is_unverified_not_ok(git_repo, tmp_path, monkeypatch):
+    replies = [(_readme(git_repo, "v\n"), GOOD_OUTPUT), (None, "review: ok")]
+    code, run, _ = _run_steps(monkeypatch, git_repo, tmp_path, "entry present", replies)
+    assert code == 6
+    assert run["results"][0]["status"] == "unverified"
+    assert "1 tasks ok" not in run["review"]
+
+
+def test_step_check_timeout_is_a_failure(git_repo, monkeypatch):
+    import orchestrate
+
+    (git_repo / "slow.py").write_text("import time\ntime.sleep(30)\n")
+    monkeypatch.setattr(orchestrate, "VERIFY_TIMEOUT_SECONDS", 0.2)
+    result = orchestrate.run_step_check("`python slow.py`", git_repo)
+    assert result["status"] == "failed" and "timed out" in result["log"]

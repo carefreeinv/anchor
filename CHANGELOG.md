@@ -8,6 +8,8 @@ Newest first.
 
 ### Fixed
 
+- **`anchor work` now runs each step's "Verify by" check.** Before, a step was `ok` once its edit applied unless `--verify` was passed. `orchestrate.py --plan-file` now runs the backticked commands in each step's `Verify by` cell in the worktree (no shell, 10-minute limit): a failure is retried with the output and ends as `failed-verify`; a prose or otherwise unrunnable check is `unverified`. A run left with unverified steps exits `6` (`anchor work` then exits `3`), and the plan stays in `in-progress/` until you check them and run `anchor work --finish <slug>`. Because many plans have prose checks, expect fewer runs to finish on their own. These commands come from the plan file and execute on your machine.
+
 - **A plan slug in two lanes is now reported and not claimed.** `anchor plans` and `anchor work --list` add a note such as `foo in features/ and review-needed/: keep one`, `anchor work` refuses that slug when named and skips it on a bare pick, and `scripts/check_plans.py` fails on it. Remove the stale copy to work the plan. Dated completion names (`completed/YYYY-MM-DD-<slug>.md`) are not counted.
 
 ## [0.5.0] - 2026-12-02
