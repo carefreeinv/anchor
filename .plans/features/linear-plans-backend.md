@@ -1,7 +1,7 @@
 # Plan: Linear as plans backend (optional instead of `.plans/`)
 
 - **Value:** high
-- **Priority:** P2
+- **Priority:** P3
 - **Slug:** linear-plans-backend
 - **Preferred models:** mid, reasoner, Claude Sonnet 5, Grok 4.5
 - **Depends on:** none
