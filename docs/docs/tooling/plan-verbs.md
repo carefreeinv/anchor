@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ 7120cd910804082143a8ba52e1237255fd3d8c87 -->
+<!-- synced-from: anchor/cli.md @ c5b53ced937340b0fbe6474a3a8b0b178845da7c -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -63,14 +63,18 @@ Every other non-verb invocation is the scaffolder, including `anchor <dir>`
 (compat). A project directory that happens to be named `plans`, `work`,
 `review`, `draft`, or `init` is scaffolded as `./work` / `./init`. `anchor --help`
 is the scaffolder; verb help is `anchor work --help` (etc.). Empty `anchor`
-inside a project (a `.plans/` tree or an Anchor manifest in the current folder
-or the nearest parent that has one; a marker in your home folder counts only
-when you run it there) prints one line — already set up for Anchor, with the
-next commands — and exits 0. Outside a project on a terminal it asks
-`Initialize it now? [y/N]`: yes runs the `anchor init` flow; no, an empty reply,
-end-of-input or Ctrl-C (exit 130) writes nothing. Without a terminal it never prompts or writes:
-it names `anchor init` and exits 2. A verb plus a
-scaffolder-only flag (`--platform`, `--fleet`, …) still exits 2 and prints
+inside a project prints one line — already set up for Anchor, with the next
+commands — and exits 0. A project is a `.plans/` tree or an Anchor manifest in
+the current folder or the nearest parent that has one, never above the current
+git repository's root (when git cannot name that root, the search is not bounded
+by it). A marker in your home folder counts only when you run `anchor` there. A
+linked git worktree with an empty or missing `.plans/` reports its primary
+checkout when that checkout's `.plans/` holds plans (a primary with only an
+untracked manifest is not found from such a worktree). Outside a project on a
+terminal it asks `Initialize it now? [y/N]`: yes runs the `anchor init` flow; no,
+an empty reply, end-of-input or Ctrl-C (exit 130) writes nothing. Without a
+terminal it never prompts or writes: it names `anchor init` and exits 2. A verb
+plus a scaffolder-only flag (`--platform`, `--fleet`, …) still exits 2 and prints
 ``did you mean `anchor ./work …` to scaffold the directory?``.
 
 `--delegate` / `--endpoint` read an endpoints YAML (`--registry`, default

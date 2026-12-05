@@ -1743,12 +1743,31 @@ def main(argv: list[str] | None = None) -> None:
     scaffold_main(argv)
 
 
+def _git_toplevel(path: Path) -> Path | None:
+    """Root of the git working tree containing ``path``, or None outside git."""
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = r.stdout.strip()
+    return Path(out).resolve() if r.returncode == 0 and out else None
+
+
 def anchor_project_root(start: Path) -> Path | None:
     """Nearest ancestor of ``start`` set up for Anchor: a ``.plans/`` tree or a manifest.
 
-    Both markers are checked at every level, so the deeper one wins. A marker
+    Both markers are checked at every level, so the deeper one wins. Inside a
+    git repository the search stops at the repository root: a marker above it
+    belongs to another project. When git cannot name the root (not installed,
+    timed out, run inside ``.git/``) the search is not bounded by it. A marker
     in ``$HOME`` counts only when ``start`` is ``$HOME`` itself, so a stray
-    ``~/.plans/`` or manifest does not claim every folder below it.
+    ``~/.plans/`` or manifest does not claim every folder below it. A linked
+    worktree whose ``.plans/`` is empty, or missing, binds to its primary
+    checkout when the primary's ``.plans/`` holds plans; a primary with only an
+    untracked manifest is not found from such a worktree.
     """
     import plan_store
 
@@ -1761,20 +1780,23 @@ def anchor_project_root(start: Path) -> Path | None:
     except (OSError, RuntimeError):
         home = None
     below_home = home is not None and cur != home
+    top = _git_toplevel(cur)
+    primary = (
+        plan_store.linked_worktree_primary_with_plans(top) if top is not None else None
+    )
     for candidate in (cur, *cur.parents):
         if below_home and candidate == home:
             break
         if find_manifest_path(candidate) is not None:
             return candidate
-        if plan_store.looks_like_plans_tree(candidate / plan_store.PLANS_DIRNAME):
-            # discover_project_root maps a linked worktree's skeleton .plans/
-            # to its primary checkout; keep that mapping.
-            return plan_store.discover_project_root(candidate) or candidate
-    # A linked git worktree with no .plans/ of its own binds to its primary.
-    found = plan_store.discover_project_root(cur)
-    if found is None or (below_home and found == home):
-        return None
-    return found
+        plans = candidate / plan_store.PLANS_DIRNAME
+        if plan_store.looks_like_plans_tree(plans):
+            if not plan_store.plans_tree_has_plan_files(plans):
+                return primary or candidate
+            return candidate
+        if candidate == top:
+            break
+    return primary
 
 
 def _bare_anchor() -> None:

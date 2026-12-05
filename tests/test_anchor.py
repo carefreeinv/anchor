@@ -123,6 +123,112 @@ def test_bare_anchor_ignores_stray_home_marker(tmp_path, monkeypatch, capsys, ma
     assert f"already set up for Anchor at {home.resolve()}" in capsys.readouterr().out
 
 
+def _git_init(path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+
+
+@pytest.mark.parametrize("marker", ["manifest", "plans"])
+def test_bare_anchor_stops_at_git_repo_root(tmp_path, monkeypatch, capsys, marker):
+    # Anchor project folder (not a git repo) holding a separate, unset-up repo.
+    if marker == "manifest":
+        (tmp_path / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    else:
+        (tmp_path / ".plans" / "features").mkdir(parents=True)
+    repo = tmp_path / "biz" / "device"
+    (repo / "docs").mkdir(parents=True)
+    _git_init(repo)
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    for cwd in (repo, repo / "docs"):
+        monkeypatch.chdir(cwd)
+        with pytest.raises(SystemExit) as ei:
+            anchor.main([])
+        assert ei.value.code == 2
+        captured = capsys.readouterr()
+        assert "already set up" not in captured.out
+        assert "anchor init" in captured.err
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+         *args],
+        check=True, capture_output=True,
+    )
+
+
+def _primary_repo(path: Path, *, tracked: list[str], untracked: list[str]) -> Path:
+    """A git repo with ``tracked`` files committed and ``untracked`` files on disk."""
+    path.mkdir(parents=True)
+    _git_init(path)
+    (path / "README.md").write_text("x\n", encoding="utf-8")
+    for rel in [*tracked, *untracked]:
+        f = path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("# Plan: x\n", encoding="utf-8")
+    _git(path, "add", "README.md", *tracked)
+    _git(path, "commit", "-q", "-m", "init")
+    return path
+
+
+def test_bare_anchor_worktree_with_skeleton_plans_binds_to_primary(
+    tmp_path, monkeypatch, capsys,
+):
+    primary = _primary_repo(
+        tmp_path / "app",
+        tracked=[".plans/features/.gitkeep"],
+        untracked=[".plans/features/p.local.md"],
+    )
+    wt = tmp_path / "wt-a"
+    _git(primary, "worktree", "add", "-q", str(wt))
+    assert (wt / ".plans" / "features").is_dir()
+    monkeypatch.chdir(wt)
+    _tty(monkeypatch, False)
+    anchor.main([])
+    assert f"already set up for Anchor at {primary.resolve()} " in capsys.readouterr().out
+
+
+def test_bare_anchor_worktree_without_plans_binds_to_primary(
+    tmp_path, monkeypatch, capsys,
+):
+    primary = _primary_repo(
+        tmp_path / "app", tracked=[], untracked=[".plans/features/p.md"],
+    )
+    wt = tmp_path / "wt-b"
+    _git(primary, "worktree", "add", "-q", str(wt))
+    (wt / "src").mkdir()
+    assert not (wt / ".plans").exists()
+    monkeypatch.chdir(wt / "src")
+    _tty(monkeypatch, False)
+    anchor.main([])
+    assert f"already set up for Anchor at {primary.resolve()} " in capsys.readouterr().out
+
+
+def test_bare_anchor_nested_worktree_with_tracked_plan_reports_itself(
+    tmp_path, monkeypatch, capsys,
+):
+    primary = _primary_repo(
+        tmp_path / "app", tracked=[".plans/features/p.md"], untracked=[],
+    )
+    wt = primary / "var" / "worktrees" / "x"
+    _git(primary, "worktree", "add", "-q", str(wt))
+    monkeypatch.chdir(wt)
+    _tty(monkeypatch, False)
+    anchor.main([])
+    assert f"already set up for Anchor at {wt.resolve()} " in capsys.readouterr().out
+
+
+def test_bare_anchor_marker_inside_git_repo_still_found(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "app"
+    (repo / ".plans" / "features").mkdir(parents=True)
+    (repo / "src" / "deep").mkdir(parents=True)
+    _git_init(repo)
+    monkeypatch.chdir(repo / "src" / "deep")
+    _tty(monkeypatch, False)
+    anchor.main([])
+    assert f"already set up for Anchor at {repo.resolve()} " in capsys.readouterr().out
+
+
 def test_bare_anchor_stdout_piped_never_prompts(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
