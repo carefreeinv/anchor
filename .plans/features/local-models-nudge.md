@@ -324,3 +324,14 @@ the critic re-ran the guard test with the `scripts/anchor.py` line removed and i
 fails, and `config.md` forbids naming flags `./config.sh --help` does not report.
 The `--nudge` mode was judged a good call: it keeps the C4 ladder and the opt-out in
 one tested place instead of prose the calling model must re-derive.
+
+## Review notes (2026-12-05 — /review Needs Work, no merge)
+
+- `feature/local-models-nudge` is still at `5b26f0d`, the commit the 2026-08-07 critic returned
+  REVISE on. None of findings 1–5 above has been addressed; they stand as written.
+- **First:** rebase (or merge `dev` into) the branch. It is 330 commits behind `dev` and the merge
+  conflicts. Re-check findings 1–5 against current `dev`, because `scripts/anchor.py`,
+  `FLEET_FILES` and the scaffolder have changed since August.
+- Then fix 1–5 in the order given, run `/commit-prep` (`pytest -q tests`, `ruff check .`,
+  `check_docs_sync.py`), and return to `review-needed/`.
+- Do not move this plan back to `review-needed/` without new commits on the branch.
