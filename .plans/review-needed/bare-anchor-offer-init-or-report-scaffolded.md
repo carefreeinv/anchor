@@ -19,13 +19,13 @@
 
 ## Progress
 
-- [ ] Step 1: Pin today's bare-`anchor` behavior and its docs
-- [ ] Step 2: Detect project state (scaffolded / has `.plans/` only / neither)
-- [ ] Step 3: Not scaffolded + TTY → ask to initialize; yes runs the `anchor init` flow
-- [ ] Step 4: Already scaffolded → "already set up" message, exit 0
-- [ ] Step 5: Non-TTY behavior stays script-safe
-- [ ] Step 6: Docs + CHANGELOG
-- [ ] Done when holds
+- [x] Step 1: Pin today's bare-`anchor` behavior and its docs
+- [x] Step 2: Detect project state (scaffolded / has `.plans/` only / neither)
+- [x] Step 3: Not scaffolded + TTY → ask to initialize; yes runs the `anchor init` flow
+- [x] Step 4: Already scaffolded → "already set up" message, exit 0
+- [x] Step 5: Non-TTY behavior stays script-safe
+- [x] Step 6: Docs + CHANGELOG
+- [x] Done when holds
 
 ## Goal
 
