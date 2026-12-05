@@ -14,11 +14,11 @@
 - `scripts/local_models_autowire.py: _ensure_project_var_gitignored()`, `write_conventions_note()` — lazy `import anchor`, which is not shipped
 
 ## Progress
-- [ ] Step 1: Failing test for the import closure of shipped scripts
-- [ ] Step 2: Ship `fleet_metrics.py`
-- [ ] Step 3: Resolve the other unshipped imports the test reports
-- [ ] Step 4: Verify on a fresh scaffold and an upgrade
-- [ ] Done when holds
+- [x] Step 1: Failing test for the import closure of shipped scripts
+- [x] Step 2: Ship `fleet_metrics.py`
+- [x] Step 3: Resolve the other unshipped imports the test reports
+- [x] Step 4: Verify on a fresh scaffold and an upgrade
+- [x] Done when holds
 
 ## Goal
 Every script that a `--fleet` scaffold ships can import its local dependencies in the consumer project.
@@ -65,3 +65,16 @@ Python; follow `.anchor/conventions.md` or this repo's `CLAUDE.md`. Tests run wi
 - `pytest tests/test_anchor.py` passes, including the new import-closure test.
 - In a fresh `--fleet` scaffold, `python3 .anchor/scripts/orchestrate.py --help` exits 0.
 - `CHANGELOG.md` records the fix.
+
+## Work notes (2026-12-04, /work parallel batch — Sonnet executor, verified by orchestrator)
+
+`feature/fleet-scaffold-missing-fleet-metrics` @ `706f40c` (3 files, +56).
+
+- Step 1: `test_shipped_scripts_import_only_shipped_scripts` (ast import closure incl. nested imports, explicit exception list with reasons); failed pre-fix naming `orchestrate -> fleet_metrics`, `anchor_client -> nvidia_build_probe`.
+- Steps 2–3: `fleet_metrics.py` and `nvidia_build_probe.py` added to `FLEET_FILES` (stdlib + `requests`, already shipped).
+- Step 3 exception: `local_models_autowire -> anchor` recorded as an explicit exception — `--write` still raises `ModuleNotFoundError: anchor` in consumers; fixing needs `ensure_var_gitignored`/`conventions_path` moved to a shared module (escalation trigger → separate plan).
+- Step 4: fresh `--fleet` scaffold `orchestrate.py --help` exits 0; `--upgrade` on a project missing the file applies 1 change; an identical unmanaged copy is not adopted ("Nothing to do").
+- Gates: pytest 1888 passed / 5 skipped; ruff clean; docs-sync OK; blog skipped (bug fix).
+
+Deferred: `local_models_autowire --write` in consumers; `--upgrade` never adopts identical unmanaged copies; import-closure test does not cover `mcp/`.
+
