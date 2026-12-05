@@ -8,6 +8,7 @@ Newest first.
 
 ### Fixed
 
+- **`--fleet` scaffolds now ship the modules their scripts import.** `fleet_metrics.py` and `nvidia_build_probe.py` were missing from `.anchor/scripts/`, so `orchestrate.py` failed on import with `ModuleNotFoundError: No module named 'fleet_metrics'` and the NVIDIA Build fallback in `anchor_client.py` was unavailable. Run `anchor --upgrade` to add them. A new test checks that every shipped script imports only shipped scripts. `local_models_autowire.py --write` still needs the `anchor` CLI module, which consumers do not receive; detection works without it.
 - **A plan slug in two lanes is now reported and not claimed.** `anchor plans` and `anchor work --list` add a note such as `foo in features/ and review-needed/: keep one`, `anchor work` refuses that slug when named and skips it on a bare pick, and `scripts/check_plans.py` fails on it. Remove the stale copy to work the plan. Dated completion names (`completed/YYYY-MM-DD-<slug>.md`) are not counted.
 
 ## [0.5.0] - 2026-12-02

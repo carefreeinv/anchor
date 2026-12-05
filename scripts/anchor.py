@@ -147,6 +147,8 @@ def conventions_path(project_dir: Path, *, for_write: bool = False) -> Path:
 # not collide with a project's own scripts/ or mcp/ trees.
 FLEET_FILES: list[str] = [
     "scripts/anchor_client.py",
+    "scripts/nvidia_build_probe.py",
+    "scripts/fleet_metrics.py",
     "scripts/orchestrate.py",
     "scripts/apply_executor_diff.py",
     "scripts/handoff.py",

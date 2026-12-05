@@ -865,6 +865,59 @@ def test_every_script_a_scaffolded_skill_names_is_shipped_to_consumers():
     )
 
 
+def _local_imports(path, local_modules):
+    """Top-level names under scripts/ that `path` imports, including imports
+    nested inside functions."""
+    import ast
+
+    found = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            found.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            found.add(node.module.split(".")[0])
+    return found & local_modules
+
+
+def test_shipped_scripts_import_only_shipped_scripts():
+    """A script shipped by `--fleet` must be able to import its sibling modules.
+
+    The skill-reference test above only checks scripts that skills *name*; it does
+    not follow imports between shipped scripts, so `orchestrate.py` shipped without
+    the `fleet_metrics` module it imports at top level and failed on import in
+    every consumer. Includes imports nested in functions.
+    """
+    from pathlib import Path
+
+    import anchor
+
+    scripts = Path(anchor.__file__).resolve().parent
+    shipped = {Path(f).stem for f in anchor.FLEET_FILES
+               if f.startswith("scripts/") and f.endswith(".py")}
+    on_disk = {p.stem for p in scripts.glob("*.py")}
+
+    # (importer, module) pairs that are deliberately not shipped, each with its reason.
+    allowed = {
+        # anchor.py is Anchor-only (see the skill-reference test). local_models_autowire
+        # lazily imports it for ensure_var_gitignored/conventions_path on its --write
+        # path only; detection (--detect/--help) works in a consumer. Reproduced in a
+        # fresh --fleet scaffold: the write helpers raise ModuleNotFoundError there.
+        # Fixing it means moving those helpers out of anchor.py into a shared module,
+        # which is out of scope for this fix; the write path is driven from the
+        # Anchor checkout (--anchor-root is the template source).
+        ("local_models_autowire", "anchor"),
+    }
+
+    missing = {}
+    for name in sorted(shipped):
+        gap = {m for m in _local_imports(scripts / f"{name}.py", on_disk)
+               if m not in shipped and m != name and (name, m) not in allowed}
+        if gap:
+            missing[name] = gap
+
+    assert not missing, f"FLEET_FILES scripts import modules FLEET_FILES does not ship: {missing}"
+
+
 # --- the plan-workflow verbs must not change the scaffolding invocation --------
 
 ANCHOR_PY = Path(anchor.__file__).resolve()
