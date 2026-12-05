@@ -14,10 +14,10 @@
 
 ## Progress
 
-- [ ] Step 1: Failing test for a nested git repo under an Anchor project
-- [ ] Step 2: Stop the upward search at the current git repository's root
-- [ ] Step 3: Docs + CHANGELOG
-- [ ] Done when holds
+- [x] Step 1: Failing test for a nested git repo under an Anchor project
+- [x] Step 2: Stop the upward search at the current git repository's root
+- [x] Step 3: Docs + CHANGELOG
+- [x] Done when holds
 
 ## Goal
 
@@ -55,6 +55,6 @@ even when a folder above the repository is an Anchor project.
 
 ## Done when
 
-- [ ] In a git repo nested under an Anchor project, bare `anchor` does not report the parent as set up
-- [ ] Markers inside the repo (root or subdir) still report the repo; linked worktrees still bind to their primary
-- [ ] Full suite, ruff, docs-sync green; docs and CHANGELOG describe the fix
+- [x] In a git repo nested under an Anchor project, bare `anchor` does not report the parent as set up
+- [x] Markers inside the repo (root or subdir) still report the repo; linked worktrees still bind to their primary
+- [x] Full suite, ruff, docs-sync green; docs and CHANGELOG describe the fix
