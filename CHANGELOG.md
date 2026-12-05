@@ -6,6 +6,16 @@ Newest first.
 
 ## [Unreleased]
 
+### Changed
+
+- **Bare `anchor` now says whether the folder is set up, and offers to set it up.** Inside a project (a `.plans/` tree or an Anchor manifest in the current folder or the nearest parent that has one) it prints one line, `already set up for Anchor at <root>`, with the next commands, and exits 0 instead of 2. Outside a project on a terminal it asks `Initialize it now? [y/N]`: yes runs the `anchor init` flow, and no, an empty reply, end-of-input or Ctrl-C writes nothing. A `.plans/` folder or manifest in your home folder counts only when you run `anchor` there, so a stray one does not mark every folder below it as set up. Without a terminal it still never prompts or writes, names `anchor init`, and exits 2. `anchor init`, verbs and flag-only invocations are unchanged.
+
+### Fixed
+
+- **`--fleet` scaffolds now ship the modules their scripts import.** `fleet_metrics.py` and `nvidia_build_probe.py` were missing from `.anchor/scripts/`, so `orchestrate.py` failed on import with `ModuleNotFoundError: No module named 'fleet_metrics'` and the NVIDIA Build fallback in `anchor_client.py` was unavailable. Run `anchor --upgrade` to add them. A new test checks that every shipped script imports only shipped scripts. `local_models_autowire.py --write` still needs the `anchor` CLI module, which consumers do not receive; detection works without it.
+- **`Depends on: none` is no longer overridden by the detail section.** A plan whose header says `none` now has no dependencies even when its `## Depends on (detail)` section lists coordination-only slugs, so `anchor work` and `plan_fit.py` no longer report it as `deps UNMET`. With no header, detail bullets still count. The plan template states that the header wins.
+- **A plan slug in two lanes is now reported and not claimed.** `anchor plans` and `anchor work --list` add a note such as `foo in features/ and review-needed/: keep one`, `anchor work` refuses that slug when named and skips it on a bare pick, and `scripts/check_plans.py` fails on it. Remove the stale copy to work the plan. Dated completion names (`completed/YYYY-MM-DD-<slug>.md`) are not counted.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

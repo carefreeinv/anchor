@@ -467,3 +467,18 @@ def test_leak_detector_catches_a_leak(tmp_path: Path, monkeypatch):
     hits = layout_leaks("scripts/bad.py")
     assert len(hits) == 3  # glob call, its "*.md", and ".local.md"
     assert all(re.search(r"bad\.py:4:", h) for h in hits)
+
+
+def test_duplicate_slugs_spans_lanes_only(tmp_path):
+    plans = tmp_path / ".plans"
+    for rel in (
+        "features/foo.local.md", "review-needed/foo.md",
+        "bugs/bar.md", "bugs/bar.local.md",
+        "features/old.md", "completed/2026-01-01-old.md",
+    ):
+        (plans / rel).parent.mkdir(parents=True, exist_ok=True)
+        (plans / rel).write_text("# Plan\n", encoding="utf-8")
+    assert list(plan_store.duplicate_slugs(plans)) == ["foo"]
+    assert plan_store.duplicate_notes(plans) == [
+        "foo in features/ and review-needed/: keep one"
+    ]

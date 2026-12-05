@@ -3844,3 +3844,31 @@ def test_delegate_asks_the_fleet_for_high_effort(tmp_path, monkeypatch, role):
         registry=str(registry), user="u", overlay_root=tmp_path,
     )
     assert asked == [(role, "high")]
+
+
+DUPLICATE_NOTE = "twice in features/ and review-needed/: keep one"
+
+
+def test_duplicate_slug_is_noted_by_both_lists(project):
+    write(project, "features", "twice")
+    write(project, "review-needed", "twice")
+    for argv in (["plans"], ["work", "--list"]):
+        _, doc = cli([*argv, "--root", str(project)])
+        assert DUPLICATE_NOTE in doc["notes"]
+
+
+def test_work_refuses_named_duplicate_slug(project):
+    write(project, "features", "twice")
+    write(project, "review-needed", "twice")
+    code, doc = cli(["work", "twice", "--no-run", "--root", str(project), "--agent-id", "a1"])
+    assert code == 2 and DUPLICATE_NOTE in doc["error"]
+    assert (project / ".plans" / "features" / "twice.md").is_file()
+
+
+def test_bare_work_skips_duplicate_slug(project):
+    write(project, "bugs", "twice", priority="P1")
+    write(project, "review-needed", "twice")
+    write(project, "features", "single", priority="P3")
+    code, doc = cli(["work", "--no-run", "--root", str(project), "--agent-id", "a1"])
+    assert code == 0 and doc["result"]["plan"] == "in-progress/single.md"
+    assert (project / ".plans" / "bugs" / "twice.md").is_file()

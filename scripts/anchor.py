@@ -147,6 +147,8 @@ def conventions_path(project_dir: Path, *, for_write: bool = False) -> Path:
 # not collide with a project's own scripts/ or mcp/ trees.
 FLEET_FILES: list[str] = [
     "scripts/anchor_client.py",
+    "scripts/nvidia_build_probe.py",
+    "scripts/fleet_metrics.py",
     "scripts/orchestrate.py",
     "scripts/apply_executor_diff.py",
     "scripts/handoff.py",
@@ -1734,9 +1736,74 @@ def main(argv: list[str] | None = None) -> None:
         except ImportError:
             pass
         raise SystemExit(anchor_cli.main(argv))
+    if not argv:
+        _bare_anchor()
+        return
     _refuse_bare_scaffold_inside_plans_tree(argv)
-    _refuse_empty_argv(argv)
     scaffold_main(argv)
+
+
+def anchor_project_root(start: Path) -> Path | None:
+    """Nearest ancestor of ``start`` set up for Anchor: a ``.plans/`` tree or a manifest.
+
+    Both markers are checked at every level, so the deeper one wins. A marker
+    in ``$HOME`` counts only when ``start`` is ``$HOME`` itself, so a stray
+    ``~/.plans/`` or manifest does not claim every folder below it.
+    """
+    import plan_store
+
+    try:
+        cur = start.expanduser().resolve()
+    except OSError:
+        return None
+    try:
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        home = None
+    below_home = home is not None and cur != home
+    for candidate in (cur, *cur.parents):
+        if below_home and candidate == home:
+            break
+        if find_manifest_path(candidate) is not None:
+            return candidate
+        if plan_store.looks_like_plans_tree(candidate / plan_store.PLANS_DIRNAME):
+            # discover_project_root maps a linked worktree's skeleton .plans/
+            # to its primary checkout; keep that mapping.
+            return plan_store.discover_project_root(candidate) or candidate
+    # A linked git worktree with no .plans/ of its own binds to its primary.
+    found = plan_store.discover_project_root(cur)
+    if found is None or (below_home and found == home):
+        return None
+    return found
+
+
+def _bare_anchor() -> None:
+    """Empty ``anchor``: report an existing setup, or offer ``anchor init`` on a TTY."""
+    cwd = Path.cwd()
+    root = anchor_project_root(cwd)
+    if root is not None:
+        print(
+            f"already set up for Anchor at {root} — next: "
+            "`anchor work`, `anchor plans`, `anchor draft`"
+        )
+        return
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        _refuse_empty_argv()
+    try:
+        answer = input(
+            f"{cwd} isn't set up for Anchor. Initialize it now? [y/N] "
+        )
+    except EOFError:
+        answer = ""
+        print()
+    except KeyboardInterrupt:
+        print()
+        print("not initialized; run `anchor init` when ready.")
+        raise SystemExit(130) from None
+    if answer.strip().lower() in ("y", "yes"):
+        scaffold_main([])
+        return
+    print("not initialized; run `anchor init` when ready.")
 
 
 _SCAFFOLD_OK_WITHOUT_PATH = (
@@ -1765,13 +1832,10 @@ def _refuse_bare_scaffold_inside_plans_tree(argv: list[str]) -> None:
     raise SystemExit(2)
 
 
-def _refuse_empty_argv(argv: list[str]) -> None:
-    """Empty ``anchor`` never writes a scaffold; operators run ``anchor init``."""
-    if argv:
-        return
+def _refuse_empty_argv() -> None:
+    """Non-interactive empty ``anchor`` outside a project never writes; name ``anchor init``."""
     print(
-        "nothing to do: run `anchor init` to scaffold this directory "
-        "(or `anchor work` / `anchor plans` in a project that already has .plans/).",
+        "nothing to do: run `anchor init` to scaffold this directory.",
         file=sys.stderr,
     )
     raise SystemExit(2)
