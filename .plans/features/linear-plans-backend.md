@@ -423,3 +423,49 @@ branch's base — it predates several `dev` merges from other plans that
 landed later this session; that gap resolves at `/review` merge time, not
 here).
 
+## Review notes (2026-12-04 — /review Needs Work, no merge)
+
+CLI critic hung (900s, no output — incident filed); fresh-context subagent
+critic verdict **REVISE**. Human survey: **Needs Work**. Branch
+`feature/linear-plans-backend` @ `9667c55` is 236 commits behind `dev`; a
+trial merge conflicts in 7 files (`.claude/commands/draft.md`,
+`.grok/skills/work/SKILL.md`, `CHANGELOG.md`,
+`docs/docs/tooling/fleet-workers.md`, `docs/docs/tooling/scripts.md`,
+`scripts/anchor.py`, `tests/test_anchor.py`).
+
+**Rework, not rebase.** Act on the header's Outdated note:
+
+1. **Re-home behind `plan_store.py` (H1).** `scripts/plans_backend.py` is a
+   parallel storage layer (own `PlanRef`, direct `lane_dir.glob`, own slug
+   lookup, a third copy of plan_select ordering). Drop
+   `FilesystemPlansBackend` + duplicate `PlanRef`/`sort_key`/`rank_ready`/
+   `select_ref`; make the Linear backend an implementation behind dev's
+   `plan_store.py`, reusing plan_select's existing ordering.
+2. **Import breakage (H2, verified).** `plans_backend.py:442,469` import
+   `plan_select._record_from_path`, renamed `_record_from_ref` on `dev`
+   (plan_select.py:844) — every filesystem list/get would ImportError
+   post-merge. Moot if (1) removes the module; otherwise fix.
+3. **Depends on fails open on named slug (H3).** `work_once --slug X` on
+   Linear: `get_plan` builds the ref with `known_completed=None`,
+   `plans_root=None` → `met=True`. Pass the completed set; add a test.
+4. **Team scoping (M2).** `workflowStates` / `issueLabels`
+   (linear_backend.py ~149-151, 264, 279) are keyed by name only across the
+   whole workspace — scope by team; don't create labels with `teamId: None`.
+5. **Claim race wording (M1).** Post-write re-read narrows but does not
+   close the race (no CAS in Linear). Say so in CHANGELOG/docs; optionally
+   test the A-reads-before-B-writes ordering.
+6. **Docs (M3).** Rewrite CHANGELOG + `docs/docs/tooling/plans-backend.md`
+   against the re-homed code; redate/rewrite the blog post
+   (`2026-08-18-plans-backend-linear.md`) to the actual ship date. Remove the
+   "thin adapter over plan_select/plan_lease" claim.
+7. **Small (L1/L2, optional):** `_issue_for` first-match on get/claim;
+   unmapped-state issues excluded from duplicate check; `park`/`return_ready`
+   with `allow_unclaimed` can reopen completed issues; `--release` default
+   adds features label to bugs; non-JSON 2xx raises `ValueError` not
+   `LinearError`.
+
+Keep: `linear_backend.py`'s mapping/transport, the four 2026-09-11 fixes and
+their tests (verified fixed in substance). Not to re-litigate: unconfigured
+filesystem path is a no-op. Then write `## Result`, run `/commit-prep` on the
+new tree, and hand back to `/review`.
+
