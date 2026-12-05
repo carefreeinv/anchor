@@ -17,7 +17,7 @@
 - [x] Step 1: Failing test for a nested git repo under an Anchor project
 - [x] Step 2: Stop the upward search at the current git repository's root
 - [x] Step 3: Docs + CHANGELOG
-- [ ] Done when holds
+- [x] Done when holds
 
 ## Goal
 
@@ -56,7 +56,7 @@ even when a folder above the repository is an Anchor project.
 ## Done when
 
 - [x] In a git repo nested under an Anchor project, bare `anchor` does not report the parent as set up
-- [ ] Markers inside the repo (root or subdir) still report the repo; linked worktrees still bind to their primary (needs tests — see Review notes)
+- [x] Markers inside the repo (root or subdir) still report the repo; linked worktrees still bind to their primary (tests added after review)
 - [x] Full suite, ruff, docs-sync green; docs and CHANGELOG describe the fix
 
 ## Review notes (2026-12-05, /review Needs Work)
@@ -120,3 +120,6 @@ changes:
     why: "Mirror of anchor/cli.md; re-stamp"
     steps: [3]
 ```
+
+## Handoff
+handed to /review 2026-12-05
