@@ -1736,9 +1736,53 @@ def main(argv: list[str] | None = None) -> None:
         except ImportError:
             pass
         raise SystemExit(anchor_cli.main(argv))
+    if not argv:
+        _bare_anchor()
+        return
     _refuse_bare_scaffold_inside_plans_tree(argv)
-    _refuse_empty_argv(argv)
     scaffold_main(argv)
+
+
+def anchor_project_root(start: Path) -> Path | None:
+    """Nearest ancestor of ``start`` set up for Anchor: a ``.plans/`` tree or a manifest."""
+    import plan_store
+
+    found = plan_store.discover_project_root(start)
+    if found is not None:
+        return found
+    try:
+        cur = start.expanduser().resolve()
+    except OSError:
+        return None
+    for candidate in (cur, *cur.parents):
+        if find_manifest_path(candidate) is not None:
+            return candidate
+    return None
+
+
+def _bare_anchor() -> None:
+    """Empty ``anchor``: report an existing setup, or offer ``anchor init`` on a TTY."""
+    cwd = Path.cwd()
+    root = anchor_project_root(cwd)
+    if root is not None:
+        print(
+            f"already set up for Anchor at {root} — next: "
+            "`anchor work`, `anchor plans`, `anchor draft`"
+        )
+        return
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        _refuse_empty_argv([])
+    try:
+        answer = input(
+            f"{cwd} isn't set up for Anchor. Initialize it now? [y/N] "
+        )
+    except EOFError:
+        answer = ""
+        print()
+    if answer.strip().lower() in ("y", "yes"):
+        scaffold_main([])
+        return
+    print("not initialized; run `anchor init` when ready.")
 
 
 _SCAFFOLD_OK_WITHOUT_PATH = (
@@ -1768,7 +1812,7 @@ def _refuse_bare_scaffold_inside_plans_tree(argv: list[str]) -> None:
 
 
 def _refuse_empty_argv(argv: list[str]) -> None:
-    """Empty ``anchor`` never writes a scaffold; operators run ``anchor init``."""
+    """Non-interactive empty ``anchor`` outside a project never writes; name ``anchor init``."""
     if argv:
         return
     print(

@@ -9,25 +9,93 @@ import pytest
 import anchor
 
 
-def test_bare_anchor_inside_plans_tree_hints_work(tmp_path, monkeypatch, capsys):
+def _tty(monkeypatch, is_tty: bool) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: is_tty, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: is_tty, raising=False)
+
+
+def _no_input(*_a):
+    raise AssertionError("bare anchor must not prompt here")
+
+
+@pytest.mark.parametrize("is_tty", [True, False])
+def test_bare_anchor_inside_plans_tree_says_already_set_up(
+    tmp_path, monkeypatch, capsys, is_tty,
+):
+    (tmp_path / ".plans" / "features").mkdir(parents=True)
+    sub = tmp_path / "src" / "pkg"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+    _tty(monkeypatch, is_tty)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])  # exit 0: returns without SystemExit
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1
+    assert f"already set up for Anchor at {tmp_path.resolve()}" in out
+    assert "anchor work" in out
+
+
+def test_bare_anchor_with_manifest_only_says_already_set_up(tmp_path, monkeypatch, capsys):
+    (tmp_path / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    sub = tmp_path / "docs"
+    sub.mkdir()
+    monkeypatch.chdir(sub)
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])
+    assert f"already set up for Anchor at {tmp_path.resolve()}" in capsys.readouterr().out
+
+
+def test_bare_anchor_outside_project_non_tty_names_init(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 2
+    assert "anchor init" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("reply", ["", "n", "no", "maybe", None])
+def test_bare_anchor_tty_declined_writes_nothing(tmp_path, monkeypatch, capsys, reply):
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, True)
+    prompts: list[str] = []
+
+    def fake_input(prompt=""):
+        prompts.append(prompt)
+        if reply is None:
+            raise EOFError
+        return reply
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    monkeypatch.setattr(anchor, "scaffold_main", lambda *_a: pytest.fail("scaffolded"))
+    anchor.main([])
+    assert len(prompts) == 1
+    assert str(tmp_path.resolve()) in prompts[0] and "[y/N]" in prompts[0]
+    assert "anchor init" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("reply", ["y", "Y", "yes", " Yes "])
+def test_bare_anchor_tty_yes_runs_init_flow(tmp_path, monkeypatch, reply):
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", lambda _p="": reply)
+    calls: list = []
+    monkeypatch.setattr(anchor, "scaffold_main", lambda argv=None: calls.append(argv))
+    anchor.main([])
+    assert calls == [[]]
+
+
+def test_flag_only_anchor_inside_plans_tree_still_refuses(tmp_path, monkeypatch, capsys):
     (tmp_path / ".plans" / "features").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit) as ei:
-        anchor.main([])
+        anchor.main(["--platform", "claude"])
     assert ei.value.code == 2
-    err = capsys.readouterr().err
-    assert "already has .plans/" in err
-    assert "anchor work" in err
-
-
-def test_bare_anchor_outside_plans_tree_names_init(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    with pytest.raises(SystemExit) as ei:
-        anchor.main([])
-    assert ei.value.code == 2
-    err = capsys.readouterr().err
-    assert "anchor init" in err
-    assert list(tmp_path.iterdir()) == []
+    assert "already has .plans/" in capsys.readouterr().err
 
 
 def test_init_is_not_an_ops_verb():

@@ -6,6 +6,10 @@ Newest first.
 
 ## [Unreleased]
 
+### Changed
+
+- **Bare `anchor` now says whether the folder is set up, and offers to set it up.** Inside a project (a `.plans/` tree or an Anchor manifest in the current folder or any parent) it prints one line, `already set up for Anchor at <root>`, with the next commands, and exits 0 instead of 2. Outside a project on a terminal it asks `Initialize it now? [y/N]`: yes runs the `anchor init` flow, and no, an empty reply or end-of-input writes nothing. Without a terminal it still never prompts or writes, names `anchor init`, and exits 2. `anchor init`, verbs and flag-only invocations are unchanged.
+
 ### Fixed
 
 - **`--fleet` scaffolds now ship the modules their scripts import.** `fleet_metrics.py` and `nvidia_build_probe.py` were missing from `.anchor/scripts/`, so `orchestrate.py` failed on import with `ModuleNotFoundError: No module named 'fleet_metrics'` and the NVIDIA Build fallback in `anchor_client.py` was unavailable. Run `anchor --upgrade` to add them. A new test checks that every shipped script imports only shipped scripts. `local_models_autowire.py --write` still needs the `anchor` CLI module, which consumers do not receive; detection works without it.
