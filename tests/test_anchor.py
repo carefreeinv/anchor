@@ -89,6 +89,67 @@ def test_bare_anchor_tty_yes_runs_init_flow(tmp_path, monkeypatch, reply):
     assert calls == [[]]
 
 
+def test_bare_anchor_nearest_marker_wins(tmp_path, monkeypatch, capsys):
+    # Manifest-only subproject B inside a .plans/ project A reports B.
+    (tmp_path / ".plans" / "features").mkdir(parents=True)
+    sub = tmp_path / "vendor" / "b"
+    (sub / "src").mkdir(parents=True)
+    (sub / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    monkeypatch.chdir(sub / "src")
+    _tty(monkeypatch, False)
+    anchor.main([])
+    assert f"already set up for Anchor at {sub.resolve()} " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("marker", ["manifest", "plans"])
+def test_bare_anchor_ignores_stray_home_marker(tmp_path, monkeypatch, capsys, marker):
+    home = tmp_path / "home"
+    work = home / "code" / "newapp"
+    work.mkdir(parents=True)
+    if marker == "manifest":
+        (home / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    else:
+        (home / ".plans" / "features").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(work)
+    _tty(monkeypatch, False)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 2
+    assert "anchor init" in capsys.readouterr().err
+    # ...but in $HOME itself the marker counts.
+    monkeypatch.chdir(home)
+    anchor.main([])
+    assert f"already set up for Anchor at {home.resolve()}" in capsys.readouterr().out
+
+
+def test_bare_anchor_stdout_piped_never_prompts(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 2
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_bare_anchor_ctrl_c_at_prompt_exits_130(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, True)
+
+    def interrupt(_p=""):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("builtins.input", interrupt)
+    monkeypatch.setattr(anchor, "scaffold_main", lambda *_a: pytest.fail("scaffolded"))
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 130
+    assert "not initialized" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_flag_only_anchor_inside_plans_tree_still_refuses(tmp_path, monkeypatch, capsys):
     (tmp_path / ".plans" / "features").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)

@@ -8,7 +8,7 @@ Newest first.
 
 ### Changed
 
-- **Bare `anchor` now says whether the folder is set up, and offers to set it up.** Inside a project (a `.plans/` tree or an Anchor manifest in the current folder or any parent) it prints one line, `already set up for Anchor at <root>`, with the next commands, and exits 0 instead of 2. Outside a project on a terminal it asks `Initialize it now? [y/N]`: yes runs the `anchor init` flow, and no, an empty reply or end-of-input writes nothing. Without a terminal it still never prompts or writes, names `anchor init`, and exits 2. `anchor init`, verbs and flag-only invocations are unchanged.
+- **Bare `anchor` now says whether the folder is set up, and offers to set it up.** Inside a project (a `.plans/` tree or an Anchor manifest in the current folder or the nearest parent that has one) it prints one line, `already set up for Anchor at <root>`, with the next commands, and exits 0 instead of 2. Outside a project on a terminal it asks `Initialize it now? [y/N]`: yes runs the `anchor init` flow, and no, an empty reply, end-of-input or Ctrl-C writes nothing. A `.plans/` folder or manifest in your home folder counts only when you run `anchor` there, so a stray one does not mark every folder below it as set up. Without a terminal it still never prompts or writes, names `anchor init`, and exits 2. `anchor init`, verbs and flag-only invocations are unchanged.
 
 ### Fixed
 

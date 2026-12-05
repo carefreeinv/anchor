@@ -1744,20 +1744,37 @@ def main(argv: list[str] | None = None) -> None:
 
 
 def anchor_project_root(start: Path) -> Path | None:
-    """Nearest ancestor of ``start`` set up for Anchor: a ``.plans/`` tree or a manifest."""
+    """Nearest ancestor of ``start`` set up for Anchor: a ``.plans/`` tree or a manifest.
+
+    Both markers are checked at every level, so the deeper one wins. A marker
+    in ``$HOME`` counts only when ``start`` is ``$HOME`` itself, so a stray
+    ``~/.plans/`` or manifest does not claim every folder below it.
+    """
     import plan_store
 
-    found = plan_store.discover_project_root(start)
-    if found is not None:
-        return found
     try:
         cur = start.expanduser().resolve()
     except OSError:
         return None
+    try:
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        home = None
+    below_home = home is not None and cur != home
     for candidate in (cur, *cur.parents):
+        if below_home and candidate == home:
+            break
         if find_manifest_path(candidate) is not None:
             return candidate
-    return None
+        if plan_store.looks_like_plans_tree(candidate / plan_store.PLANS_DIRNAME):
+            # discover_project_root maps a linked worktree's skeleton .plans/
+            # to its primary checkout; keep that mapping.
+            return plan_store.discover_project_root(candidate) or candidate
+    # A linked git worktree with no .plans/ of its own binds to its primary.
+    found = plan_store.discover_project_root(cur)
+    if found is None or (below_home and found == home):
+        return None
+    return found
 
 
 def _bare_anchor() -> None:
@@ -1771,7 +1788,7 @@ def _bare_anchor() -> None:
         )
         return
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        _refuse_empty_argv([])
+        _refuse_empty_argv()
     try:
         answer = input(
             f"{cwd} isn't set up for Anchor. Initialize it now? [y/N] "
@@ -1779,6 +1796,10 @@ def _bare_anchor() -> None:
     except EOFError:
         answer = ""
         print()
+    except KeyboardInterrupt:
+        print()
+        print("not initialized; run `anchor init` when ready.")
+        raise SystemExit(130) from None
     if answer.strip().lower() in ("y", "yes"):
         scaffold_main([])
         return
@@ -1811,13 +1832,10 @@ def _refuse_bare_scaffold_inside_plans_tree(argv: list[str]) -> None:
     raise SystemExit(2)
 
 
-def _refuse_empty_argv(argv: list[str]) -> None:
+def _refuse_empty_argv() -> None:
     """Non-interactive empty ``anchor`` outside a project never writes; name ``anchor init``."""
-    if argv:
-        return
     print(
-        "nothing to do: run `anchor init` to scaffold this directory "
-        "(or `anchor work` / `anchor plans` in a project that already has .plans/).",
+        "nothing to do: run `anchor init` to scaffold this directory.",
         file=sys.stderr,
     )
     raise SystemExit(2)
