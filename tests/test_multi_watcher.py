@@ -301,6 +301,22 @@ def test_parallel_lane_commits_all_succeed(tmp_path):
     assert sorted(tracked) == sorted(expected)
 
 
+def _critic_not_delegated(monkeypatch) -> None:
+    """The critic is unavailable: same notes ``ops._critic`` writes on NotDelegated.
+
+    Without this, ``watch`` would try the real endpoint registry. Whether that
+    reaches a model depends on the network and on API keys an earlier test may
+    have loaded from ``.env`` into the process, which made the verdict, and the
+    plan's lane, depend on test order.
+    """
+
+    def critic(_rp, _ctx, _ref, _pkg, _root, res):
+        res.notes.append("critic not delegated: stubbed in test")
+        res.need("critic", ops.NEEDS_MODEL, "AI critic pass (stubbed in test)")
+
+    monkeypatch.setattr(ops, "_critic", critic)
+
+
 def test_a_foreign_index_lock_ends_no_loop_and_strands_no_plan(tmp_path, monkeypatch):
     root = _scratch_repo(tmp_path, tracked=True)
     write(root, "features", "p1")
@@ -309,6 +325,7 @@ def test_a_foreign_index_lock_ends_no_loop_and_strands_no_plan(tmp_path, monkeyp
     index_lock.write_text("", encoding="utf-8")
     monkeypatch.setattr(work_once, "run_orchestrate",
                         lambda _plan, extra, **_kw: 0)
+    _critic_not_delegated(monkeypatch)
 
     code, doc = cli(["watch", "--once", "--no-run", "--json", "--root", str(root)])
     assert code in (0, 1), doc
