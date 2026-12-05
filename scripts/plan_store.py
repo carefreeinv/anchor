@@ -254,7 +254,7 @@ def looks_like_plans_tree(plans_dir: Path) -> bool:
     return (plans_dir / "README.md").is_file()
 
 
-def _plans_tree_has_plan_files(plans_dir: Path) -> bool:
+def plans_tree_has_plan_files(plans_dir: Path) -> bool:
     """True when a lane holds a plan markdown file (not only gitkeeps / README)."""
     try:
         entries = list(plans_dir.iterdir())
@@ -297,6 +297,20 @@ def _git_primary_checkout(start: Path) -> Path | None:
     return common.parent
 
 
+def linked_worktree_primary_with_plans(checkout: Path) -> Path | None:
+    """Primary checkout of linked git worktree *checkout*, when its ``.plans/`` holds plans.
+
+    *checkout* is a worktree root (``git rev-parse --show-toplevel``). None when it
+    is the primary itself, not in git, or the primary's plans tree has no plan files.
+    """
+    primary = _git_primary_checkout(checkout)
+    if primary is None or not _is_linked_worktree_of(checkout, primary):
+        return None
+    if not plans_tree_has_plan_files(primary / PLANS_DIRNAME):
+        return None
+    return primary
+
+
 def _is_linked_worktree_of(candidate: Path, primary: Path) -> bool:
     """True when *candidate* is a linked worktree of *primary* (same git dir)."""
     try:
@@ -328,13 +342,13 @@ def discover_project_root(start: Path) -> Path | None:
         plans = candidate / PLANS_DIRNAME
         if not looks_like_plans_tree(plans):
             continue
-        if _plans_tree_has_plan_files(plans):
+        if plans_tree_has_plan_files(plans):
             return candidate
         primary = _git_primary_checkout(candidate)
         if (
             primary is not None
             and _is_linked_worktree_of(candidate, primary)
-            and _plans_tree_has_plan_files(primary / PLANS_DIRNAME)
+            and plans_tree_has_plan_files(primary / PLANS_DIRNAME)
         ):
             if nearest_skeleton is None:
                 nearest_skeleton = candidate
@@ -343,7 +357,7 @@ def discover_project_root(start: Path) -> Path | None:
     extra = _git_primary_checkout(cur)
     if extra is not None:
         plans = extra / PLANS_DIRNAME
-        if _plans_tree_has_plan_files(plans):
+        if plans_tree_has_plan_files(plans):
             return extra
     return nearest_skeleton
 

@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ 21e32189c0e313832b4494c5bbf5554c4525bd39 -->
+<!-- synced-from: anchor/cli.md @ a339ab55eb587aca561913eb17256a5103868761 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -63,13 +63,17 @@ Every other non-verb invocation is the scaffolder, including `anchor <dir>`
 (compat). A project directory that happens to be named `plans`, `work`,
 `review`, `draft`, or `init` is scaffolded as `./work` / `./init`. `anchor --help`
 is the scaffolder; verb help is `anchor work --help` (etc.). Empty `anchor`
-inside a project (a `.plans/` tree or an Anchor manifest in the current folder
-or the nearest parent that has one, not above the current git repository's
-root; a marker in your home folder counts only when you run it there) prints one line — already set up for Anchor, with the
-next commands — and exits 0. Outside a project on a terminal it asks
-`Initialize it now? [y/N]`: yes runs the `anchor init` flow; no, an empty reply,
-end-of-input or Ctrl-C (exit 130) writes nothing. Without a terminal it never prompts or writes:
-it names `anchor init` and exits 2. A verb plus a
+inside a project prints one line — already set up for Anchor, with the next
+commands — and exits 0. A project is a `.plans/` tree or an Anchor manifest in
+the current folder or the nearest parent that has one, never above the current
+git repository's root (when git cannot name that root, the search is not bounded
+by it). A marker in your home folder counts only when you run `anchor` there. A
+linked git worktree with an empty or missing `.plans/` reports its primary
+checkout when that checkout's `.plans/` holds plans. Outside a project on a
+terminal it asks `Initialize it now? [y/N]`: yes runs the `anchor init` flow; no,
+an empty reply, end-of-input or Ctrl-C (exit 130) writes nothing. Without a
+terminal it never prompts or writes: it names `anchor init` and exits 2. A verb
+plus a
 scaffolder-only flag (`--platform`, `--fleet`, …) still exits 2 and prints
 ``did you mean `anchor ./work …` to scaffold the directory?``.
 

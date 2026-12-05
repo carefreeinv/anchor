@@ -1761,10 +1761,13 @@ def anchor_project_root(start: Path) -> Path | None:
 
     Both markers are checked at every level, so the deeper one wins. Inside a
     git repository the search stops at the repository root: a marker above it
-    belongs to another project. A marker in ``$HOME`` counts only when
-    ``start`` is ``$HOME`` itself, so a stray ``~/.plans/`` or manifest does
-    not claim every folder below it. A linked worktree whose ``.plans/`` is
-    empty, or missing, binds to its primary checkout.
+    belongs to another project. When git cannot name the root (not installed,
+    timed out, run inside ``.git/``) the search is not bounded by it. A marker
+    in ``$HOME`` counts only when ``start`` is ``$HOME`` itself, so a stray
+    ``~/.plans/`` or manifest does not claim every folder below it. A linked
+    worktree whose ``.plans/`` is empty, or missing, binds to its primary
+    checkout when the primary's ``.plans/`` holds plans; a primary with only an
+    untracked manifest is not found from such a worktree.
     """
     import plan_store
 
@@ -1778,17 +1781,9 @@ def anchor_project_root(start: Path) -> Path | None:
         home = None
     below_home = home is not None and cur != home
     top = _git_toplevel(cur)
-    primary = plan_store._git_primary_checkout(cur) if top is not None else None
-    if primary is not None and primary == top:
-        primary = None  # not a linked worktree
-
-    def primary_plans() -> Path | None:
-        if primary is not None and plan_store._plans_tree_has_plan_files(
-            primary / plan_store.PLANS_DIRNAME
-        ):
-            return primary
-        return None
-
+    primary = (
+        plan_store.linked_worktree_primary_with_plans(top) if top is not None else None
+    )
     for candidate in (cur, *cur.parents):
         if below_home and candidate == home:
             break
@@ -1796,12 +1791,12 @@ def anchor_project_root(start: Path) -> Path | None:
             return candidate
         plans = candidate / plan_store.PLANS_DIRNAME
         if plan_store.looks_like_plans_tree(plans):
-            if not plan_store._plans_tree_has_plan_files(plans):
-                return primary_plans() or candidate
+            if not plan_store.plans_tree_has_plan_files(plans):
+                return primary or candidate
             return candidate
         if candidate == top:
             break
-    return primary_plans()
+    return primary
 
 
 def _bare_anchor() -> None:
