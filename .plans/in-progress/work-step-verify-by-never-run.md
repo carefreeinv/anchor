@@ -26,6 +26,22 @@ Consumer project, `anchor work roof-target-generator`, 2026-12-03, endpoint `nvi
 - `scripts/plan_parse.py` — Steps table parsing
 - `scripts/anchor_ops.py` — `work.claim` finish logic
 
+## Progress
+- [x] Step 1: failing test (confirmed: the step was reported `ok`)
+- [x] Step 2: parse and run each Verify by cell
+- [x] Step 3: `unverified` status, counted as not done
+- [x] Step 4: bounded check output in the retry prompt
+- [x] Step 5: CHANGELOG (plus docs and blog)
+- [x] Done when holds
+
+Done in session on Sonnet 5.5 (mid; plan prefers reasoner), 2026-12-04. Choices to
+review: only allowlisted or script commands run, without a shell; tables without a
+Verify by column, numbered lists and `--goal` runs are unchanged; a cell mixing a
+command and prose counts as passed when the command passes; unverified runs exit 6
+(`anchor work` 3, no incident plan). The retry output cap is a plain 1500 characters,
+not the `remote-context-firewall` bound. `anchor review`'s critic does not receive the
+check output (only orchestrate's own critic does).
+
 ## Steps
 | # | Task | Touches | Verify by | Route to |
 |---|------|---------|-----------|----------|
