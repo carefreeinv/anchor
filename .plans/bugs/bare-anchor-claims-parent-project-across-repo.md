@@ -17,7 +17,7 @@
 - [x] Step 1: Failing test for a nested git repo under an Anchor project
 - [x] Step 2: Stop the upward search at the current git repository's root
 - [x] Step 3: Docs + CHANGELOG
-- [x] Done when holds
+- [ ] Done when holds
 
 ## Goal
 
@@ -56,5 +56,33 @@ even when a folder above the repository is an Anchor project.
 ## Done when
 
 - [x] In a git repo nested under an Anchor project, bare `anchor` does not report the parent as set up
-- [x] Markers inside the repo (root or subdir) still report the repo; linked worktrees still bind to their primary
+- [ ] Markers inside the repo (root or subdir) still report the repo; linked worktrees still bind to their primary (needs tests — see Review notes)
 - [x] Full suite, ruff, docs-sync green; docs and CHANGELOG describe the fix
+
+## Review notes (2026-12-05, /review Needs Work)
+
+Critic verdict REVISE; operator chose Needs Work. The fix (b32090a on
+`feature/bare-anchor-claims-parent-project-across-repo`) was correct in every
+scenario the critic ran by hand: worktrees, submodules, no git, `$HOME` dotfiles
+repo. Nothing climbed above the repo root. Keep the branch; add to it:
+
+1. **(major) Worktree tests.** Done-when item 2 had no test, and b32090a rewrote that
+   logic (`primary_plans()` in `anchor_project_root()`, `scripts/anchor.py`). In
+   `tests/test_anchor.py`, add three cases, each with a primary repo that holds a tracked
+   plan file:
+   - (a) a linked worktree with an empty `.plans/` skeleton binds to the primary;
+   - (b) a linked worktree with no `.plans/`, run from a subfolder, binds to the primary;
+   - (c) a worktree nested inside the primary (`var/worktrees/x`) with its own tracked plan
+     reports itself.
+2. **(minor) Git-failure fallback.** When `git rev-parse --show-toplevel` fails (git
+   missing, timeout, run inside `.git/`), the walk is unbounded again. Say so in the
+   docstring and in the docs paragraph (`anchor/cli.md` and its mirror), or choose a
+   different fallback.
+3. **(minor) Private helpers.** `anchor.py` calls `plan_store._git_primary_checkout` and
+   `plan_store._plans_tree_has_plan_files`. Prefer one public plan_store helper, e.g.
+   `linked_worktree_primary_with_plans(start)`.
+4. **(minor) Manifest-only primary.** A worktree with no `.plans/`, whose primary has only an
+   untracked manifest, falls through to the init offer. Decide whether to accept this and
+   document it.
+5. **(nit) Line wrapping.** Re-wrap the long line the docs paragraph change left in
+   `anchor/cli.md` and `plan-verbs.md`.
