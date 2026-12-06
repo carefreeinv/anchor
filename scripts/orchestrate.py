@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -40,10 +41,12 @@ from pathlib import Path
 
 import plan_changes
 import plan_store
+import requests
 from anchor_client import (
     EmptyAssistantText,
     Endpoint,
     Fleet,
+    endpoint_timeout,
     has_required_footer,
     load_prompt,
 )
@@ -92,6 +95,14 @@ from scope_gate import (
     parse_scope,
     worktree_changes,
     worktree_fingerprint,
+)
+from step_ledger import (
+    DEFAULT_TIME_BUDGET_MINUTES,
+    TIME_BUDGET_ENV,
+    StepLedger,
+    budget_spent,
+    ledger_path,
+    run_deadline,
 )
 
 MAX_ATTEMPTS = 2  # Anchor stop condition: two failures → escalate/hold, never a third.
@@ -260,6 +271,15 @@ def _find_script(tree: Path, name: str) -> Path | None:
         if p.is_file() and not _SKIP_DIRS & set(p.relative_to(tree).parts[:-1])
     ]
     return hits[0] if len(hits) == 1 else None
+
+
+MIN_CALL_TIMEOUT_SECONDS = 30
+
+
+def call_timeout(ep, deadline: float) -> int:
+    """This endpoint's chat timeout, cut to the run's remaining time budget."""
+    left = deadline - time.time()
+    return int(max(MIN_CALL_TIMEOUT_SECONDS, min(endpoint_timeout(ep), left)))
 
 
 def run_step_check(cell: str, tree: Path | str | None) -> dict:
@@ -1344,8 +1364,18 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                  retry_note: str = "",
                  step: int = 1,
                  effort: str | None = None,
-                 check: str | None = None) -> dict:
+                 check: str | None = None,
+                 max_attempts: int = MAX_ATTEMPTS,
+                 deadline: float | None = None) -> dict:
+    """Up to *max_attempts* (never more than ``MAX_ATTEMPTS``) chats on one endpoint.
+
+    *deadline* (epoch seconds) is the run's time budget: no attempt starts after
+    it, and each call's timeout is cut to what is left. A request error ends the
+    task as ``failed-transport`` at once — the client already retried it, so the
+    caller moves to the next endpoint instead.
+    """
     effort = effort or task_effort(task, plan)
+    max_attempts = max(1, min(MAX_ATTEMPTS, max_attempts))
     if task_touches_denied_plans(task) and not insist:
         msg = (
             "EXECUTOR write-deny: task Touches `.plans/**`; escalate before chat"
@@ -1364,9 +1394,16 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
     last_out: str | None = None
     recorded = False
     check_failure: dict | None = None
+    end_status: str | None = None  # out-of-time / failed-transport cut the loop short
+    attempt = 0
     tid = task_id_for(task, slug=task_slug)
     fit_tiers = available_fit_tiers(fleet)
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    for attempt in range(1, max_attempts + 1):
+        if deadline is not None and time.time() >= deadline:
+            history.append("BUDGET: the run's time budget is spent")
+            end_status = "out-of-time"
+            attempt -= 1
+            break
         ep = pick_endpoint(fleet, "executor", effort)
         last_ep = ep
         escalation_suffix = ""
@@ -1424,7 +1461,7 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                 last_ep = ep
                 escalation_suffix = escalation_directive(decision)
 
-        print(f"[exec {attempt}/{MAX_ATTEMPTS}] {ep.name}: {task[:70]}", file=sys.stderr)
+        print(f"[exec {attempt}/{max_attempts}] {ep.name}: {task[:70]}", file=sys.stderr)
         tree = worktree if worktree is not None else (scope.root if scope is not None else None)
         before_fp = worktree_fingerprint(tree) if tree is not None else None
         prompt = f"PLAN (context only):\n{plan}\n\nYOUR SINGLE TASK:\n{task}"
@@ -1507,9 +1544,17 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                   file=sys.stderr)
             prompt += directive
 
+        chat_kw: dict = {}
+        if deadline is not None:
+            chat_kw["timeout"] = call_timeout(ep, deadline)
         try:
             out = ep.chat([{"role": "system", "content": system},
-                           {"role": "user", "content": prompt}], max_tokens=8192)
+                           {"role": "user", "content": prompt}], max_tokens=8192, **chat_kw)
+        except requests.exceptions.RequestException as exc:
+            print(f"[exec] {ep.name}: request failed, moving on: {exc}", file=sys.stderr)
+            history.append(f"TRANSPORT: {ep.name}: {str(exc)[:300]}")
+            end_status = "failed-transport"
+            break
         except EmptyAssistantText as exc:
             # HTTP 200 with no text (finish_reason=length): a failed attempt, not a
             # crash that discards every other task's result in this run.
@@ -1678,7 +1723,7 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                 history.append(log)
                 # Final attempt records the failed verify; intermediate retries
                 # keep trying so we do not double-count one task as many outcomes.
-                if attempt >= MAX_ATTEMPTS:
+                if attempt >= max_attempts:
                     _ledger_outcome(
                         task=task, out=relay_text(out), ep=ep, verify_exit=1,
                         scope_verdict=scope_label, metrics_ledger=metrics_ledger, sink=outcome_sink,
@@ -1696,7 +1741,7 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                 print(f"[verify] step {step} failed", file=sys.stderr)
                 check_failure = checked
                 history.append(f"VERIFY: this step's check failed.\n{checked['log']}")
-                if attempt >= MAX_ATTEMPTS:
+                if attempt >= max_attempts:
                     _ledger_outcome(
                         task=task, out=relay_text(out), ep=ep, verify_exit=1,
                         scope_verdict=scope_label, metrics_ledger=metrics_ledger,
@@ -1723,7 +1768,9 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
             result["verify"] = checked
         return result
 
-    if check_failure is not None:
+    if end_status is not None and check_failure is None:
+        status = end_status
+    elif check_failure is not None:
         status = "hold" if hold_on_fail else "failed-verify"
     elif any(h.startswith("NOOP:") for h in history):
         status = "failed-noop"
@@ -1741,6 +1788,8 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
     result = {"task": task, "status": status, "attempts": attempt, "history": history}
     if check_failure is not None:
         result["verify"] = check_failure
+    if end_status == "failed-transport":
+        result["transport_error"] = True
     return result
 
 
@@ -1756,7 +1805,9 @@ def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: s
                                worktree: Path | None = None,
                                retry_note: str = "",
                                step: int = 1,
-                               check: str | None = None) -> dict:
+                               check: str | None = None,
+                               max_attempts: int = MAX_ATTEMPTS,
+                               deadline: float | None = None) -> dict:
     """Run one task, respawning fresh contexts from handoffs up to the cap.
 
     Each continuation is a *new* context seeded with the handoff — never a longer
@@ -1782,7 +1833,7 @@ def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: s
             metrics_ledger=metrics_ledger, task_slug=task_slug,
             outcome_sink=outcome_sink, transcript_root=transcript_root,
             worktree=worktree, retry_note=retry_note, step=step, effort=effort,
-            check=check,
+            check=check, max_attempts=max_attempts, deadline=deadline,
         )
         if result["status"] != "handoff":
             if windows:
@@ -1901,6 +1952,35 @@ def review(goal: str, plan: str, results: list[dict], fleet: Fleet) -> str:
         thinking=True, max_tokens=8192)
 
 
+STEP_ATTEMPTS_ENV = "ANCHOR_WORK_STEP_ATTEMPTS"
+DEFAULT_STEP_ATTEMPTS = 6
+# A step that ends with one of these stops trying other endpoints: retrying
+# elsewhere cannot fix an out-of-scope edit, and hold/human-report hand it up.
+STEP_STOP_STATUSES = HARD_STOP_STATUSES | {"human-report", "hold"}
+
+
+def default_step_attempts(env: dict[str, str] | None = None) -> int:
+    raw = (os.environ if env is None else env).get(STEP_ATTEMPTS_ENV, "").strip()
+    try:
+        return max(1, int(raw)) if raw else DEFAULT_STEP_ATTEMPTS
+    except ValueError:
+        return DEFAULT_STEP_ATTEMPTS
+
+
+def retry_note_after(result: dict, base_note: str) -> str:
+    """What the next endpoint is told about this step's last failure."""
+    history = result.get("history") or []
+    reason = ((result.get("verify") or {}).get("log")
+              or (history[-1] if history else "")
+              or result.get("message") or result.get("status", ""))
+    parts = [base_note] if base_note else []
+    if NO_TOOLS_RETRY_NOTE not in parts and any("explore-only" in h for h in history):
+        parts.append(NO_TOOLS_RETRY_NOTE)
+    parts.append("ANOTHER MODEL ALREADY FAILED THIS STEP. What went wrong last time:\n"
+                 + _cap_chars(str(reason), VERIFY_OUTPUT_CHARS))
+    return "\n\n".join(parts)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--goal", help="what to accomplish")
@@ -1968,6 +2048,21 @@ def main() -> None:
         default=None,
         help="root dir for archived per-task raw transcripts "
              "(default: <worktree>/var/task-transcripts/; pass empty string to disable)",
+    )
+    ap.add_argument(
+        "--step-attempts", type=lambda v: max(1, int(v)), default=default_step_attempts(),
+        help="chats one plan step may use across endpoints before the run stops "
+             f"(two per endpoint; default: ${STEP_ATTEMPTS_ENV} or {DEFAULT_STEP_ATTEMPTS})",
+    )
+    ap.add_argument(
+        "--time-budget", type=float, default=None,
+        help="minutes the whole run may take; no attempt starts after it "
+             f"(default: ${TIME_BUDGET_ENV} or {DEFAULT_TIME_BUDGET_MINUTES})",
+    )
+    ap.add_argument(
+        "--deadline", type=float, default=None,
+        help="epoch seconds the run must stop by (anchor work sets this so "
+             "resumed runs share one budget); overrides --time-budget",
     )
     ap.add_argument(
         "--prefer-local",
@@ -2094,24 +2189,35 @@ def main() -> None:
         except ValueError:
             spec_deny = ()  # spec lives outside the worktree — unreachable anyway
 
-    def run_executor_pass(
-        picks: list[Endpoint | None], previous: list[dict],
-    ) -> list[dict]:
-        pass_results: list[dict] = []
-        for step, (t, ep) in enumerate(zip(tasks, picks), 1):
-            if ep is None:  # no endpoint left to try: keep its last result
-                pass_results.append(previous[step - 1])
+    deadline = run_deadline(args.deadline, args.time_budget)
+    step_attempts = args.step_attempts
+    base_note = NO_TOOLS_RETRY_NOTE if args.no_tools_retry else ""
+    dead: set[str] = set()  # endpoints a request error took out for this run
+
+    def run_step(step: int, t: str, order: list[Endpoint]) -> dict:
+        """One Steps row: endpoints in try order, two chats each, until it applies."""
+        used = 0
+        tried: list[str] = []
+        note = base_note
+        last: dict | None = None
+        for ep in order:
+            if ep.name in dead:
                 continue
-            exec_fleet = PinExecutorFleet(fleet, ep)
+            if used >= step_attempts or budget_spent(deadline):
+                break
+            print(f"[step {step}] {ep.name} ({used}/{step_attempts} attempts used)",
+                  file=sys.stderr)
+            log_event(events, "executor-try", endpoint=ep.name, index=len(tried) + 1, step=step)
             before = snapshot_changes(root)
             outcome_sink: dict = {}
             r = execute_with_continuations(
-                t, plan, exec_fleet, args.verify, args.hold_on_fail, args.insist, scope,
+                t, plan, PinExecutorFleet(fleet, ep), args.verify, args.hold_on_fail,
+                args.insist, scope,
                 metrics_ledger=metrics_ledger, task_slug=task_slug,
                 outcome_sink=outcome_sink, max_respawns=args.max_respawns, events=events,
-                transcript_root=transcript_root, worktree=root,
-                retry_note=NO_TOOLS_RETRY_NOTE if args.no_tools_retry else "",
+                transcript_root=transcript_root, worktree=root, retry_note=note,
                 step=step, check=checks[step - 1],
+                max_attempts=step_attempts - used, deadline=deadline,
             )
             if r.get("status") == "human-report":
                 report_path = write_human_report(
@@ -2130,8 +2236,24 @@ def main() -> None:
                     "pass" if role_verdict.ok else "fail"
                 ),
             )
-            pass_results.append(r)
-        return pass_results
+            used += int(r.get("attempts") or 0)
+            tried.append(ep.name)
+            last = r
+            if r.get("transport_error"):
+                dead.add(ep.name)
+            if r.get("status") in APPLIED_STATUSES or r.get("status") in STEP_STOP_STATUSES:
+                break
+            note = retry_note_after(r, base_note)
+        if last is None:
+            last = {
+                "task": t, "attempts": 0,
+                "status": "out-of-time" if budget_spent(deadline) else "no-endpoint",
+                "message": "the run's time budget is spent" if budget_spent(deadline)
+                else "every executor endpoint failed earlier in this run",
+            }
+        last["endpoints"] = tried
+        last["step_attempts"] = used
+        return last
 
     # One try order per effort level in the plan: the operator's per-effort list
     # can rank different endpoints first for different tasks.
@@ -2145,40 +2267,39 @@ def main() -> None:
         }
     except LookupError as exc:
         ap.error(str(exc))
-    rounds = max((len(order) for order in orders.values()), default=0)
 
-    def picks_for(i: int) -> list[Endpoint | None]:
-        """Round *i* endpoint per task; None once a task has tried all of its own."""
-        return [orders[e][i] if i < len(orders[e]) else None for e in efforts]
-
-    def names_of(picks: list[Endpoint | None]) -> str:
-        return ", ".join(dict.fromkeys(ep.name for ep in picks if ep is not None))
-
+    ledger = (StepLedger.load(ledger_path(root, task_slug))
+              if args.plan_file and task_slug else None)
     results: list[dict] = []
-    for i in range(rounds):
-        picks = picks_for(i)
-        names = names_of(picks)
-        print(
-            f"[fleet] executor try {i + 1}/{rounds}: {names}",
-            file=sys.stderr,
-        )
-        log_event(events, "executor-try", endpoint=names, index=i + 1)
-        results = run_executor_pass(picks, results)
-        if any(r["status"] in APPLIED_STATUSES for r in results):
-            break
-        if any(r.get("status") in HARD_STOP_STATUSES for r in results):
-            print(
-                f"[fleet] failover stopped on {names}: "
-                "failed-scope or failed-role",
-                file=sys.stderr,
-            )
-            break
-        if i + 1 < rounds:
-            print(
-                f"[fleet] 0 ok on {names}; failing over to "
-                f"{names_of(picks_for(i + 1))}",
-                file=sys.stderr,
-            )
+    stopped_at: int | None = None
+    stop_reason = ""
+    for step, t in enumerate(tasks, 1):
+        check = checks[step - 1]
+        if stopped_at is not None:
+            results.append({"task": t, "status": "not-run", "attempts": 0,
+                            "message": stop_reason})
+            continue
+        prior = ledger.done(step, t, check) if ledger is not None else None
+        if prior is not None and (check is None
+                                  or run_step_check(check, root)["status"] != "failed"):
+            print(f"[step {step}] done in an earlier run; skipping", file=sys.stderr)
+            log_event(events, "step-resumed", step=step)
+            results.append({**prior, "resumed": True})
+            continue
+        r = run_step(step, t, orders[efforts[step - 1]])
+        results.append(r)
+        if ledger is not None:
+            ledger.record(step, t, check, r)
+        if r["status"] not in APPLIED_STATUSES:
+            stopped_at = step
+            stop_reason = f"not run: step {step} ended {r['status']}"
+            print(f"[step {step}] {r['status']} after {r['step_attempts']} attempt(s) on "
+                  f"{', '.join(r['endpoints']) or 'no endpoint'}; later steps not run",
+                  file=sys.stderr)
+    budget = {
+        "deadline": deadline, "step_attempts": step_attempts,
+        "spent": budget_spent(deadline), "stopped_at": stopped_at, "reason": stop_reason,
+    }
 
     ok = sum(r["status"] == "ok" for r in results)
     applied = any(r["status"] in APPLIED_STATUSES for r in results)
@@ -2196,7 +2317,7 @@ def main() -> None:
         guard(CRITIC, before)
 
     run = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "goal": args.goal, "plan": plan,
-           "results": results, "review": verdict,
+           "results": results, "review": verdict, "budget": budget,
            "events": events, "role_violations": violations}
     Path(args.out).write_text(json.dumps(run, indent=2), encoding="utf-8")
 

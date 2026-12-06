@@ -25,6 +25,9 @@ from typing import Any, Protocol, TextIO
 import plan_finish_gate
 import plan_lease
 import plan_store
+import step_ledger
+import work_report
+from incident_plan import file_run_report
 from worktree_for_agent import FileLock, RepoBusy, locks_dir, repo_lock, safe_agent_id
 
 SCHEMA_VERSION = 1
@@ -852,42 +855,66 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
             if i + 1 < len(extra):
                 wt = Path(extra[i + 1])
         before = _tree_state(wt)
+        sink: dict = {}
         with plan_lease.heartbeat(plans, rel, ctx.agent_id, ttl_seconds=params.lease_ttl):
             code = run_orchestrate_with_resume(
                 ctx.run_orchestrate,
                 dest,
                 extra,
                 resume=resume_enabled(bool(params.no_resume)),
+                payload_sink=sink,
             )
         res.data["orchestrate_exit"] = code
-        from commit_prep import (
-            PARTIAL_RUN_EXIT,
-            UNVERIFIED_RUN_EXIT,
-            after_partial_run,
-            after_run_success,
-        )
+        from commit_prep import PARTIAL_RUN_EXIT, after_partial_run, after_run_success
 
-        if code == UNVERIFIED_RUN_EXIT:
-            # Every step applied; some checks could not run. That is work to keep,
-            # so a watcher must not return the plan to its ready lane.
-            res.data["work_produced"] = True
-            res.notes.append(
-                after_partial_run(wt, slug, dest, no_commit=params.no_commit)
-            )
-            # Not a failure (no incident plan): a person has to judge those steps.
-            res.exit_code = EXIT_NEEDS_OPERATOR
-            res.error = (
-                "some steps are unverified (their Verify by could not be run); "
-                "plan stays in in-progress/"
-            )
-            res.need(
-                "review",
-                NEEDS_OPERATOR,
-                next_command(
-                    f"anchor work --finish {slug}",
-                    f"park {title} once you have checked those steps by hand",
-                ),
-            )
+        def park(how: str) -> None:
+            _park_for_review(res, params, plans, rel, ctx.agent_id, slug, title, how)
+            step_ledger.clear(wt, slug)
+
+        payload = sink.get("payload")
+        if code != 0 and _spent_run(payload):
+            # The step driver already retried every step across endpoints within
+            # its budget: settle the run instead of reporting a CLI failure.
+            res.notes.append(after_partial_run(wt, slug, dest, no_commit=params.no_commit))
+            after = _tree_state(wt)
+            committed = before is None or (after is not None and after[0] != before[0])
+            res.data["work_produced"] = committed or after != before
+            report = work_report.render_run_report(payload, exit_code=code)
+            if committed:
+                work_report.append_to_plan(dest, report)
+                res.data["flagged"] = True
+                res.notes.append(
+                    f"{len(work_report.not_done(payload))} step(s) not done, "
+                    f"{len(work_report.unverified(payload))} unverified; "
+                    "the Run report in the plan lists them"
+                )
+                if params.no_finish:
+                    res.notes.append("--no-finish: plan stays in in-progress/")
+                    res.need("review", NEEDS_OPERATOR, detail)
+                else:
+                    park("anchor work --run (flagged)")
+            else:
+                res.exit_code = EXIT_ERROR
+                res.error = (
+                    "no step's work could be committed; plan stays in in-progress/"
+                    if not res.data["work_produced"] else
+                    "the run's work did not pass commit-prep and is left uncommitted in "
+                    f"{wt}; plan stays in in-progress/"
+                )
+                res.need(
+                    "execute",
+                    NEEDS_MODEL,
+                    next_command(f"anchor work {slug}", f"resume {title}"),
+                )
+            # Unverified steps are for the reviewer, not a bug: file one only
+            # when a step failed or never ran.
+            info = file_run_report(
+                plans, plan_rel=res.data.get("plan") or rel, report=report,
+                traces=work_report.tracebacks(payload),
+            ) if work_report.not_done(payload) else None
+            if info:
+                res.data["incident_plan"] = info["rel"]
+                res.notes.append(f"filed {info['rel']} with the run report")
             return res
         if code != 0:
             res.data["work_produced"] = before is None or _tree_state(wt) != before
@@ -935,31 +962,47 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
                 ),
             )
             return res
-        try:
-            parked = plan_lease.finish_to_review(plans, rel, ctx.agent_id)
-            parked_ref = plan_store.ref_for_path(plans, parked)
-            res.data["plan"] = parked_ref.rel if parked_ref else str(parked)
-            parked_slug = parked_ref.slug if parked_ref else slug
-            parked_title = _title(parked_ref) if parked_ref else title
-            res.need(
-                "review",
-                NEEDS_OPERATOR,
-                next_command(
-                    f"anchor review {parked_slug}",
-                    f"review {parked_title}",
-                ),
-            )
-            _record_lane_commit(
-                res, params.root,
-                parked_ref.slug if parked_ref else rel,
-                "review-needed",
-                "anchor work --run",
-            )
-        except plan_lease.ClaimError as exc:
-            res.notes.append(f"auto-finish skipped: {exc}")
+        park("anchor work --run")
         return res
     res.need("execute", NEEDS_MODEL, detail)
     return res
+
+
+# A run that ended on one of these stays in progress with a CLI incident, as
+# before the step driver: retrying elsewhere cannot fix an out-of-scope edit.
+_HARD_STOP_RESULTS = frozenset({"failed-scope", "failed-role", "refused-fit"})
+
+
+def _spent_run(payload: dict | None) -> bool:
+    """True when the step driver finished the run (retries and budget used) without
+    a hard stop — its outcome is a flagged park, not a CLI failure."""
+    if not isinstance(payload, dict) or "budget" not in payload:
+        return False
+    if payload.get("role_violations"):
+        return False
+    return not any(r.get("status") in _HARD_STOP_RESULTS for r in payload.get("results") or [])
+
+
+def _park_for_review(
+    res: Result, params: WorkClaimParams, plans: Path, rel: str, agent_id: str,
+    slug: str, title: str, how: str,
+) -> None:
+    """Move the claimed plan to review-needed and commit the lane move."""
+    try:
+        parked = plan_lease.finish_to_review(plans, rel, agent_id)
+    except plan_lease.ClaimError as exc:
+        res.notes.append(f"auto-finish skipped: {exc}")
+        return
+    parked_ref = plan_store.ref_for_path(plans, parked)
+    res.data["plan"] = parked_ref.rel if parked_ref else str(parked)
+    parked_slug = parked_ref.slug if parked_ref else slug
+    parked_title = _title(parked_ref) if parked_ref else title
+    res.need(
+        "review",
+        NEEDS_OPERATOR,
+        next_command(f"anchor review {parked_slug}", f"review {parked_title}"),
+    )
+    _record_lane_commit(res, params.root, parked_slug, "review-needed", how)
 
 
 def _tree_state(wt: Path | None) -> tuple[str, str] | None:

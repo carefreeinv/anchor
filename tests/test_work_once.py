@@ -1204,3 +1204,53 @@ def test_named_slug_missing_stderr_has_no_lane(tmp_path, capsys):
     )
     err = capsys.readouterr().err
     assert "no matching plan for slug/path" in err
+
+
+def test_resumes_share_one_deadline_and_hand_back_the_payload(tmp_path):
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    deadlines: list[str] = []
+
+    def fake(_dest, extra):
+        deadlines.append(extra[extra.index("--deadline") + 1])
+        _write_out(extra, _fmt_payload())
+        return 2
+
+    sink: dict = {}
+    work_once.run_orchestrate_with_resume(
+        fake, dest, [], resume=True, out_dir=tmp_path / "runs", payload_sink=sink,
+    )
+    assert len(deadlines) == 5 and len(set(deadlines)) == 1
+    assert sink["payload"]["results"]
+
+
+def test_a_step_driver_run_is_not_resumed(tmp_path):
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        calls.append(1)
+        _write_out(extra, {**_fmt_payload(), "budget": {"spent": False}})
+        return 2
+
+    code = work_once.run_orchestrate_with_resume(fake, dest, [], out_dir=tmp_path / "runs")
+    assert code == 2 and calls == [1]
+
+
+def test_no_resume_starts_after_the_deadline(tmp_path):
+    import time
+
+    dest = tmp_path / "plan.md"
+    dest.write_text("# p\n", encoding="utf-8")
+    calls: list[int] = []
+
+    def fake(_dest, extra):
+        calls.append(1)
+        _write_out(extra, _fmt_payload())
+        return 2
+
+    work_once.run_orchestrate_with_resume(
+        fake, dest, ["--deadline", str(time.time() - 1)], out_dir=tmp_path / "runs",
+    )
+    assert calls == [1]
