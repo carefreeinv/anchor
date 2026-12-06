@@ -981,6 +981,27 @@ def test_draft_scaffolds_and_hands_prose_back(project):
     )
 
 
+def test_draft_title_and_goal_without_a_brief_creates_the_skeleton(project):
+    """The skeleton form /draft documents: --title and --goal, no positional brief."""
+    code, doc = cli([
+        "draft", "--no-delegate", "--root", str(project),
+        "--title", "Bare anchor offers init", "--goal", "Say whether the folder is set up.",
+    ])
+    assert code == 0 and doc["action"] == "create", doc
+    assert doc["result"]["plan"] == "drafts/bare-anchor-offers-init.local.md"
+    text = (project / ".plans" / "drafts" / "bare-anchor-offers-init.local.md").read_text(
+        encoding="utf-8")
+    assert "Bare anchor offers init" in text
+    assert "## Goal\nSay whether the folder is set up." in text
+
+
+def test_draft_goal_alone_creates_and_bare_draft_still_lists(project):
+    code, doc = cli(["draft", "--no-delegate", "--root", str(project), "--goal", "Fix the thing"])
+    assert code == 0 and doc["result"]["plan"] == "drafts/fix-the-thing.local.md"
+    code, doc = cli(["draft", "--root", str(project)])
+    assert code == 0 and doc["action"] == "list"
+
+
 def test_draft_local_and_duplicate(project):
     code, doc = cli(["draft", "mine", "--no-delegate", "--root", str(project)])
     assert doc["result"]["plan"] == "drafts/mine.local.md"
