@@ -1,0 +1,43 @@
+# Plan: Executor replies are capped at 8,192 tokens, and a cut-off reply is reported as a format error
+
+- **Priority:** P1
+- **Slug:** executor-reply-cap-8192-truncates
+- **Preferred models:** mid, coding-agent
+- **Assignee:** ai
+- **Depends on:** none
+- **Soft coord:** `remote-context-firewall` (prompt plus reply must fit `max_context`)
+
+## Goal
+An executor reply has room to finish the step it was given, and when a reply is cut off by the token limit the CLI says so and retries with room, instead of calling it a format error.
+
+## Context read
+Consumer run, 2026-12-06, `anchor work roof-target-generator --endpoint nemotron-build --fresh-steps`, Anchor `main` at `944eb93`:
+- `scripts/orchestrate.py: execute_task()` calls `ep.chat(..., max_tokens=8192)` for every executor step. The critic and planner calls are also 8192.
+- `nemotron-build` (`nvidia/nemotron-3.5-super-vl-120b-a12b`, thinking on): two empty replies, `finish_reason='length'`; the reasoning used the whole budget. The executor logged "empty reply, not retrying blindly".
+- Fallback `nvidia-build`: two replies that stop at the end of a ~600-line Python file, before the required `## Result` footer. History records `FORMAT: output missing one or more required footer sections`; step 1 escalated and later steps never ran.
+- Earlier runs on the same plan show similar FORMAT and explore-only failures on whole-file steps; some were probably the same cut-off.
+- `Endpoint.chat` already supports `min_completion_tokens` (floor) and `max_context` (ceiling) quirks; neither the built-in `nvidia-build` nor the operator's `nemotron-build` row set them. The operator has since set `min_completion_tokens: 32768` and `max_context: 131072` on `nemotron-build` locally as a workaround.
+
+## Constraints
+- Detect truncation from `finish_reason == "length"` (or the provider's equivalent) and report it as its own status, never as FORMAT.
+- On truncation, retry once with a larger budget within `max_context`, or ask for a diff rather than a whole file; do not resend the same request.
+- Thinking-on calls reserve room for the answer, not just the reasoning.
+- Built-in NVIDIA endpoints get sensible defaults; cite where any number comes from.
+
+## Likely touch points
+- `scripts/orchestrate.py: execute_task()` (executor call), the critic and planner calls
+- `scripts/anchor_client.py: Endpoint.chat(), _nvidia_build_fallback()`
+- `scripts/endpoints.yaml`
+
+## Steps
+| # | Task | Touches | Verify by | Route to |
+|---|------|---------|-----------|----------|
+| 1 | Failing tests: stub endpoint returns `finish_reason='length'` with partial text, and with empty content | `tests/` | tests fail: status is FORMAT / empty | mid |
+| 2 | Return finish reason from `chat`; add a `truncated` status | `anchor_client.py`, `orchestrate.py` | step 1 tests pass | mid |
+| 3 | Size the executor budget per endpoint (quirks, then a default well above 8192 for thinking models); one retry with more room on truncation | `orchestrate.py`, `anchor_client.py` | test: retry uses a larger `max_tokens` | mid |
+| 4 | Defaults for `nvidia-build` and the `nemotron-build` row | `anchor_client.py`, `endpoints.yaml` | quirks present | small |
+| 5 | CHANGELOG | `CHANGELOG.md` | entry present | small |
+
+## Done when
+- A cut-off reply is reported as truncated, and retried with more room once.
+- `pytest` passes.
