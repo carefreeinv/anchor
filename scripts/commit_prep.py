@@ -15,6 +15,8 @@ from pathlib import Path
 PROTECTED_BRANCHES = frozenset({"main", "master", "dev", "develop"})
 # orchestrate.py exit: some tasks ok, others not. Keep the work, do not finish.
 PARTIAL_RUN_EXIT = 5
+# orchestrate.py exit: nothing failed, but some step's check could not be run.
+UNVERIFIED_RUN_EXIT = 6
 # Subject prefix of that commit; a resume must not read it as finished work.
 PARTIAL_COMMIT_PREFIX = "Partial run: "
 

@@ -1087,3 +1087,27 @@ def test_build_is_not_preferred_while_the_registry_has_a_nim_row(tmp_path, monke
     monkeypatch.setattr(Fleet, "_nvidia_build_fallback", boom)
     fleet = priority_fleet(tmp_path, monkeypatch, "MODEL_PRIORITY_LOW=nim\n")
     assert fleet.pick("executor", "low").name == "exec-nim"
+
+
+@patch("anchor_client.time.sleep", lambda s: None)
+@patch("anchor_client.requests.post")
+def test_a_read_timeout_is_not_retried_on_the_same_endpoint(mock_post):
+    import anchor_client as ac
+    import requests
+
+    mock_post.side_effect = requests.exceptions.ReadTimeout("read timed out")
+    with pytest.raises(requests.exceptions.ReadTimeout):
+        ac._post_with_retry("http://x/v1/chat/completions", json={}, headers={}, timeout=5)
+    assert mock_post.call_count == 1
+
+
+@patch("anchor_client.time.sleep", lambda s: None)
+@patch("anchor_client.requests.post")
+def test_a_connection_error_is_still_retried(mock_post):
+    import anchor_client as ac
+    import requests
+
+    mock_post.side_effect = requests.exceptions.ConnectionError("refused")
+    with pytest.raises(requests.exceptions.ConnectionError):
+        ac._post_with_retry("http://x/v1/chat/completions", json={}, headers={}, timeout=5)
+    assert mock_post.call_count == ac.MAX_RETRIES + 1

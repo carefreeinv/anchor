@@ -400,6 +400,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-resume", action="store_true",
                    help="do not retry orchestrate after FORMAT/NOOP or remote "
                         "give-up (also ANCHOR_WORK_RESUME=0)")
+    p.add_argument("--fresh-steps", action="store_true",
+                   help="with --run, forget the steps an earlier run recorded at this "
+                        "commit and give every step and endpoint fresh attempts")
     p.add_argument("--heartbeat", metavar="SLUG", help="extend your lease on SLUG")
     p.add_argument("--finish", metavar="SLUG", help="your in-progress SLUG → review-needed/")
     p.add_argument("--return", dest="return_ready", metavar="SLUG",
@@ -527,7 +530,9 @@ def build_parser() -> argparse.ArgumentParser:
                    "terminal without --json)")
     p.add_argument("--endpoint", help="registry endpoint for work/critic")
     p.add_argument("--registry", help="endpoints.yaml (default: scripts/endpoints.yaml)")
-    p.add_argument("--agent-id", help="lease identity (default: anchor-$USER)")
+    p.add_argument("--agent-id",
+                   help="lease identity (default: anchor-$USER, or anchor-$USER-N "
+                   "while another watcher runs as it)")
     p.add_argument("--land", action="store_true",
                    help="FF-merge critic ACCEPT to local integration")
     p.add_argument("--promote", action="store_true",
@@ -652,7 +657,8 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
             root=args.root, slug=args.slug, no_fit_check=args.no_fit_check,
             run=not args.no_run, no_finish=args.no_finish,
             no_commit=getattr(args, "no_commit", False),
-            no_resume=getattr(args, "no_resume", False), **worker,
+            no_resume=getattr(args, "no_resume", False),
+            fresh_steps=getattr(args, "fresh_steps", False), **worker,
         ), answers, ctx)
     if verb == "models":
         if args.list or args.action == "list" or not args.alias:

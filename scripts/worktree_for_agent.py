@@ -24,15 +24,25 @@ Usage::
   python scripts/worktree_for_agent.py path --project . --agent-id mid-1
   python scripts/worktree_for_agent.py remove --project . --agent-id mid-1
 
+Several processes (watchers in different terminals) may share one repository:
+:func:`repo_lock` is the per-repository lock, shared by every worktree, that
+serializes their git changes (branch and worktree creation, lane commits, pulls,
+merges, promotion, release). It is an OS file lock, so the kernel frees it when
+its holder dies, and it is never held during a model call.
+
 Exit codes: 0 ok, 1 nothing / missing, 2 usage or hard error.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import os
 import re
 import subprocess
 import sys
+import time
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -40,6 +50,11 @@ INTEGRATION_CANDIDATES = ("dev", "develop")
 TRUNK_CANDIDATES = ("main", "master")
 DEFAULT_REL_ROOT = Path("var") / "worktrees"
 REGISTRY_NAME = "registry.json"
+LOCKS_DIRNAME = "anchor-locks"
+REPO_LOCK_NAME = "repo.lock"
+REPO_LOCK_TIMEOUT_ENV = "ANCHOR_REPO_LOCK_TIMEOUT"
+DEFAULT_REPO_LOCK_TIMEOUT = 60.0
+_LOCK_POLL_S = 0.05
 
 
 class WorktreeError(Exception):
@@ -48,6 +63,175 @@ class WorktreeError(Exception):
 
 class DirtyWorktreeError(WorktreeError):
     """Switching feature branches would carry uncommitted files onto the next slug."""
+
+
+class RepoBusy(WorktreeError):
+    """Another process held the repository lock for the whole bounded wait."""
+
+
+# --- OS file locks ------------------------------------------------------------
+
+
+def _try_os_lock(fd: int) -> bool:
+    if os.name == "nt":
+        import msvcrt
+
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _os_unlock(fd: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+class FileLock:
+    """An exclusive OS lock on ``path``; the kernel frees it when the holder dies.
+
+    The file is never deleted (deleting a lock file races other openers), so a
+    file left by a dead process is simply free. The holder writes its pid into
+    the file for messages only; the lock itself, never the pid, decides.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._fd: int | None = None
+
+    @property
+    def held(self) -> bool:
+        return self._fd is not None
+
+    def acquire(self, timeout: float = 0.0) -> bool:
+        """Take the lock, waiting at most ``timeout`` seconds. False when busy."""
+        if self._fd is not None:
+            return True
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+        deadline = time.monotonic() + max(0.0, timeout)
+        while not _try_os_lock(fd):
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                return False
+            time.sleep(_LOCK_POLL_S)
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        self._fd = fd
+        return True
+
+    def release(self) -> None:
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        try:
+            _os_unlock(fd)
+        finally:
+            os.close(fd)
+
+    def holder_pid(self) -> int | None:
+        """The pid the last holder wrote (diagnostics only; may be stale)."""
+        try:
+            return int(self.path.read_text(encoding="ascii").strip() or "0") or None
+        except (OSError, ValueError):
+            return None
+
+    def is_held_elsewhere(self) -> bool:
+        """True when a live process (or this one, via another handle) holds it."""
+        if self._fd is not None or not self.path.is_file():
+            return self._fd is not None
+        try:
+            fd = os.open(self.path, os.O_RDWR)
+        except OSError:
+            return False
+        try:
+            if not _try_os_lock(fd):
+                return True
+            _os_unlock(fd)
+            return False
+        finally:
+            os.close(fd)
+
+
+def git_common_dir(project: Path) -> Path | None:
+    """The git dir every worktree of ``project`` shares, or None outside git."""
+    try:
+        r = _run(["git", "rev-parse", "--git-common-dir"], cwd=Path(project), check=False)
+    except OSError:
+        return None
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    return (Path(project) / r.stdout.strip()).resolve()
+
+
+def locks_dir(project: Path) -> Path | None:
+    """Anchor's per-repository lock directory (inside the shared git dir)."""
+    common = git_common_dir(project)
+    return common / LOCKS_DIRNAME if common is not None else None
+
+
+def repo_lock_timeout() -> float:
+    raw = os.environ.get(REPO_LOCK_TIMEOUT_ENV, "").strip()
+    try:
+        return max(0.0, float(raw)) if raw else DEFAULT_REPO_LOCK_TIMEOUT
+    except ValueError:
+        return DEFAULT_REPO_LOCK_TIMEOUT
+
+
+_held_repo_locks: dict[Path, int] = {}
+
+
+@contextlib.contextmanager
+def repo_lock(project: Path, *, timeout: float | None = None) -> Iterator[None]:
+    """Hold the per-repository git lock (shared across worktrees) for the block.
+
+    Re-entrant within one process. Waits at most ``timeout`` seconds (default
+    ``$ANCHOR_REPO_LOCK_TIMEOUT`` or 60), then raises :class:`RepoBusy`. Outside
+    a git repository there is nothing to serialize and the block just runs.
+    Never touches git's own lock files (``index.lock`` and friends).
+    """
+    where = locks_dir(Path(project))
+    if where is None:
+        yield
+        return
+    path = where / REPO_LOCK_NAME
+    if _held_repo_locks.get(path):
+        _held_repo_locks[path] += 1
+        try:
+            yield
+        finally:
+            _held_repo_locks[path] -= 1
+        return
+    lock = FileLock(path)
+    wait = repo_lock_timeout() if timeout is None else timeout
+    if not lock.acquire(wait):
+        pid = lock.holder_pid()
+        raise RepoBusy(
+            f"repository busy: another anchor process{f' (pid {pid})' if pid else ''} "
+            f"held {path} for {wait:g}s; retry later"
+        )
+    _held_repo_locks[path] = 1
+    try:
+        yield
+    finally:
+        _held_repo_locks.pop(path, None)
+        lock.release()
 
 
 @dataclass
@@ -155,6 +339,11 @@ def ensure_integration_branch(
 ) -> tuple[str, bool]:
     """Return (branch_name, created). Prefer dev/develop; else create dev from trunk."""
     assert_git_repo(project)
+    with repo_lock(project):
+        return _ensure_integration_branch(project, push=push)
+
+
+def _ensure_integration_branch(project: Path, *, push: bool) -> tuple[str, bool]:
     local = _local_branches(project)
     remote = _remote_branches(project)
 
@@ -356,12 +545,28 @@ def ensure_worktree(
     slug: str | None = None,
     push_integration: bool = False,
 ) -> WorktreeRecord:
-    """Create or reuse a worktree for agent_id; optional feature branch for slug."""
+    """Create or reuse a worktree for agent_id; optional feature branch for slug.
+
+    Runs under :func:`repo_lock`, so parallel agents never race on branch or
+    worktree creation; a lock held past the wait raises :class:`RepoBusy`.
+    """
     project = project.resolve()
     assert_git_repo(project)
     if not agent_id or not str(agent_id).strip():
         raise WorktreeError("--agent-id is required")
+    with repo_lock(project):
+        return _ensure_worktree(
+            project, agent_id, slug=slug, push_integration=push_integration,
+        )
 
+
+def _ensure_worktree(
+    project: Path,
+    agent_id: str,
+    *,
+    slug: str | None,
+    push_integration: bool,
+) -> WorktreeRecord:
     integration, created_int = ensure_integration_branch(
         project, push=push_integration
     )

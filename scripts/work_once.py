@@ -48,6 +48,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import plan_store
@@ -80,6 +81,7 @@ from plan_select import (
     plans_root_for,
     select_one,
 )
+from step_ledger import run_deadline
 
 
 def _load_endpoint(
@@ -348,7 +350,9 @@ def classify_orchestrate_run(
 
     FORMAT/NOOP 0-ok and a missing executor (timeout / unreachable) are
     ``remote-give-up``. ``failed-scope`` / ``failed-role`` / ``refused-fit``
-    are ``hard-stop``. Exit 0 is ``ok``.
+    are ``hard-stop``. Exit 0 is ``ok``. A run the step driver finished (its
+    payload carries ``budget``) is never ``remote-give-up``: it already tried
+    every endpoint within its attempts and time, so a resume would only repeat it.
     """
     if exit_code == 0:
         return CLASS_OK
@@ -370,6 +374,8 @@ def classify_orchestrate_run(
         and bool(statuses)
         and (all(s in _GIVE_UP_STATUSES for s in statuses) or fmt_noop)
     )
+    if "budget" in payload:
+        return CLASS_OTHER
     if give:
         return CLASS_REMOTE
     if _NO_HEALTHY in err:
@@ -415,6 +421,48 @@ def _strip_out(extra: list[str]) -> list[str]:
     return out
 
 
+def _flag_value(extra: list[str], flag: str) -> str | None:
+    """Value of ``--flag V`` or ``--flag=V`` in *extra*; None when absent or dangling."""
+    for i, tok in enumerate(extra):
+        if tok == flag:
+            return extra[i + 1] if i + 1 < len(extra) else None
+        if tok.startswith(flag + "="):
+            return tok.split("=", 1)[1]
+    return None
+
+
+def with_deadline(extra: list[str]) -> tuple[list[str], float]:
+    """*extra* carrying one ``--deadline`` for every orchestrate call of this run.
+
+    An explicit ``--deadline`` wins; else ``--time-budget`` minutes from now; else
+    ``$ANCHOR_WORK_TIME_BUDGET``. A malformed value falls back to the default.
+    """
+    def number(flag: str) -> float | None:
+        raw = _flag_value(extra, flag)
+        try:
+            return float(raw) if raw is not None else None
+        except ValueError:
+            return None
+
+    given = number("--deadline")
+    deadline = run_deadline(given, number("--time-budget"))
+    if given is None:
+        kept: list[str] = []
+        skip = False
+        for tok in extra:
+            if skip:
+                skip = False
+                if not tok.startswith("--"):
+                    continue  # the malformed value of a dropped --deadline
+            if tok == "--deadline":
+                skip = True
+                continue
+            if not tok.startswith("--deadline="):
+                kept.append(tok)
+        extra = kept + ["--deadline", f"{deadline:.0f}"]
+    return extra, deadline
+
+
 def run_orchestrate_with_resume(
     run_fn,
     dest: Path,
@@ -423,14 +471,18 @@ def run_orchestrate_with_resume(
     resume: bool = True,
     cap: int = RESUME_CAP,
     out_dir: Path | None = None,
+    payload_sink: dict | None = None,
 ) -> int:
     """Call ``run_fn`` up to ``cap`` times on the same remote-give-up class.
 
-    Every resume after an explore-only run passes ``--no-tools-retry``.
+    Every call gets one shared ``--deadline`` (now + ``$ANCHOR_WORK_TIME_BUDGET``
+    minutes) so resumes spend one time budget, not one each, and no resume starts
+    after it. Every resume after an explore-only run passes ``--no-tools-retry``.
+    The last run's JSON payload goes to ``payload_sink["payload"]``.
     """
-    extra = _strip_out(list(extra or []))
+    extra, deadline = with_deadline(_strip_out(list(extra or [])))
     if not resume or cap <= 1:
-        return int(run_fn(dest, extra))
+        cap = 1
     attempt_dir = Path(out_dir) if out_dir is not None else Path(
         tempfile.mkdtemp(prefix="anchor-resume-")
     )
@@ -445,6 +497,8 @@ def run_orchestrate_with_resume(
             extra_i.append("--no-tools-retry")
         last_code = int(run_fn(dest, extra_i))
         payload = load_run_json(out_path) if out_path.is_file() else None
+        if payload_sink is not None:
+            payload_sink["payload"] = payload
         klass = classify_orchestrate_run(payload, exit_code=last_code)
         if last_code == 0 or klass == CLASS_OK:
             return 0
@@ -455,6 +509,9 @@ def run_orchestrate_with_resume(
         elif klass != first_class:
             return last_code
         explored = explored or _is_explore_only_run(payload)
+        if time.time() >= deadline:
+            print("[work] time budget spent; not resuming", file=sys.stderr)
+            return last_code
         if i + 1 < cap:
             print(
                 f"[work] remote give-up; resume {i + 2}/{cap}",
@@ -1149,21 +1206,27 @@ def _one_claim(root: Path, plans_root: Path, worker, args) -> tuple[int, int]:
             extra,
             resume=resume_enabled(bool(getattr(args, "no_resume", False))),
         )
-        from commit_prep import PARTIAL_RUN_EXIT, after_partial_run, after_run_success
+        from commit_prep import (
+            PARTIAL_RUN_EXIT,
+            UNVERIFIED_RUN_EXIT,
+            after_partial_run,
+            after_run_success,
+        )
 
+        kept_work = (PARTIAL_RUN_EXIT, UNVERIFIED_RUN_EXIT)
         wt = worktree_path
         if wt is None and "--worktree" in extra:
             i = extra.index("--worktree")
             if i + 1 < len(extra):
                 wt = Path(extra[i + 1])
         if code != 0:
-            if code != PARTIAL_RUN_EXIT:  # a partial run is resumable, not a failure
+            if code not in kept_work:  # kept work is resumable, not a failure
                 _file_run_incident(
                     plans_root, _plan_rel(plans_root, plan_path), plan_path,
                     error=f"orchestrate.py exited {code}; plan stays in in-progress/",
                     extra=f"orchestrate_exit={code}",
                 )
-            if code == PARTIAL_RUN_EXIT:
+            if code in kept_work:
                 kept = after_partial_run(
                     wt,
                     slug,
@@ -1176,7 +1239,7 @@ def _one_claim(root: Path, plans_root: Path, worker, args) -> tuple[int, int]:
                 f"(release with --release or wait for TTL)",
                 file=sys.stderr,
             )
-            return (2 if code == PARTIAL_RUN_EXIT else code), 1
+            return (2 if code in kept_work else code), 1
         prep = after_run_success(
             wt,
             slug,

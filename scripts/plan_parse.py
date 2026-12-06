@@ -38,6 +38,7 @@ public output stays a binary take/skip (its established shape, unchanged here);
 from __future__ import annotations
 
 import re
+import shlex
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -79,6 +80,82 @@ def has_goal_section(text: str) -> bool:
     """
     m = GOAL_RE.search(strip_code_fences(text))
     return bool(m and m.group(1).strip())
+
+
+# --- per-step "Verify by" -----------------------------------------------------
+
+_ROW_RE = re.compile(r"^\|\s*\d+\s*\|.+$")
+_CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
+# Heads that are run as written, and those that mean nothing without arguments.
+_RUNNERS = frozenset({
+    "pytest", "python", "python3", "ruff", "mypy", "npm", "make", "cargo",
+    "go", "node", "tsc", "eslint", "shellcheck", "phpunit", "rspec",
+})
+_NEED_ARGS = frozenset({"python", "python3", "node", "go", "cargo", "npm"})
+_SCRIPT_SUFFIXES = (".py", ".sh")
+# A check that expects failure cannot be judged by exit 0.
+_EXPECTS_FAILURE_RE = re.compile(r"(?i)\b(fails?|failing|non-?zero|exits? [1-9])\b")
+
+
+def _cells(row: str) -> list[str]:
+    return [c.strip().replace("\\|", "|") for c in _CELL_SPLIT_RE.split(row.strip().strip("|"))]
+
+
+def step_verify_cells(plan: str) -> list[str | None]:
+    """The "Verify by" cell of each numbered table row, in row order.
+
+    ``None`` for a row whose table has no such column. Rows are the ones
+    ``orchestrate.split_tasks`` turns into tasks, so the two lists align.
+    """
+    out: list[str | None] = []
+    column: int | None = None
+    for line in plan.splitlines():
+        if not line.startswith("|"):
+            column = None
+        elif _ROW_RE.match(line):
+            cells = _cells(line)
+            if column is None:
+                out.append(None)
+            else:
+                out.append(cells[column] if column < len(cells) else "")
+        else:
+            names = [c.lower() for c in _cells(line)]
+            if "verify by" in names:
+                column = names.index("verify by")
+    return out
+
+
+def verify_commands(cell: str) -> tuple[list[list[str]], str]:
+    """``(argv lists, "")`` for a runnable cell, else ``([], why it is not)``.
+
+    Only backticked spans that start with a known test or build tool, or name a
+    ``.py``/``.sh`` script with arguments, count. Nothing goes through a shell.
+    """
+    if _EXPECTS_FAILURE_RE.search(re.sub(r"`[^`]*`", " ", cell)):
+        return [], "the check expects a failure"
+    commands: list[list[str]] = []
+    for span in re.findall(r"`([^`]+)`", cell):
+        words = span.split()
+        if not words:
+            continue
+        head = words[0]
+        script = head.endswith(_SCRIPT_SUFFIXES)
+        if head not in _RUNNERS and not script:
+            continue
+        if (script or head in _NEED_ARGS) and len(words) == 1:
+            continue
+        lexer = shlex.shlex(span, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            argv = list(lexer)
+        except ValueError as exc:
+            return [], f"cannot parse `{span}`: {exc}"
+        if any(arg and set(arg) <= set("();<>|&") for arg in argv):
+            return [], f"`{span}` needs a shell"
+        commands.append(argv)
+    if not commands:
+        return [], "no runnable command in the cell"
+    return commands, ""
 
 
 def safe_read_text(path: Path) -> tuple[str | None, str | None]:

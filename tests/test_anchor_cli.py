@@ -514,6 +514,30 @@ def test_work_run_interactive_exit_2_stays_in_progress(project, monkeypatch):
     assert "bugs/cli-fail-work-f1.local.md" in doc
 
 
+def test_work_run_unverified_parks_flagged_without_incident(project, monkeypatch):
+    import work_once
+
+    payload = {
+        "budget": {"spent": False, "stopped_at": None, "reason": "", "step_attempts": 6},
+        "results": [{"task": "edit | README | it reads well | mid", "status": "unverified",
+                     "attempts": 1, "endpoints": ["ep-a"],
+                     "verify": {"status": "unverified", "cell": "it reads well",
+                                "log": "no runnable command"}}],
+    }
+    monkeypatch.setattr(work_once, "run_orchestrate", _spent_run(6, payload))
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run"],
+        interactive=True,
+    )
+    assert code == 0
+    parked = project / ".plans" / "review-needed" / "f1.md"
+    assert "| 1 | edit | unverified |" in parked.read_text(encoding="utf-8")
+    assert not (project / ".plans" / "bugs" / "cli-fail-work-f1.local.md").exists()
+    assert not (project / ".plans" / "bugs" / "work-incomplete-f1.local.md").exists()
+
+
 def test_work_run_format_noop_resumes_until_ok(project, monkeypatch, tmp_path):
     import work_once
 
@@ -3872,3 +3896,239 @@ def test_bare_work_skips_duplicate_slug(project):
     code, doc = cli(["work", "--no-run", "--root", str(project), "--agent-id", "a1"])
     assert code == 0 and doc["result"]["plan"] == "in-progress/single.md"
     assert (project / ".plans" / "bugs" / "twice.md").is_file()
+
+
+# --- a step-driver run that used its budget ------------------------------------
+
+_SPENT_PAYLOAD = {
+    "budget": {"spent": False, "stopped_at": 2, "reason": "step 2 failed on every endpoint",
+               "step_attempts": 6, "time_budget_s": 3600},
+    "results": [
+        {"task": "write a | `a.txt` | x | mid", "status": "ok", "attempts": 1,
+         "endpoints": ["ep-a"], "step_attempts": 1},
+        {"task": "write b | `b.txt` | `python check_b.py` | mid", "status": "failed-verify",
+         "attempts": 2, "endpoints": ["ep-a", "ep-b"], "step_attempts": 4,
+         "verify": {"status": "failed", "cell": "`python check_b.py`",
+                    "log": "$ python check_b.py\nexit 1\nTraceback (most recent call last):\n"
+                           "  File \"check_b.py\", line 1\nValueError: b.txt is wrong\n"}},
+        {"task": "write c | `c.txt` | x | mid", "status": "not-run", "attempts": 0},
+    ],
+}
+
+
+def _spent_run(code: int, payload: dict):
+    def fake(_dest, extra, **_):
+        p = Path(extra[extra.index("--out") + 1])
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(payload))
+        return code
+    return fake
+
+
+def test_work_run_that_spent_its_budget_parks_flagged_and_files_one_bug(project, monkeypatch):
+    import work_once
+
+    monkeypatch.setattr(work_once, "run_orchestrate", _spent_run(5, _SPENT_PAYLOAD))
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 0
+    parked = project / ".plans" / "review-needed" / "f1.md"
+    assert parked.is_file()
+    body = parked.read_text(encoding="utf-8")
+    assert "## Run report" in body
+    assert "failed-verify" in body and "ValueError: b.txt is wrong" in body
+    assert "not-run" in body
+    assert doc["result"]["flagged"] is True
+    bug = project / ".plans" / "bugs" / "work-incomplete-f1.local.md"
+    assert bug.is_file()
+    text = bug.read_text(encoding="utf-8")
+    assert "review-needed/f1.md" in text
+    assert "Traceback (most recent call last)" in text
+    assert not (project / ".plans" / "bugs" / "cli-fail-work-f1.local.md").exists()
+
+
+def test_work_run_that_spent_its_budget_with_no_work_stays_in_progress(
+    project, monkeypatch, tmp_path,
+):
+    import subprocess
+
+    import work_once
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    subprocess.run(["git", "init", "-q", str(wt)], check=True)
+    subprocess.run(
+        ["git", "-C", str(wt), "-c", "user.email=t@t", "-c", "user.name=t",
+         "commit", "-q", "--allow-empty", "-m", "base"], check=True,
+    )
+    payload = {**_SPENT_PAYLOAD, "results": [
+        {**_SPENT_PAYLOAD["results"][1], "status": "failed-noop"},
+    ]}
+    monkeypatch.setattr(work_once, "run_orchestrate", _spent_run(2, payload))
+    monkeypatch.setattr(
+        work_once, "orchestrate_worktree_args", lambda *a, **k: ["--worktree", str(wt)],
+    )
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 2
+    assert (project / ".plans" / "in-progress" / "f1.md").is_file()
+    assert doc["result"]["work_produced"] is False
+    assert (project / ".plans" / "bugs" / "work-incomplete-f1.local.md").is_file()
+    assert not (project / ".plans" / "bugs" / "cli-fail-work-f1.local.md").exists()
+
+
+def test_watch_land_leaves_a_flagged_plan_for_a_person(repo_project, monkeypatch):
+    import anchor_ops as ops
+
+    plan = repo_project / ".plans" / "review-needed" / "r1.md"
+    plan.write_text(plan.read_text(encoding="utf-8") + "\n## Run report\nstep 2 failed-verify\n")
+
+    def fake_critic(params, ctx, ref, pkg, root, res):
+        res.data["critic"] = {
+            "endpoint": "x", "verdict": "ACCEPT",
+            "text": "## Verdict\nACCEPT\n", "chunks": 1, "passes": ["ACCEPT"],
+        }
+
+    monkeypatch.setattr(ops, "_critic", fake_critic)
+    head = _git(repo_project, "rev-parse", "dev")
+    code, doc = cli(
+        ["watch", "--once", "--no-run", "--land", "--json", "--root", str(repo_project)],
+    )
+    assert code == 0, doc
+    assert doc["result"]["review"]["decision"] == "skip"
+    assert "flagged by anchor work" in doc["result"]["review"]["notes"][0]
+    assert _git(repo_project, "rev-parse", "dev") == head
+    assert plan.is_file()
+
+
+def test_work_run_with_no_worktree_and_nothing_applied_stays_in_progress(project, monkeypatch):
+    import work_once
+
+    payload = {**_SPENT_PAYLOAD, "results": [
+        {**_SPENT_PAYLOAD["results"][1], "status": "failed-noop"},
+    ]}
+    monkeypatch.setattr(work_once, "run_orchestrate", _spent_run(2, payload))
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 2
+    assert (project / ".plans" / "in-progress" / "f1.md").is_file()
+    assert doc["result"]["work_produced"] is False
+    assert "## Run report" not in (project / ".plans" / "in-progress" / "f1.md").read_text()
+
+
+def test_a_clean_run_drops_a_stale_run_report(project, monkeypatch):
+    import work_once
+
+    monkeypatch.setattr(work_once, "run_orchestrate", lambda *a, **k: 0)
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    path = write(project, "features", "f1")
+    path.write_text(path.read_text(encoding="utf-8") + "\n## Run report\nold failure\n")
+    code, _ = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 0
+    text = (project / ".plans" / "review-needed" / "f1.md").read_text(encoding="utf-8")
+    assert "## Run report" not in text and "old failure" not in text
+
+
+def test_a_second_spent_run_appends_run_2_to_the_bug(project):
+    from incident_plan import file_run_report
+
+    plans = project / ".plans"
+    first = file_run_report(plans, plan_rel="review-needed/f1.md", report="## Run report\none\n")
+    file_run_report(plans, plan_rel="review-needed/f1.md", report="## Run report\ntwo\n")
+    body = Path(first["path"]).read_text(encoding="utf-8")
+    assert "## Run 2 —" in body and "## Run 3" not in body
+
+
+def test_a_spent_run_that_kept_nothing_names_fresh_steps(project, monkeypatch, tmp_path):
+    import subprocess
+
+    import work_once
+
+    wt = tmp_path / "wt2"
+    wt.mkdir()
+    subprocess.run(["git", "init", "-q", str(wt)], check=True)
+    subprocess.run(
+        ["git", "-C", str(wt), "-c", "user.email=t@t", "-c", "user.name=t",
+         "commit", "-q", "--allow-empty", "-m", "base"], check=True,
+    )
+    payload = {**_SPENT_PAYLOAD, "results": [
+        {**_SPENT_PAYLOAD["results"][1], "status": "no-endpoint"},
+    ]}
+    seen: list[list[str]] = []
+
+    def fake(_dest, extra, **_):
+        seen.append(list(extra))
+        return _spent_run(2, payload)(_dest, extra)
+
+    monkeypatch.setattr(work_once, "run_orchestrate", fake)
+    monkeypatch.setattr(
+        work_once, "orchestrate_worktree_args", lambda *a, **k: ["--worktree", str(wt)],
+    )
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 2
+    assert "anchor work f1 --fresh-steps" in doc["pending"][0]["detail"]
+    code, _ = cli(
+        ["work", "f1", "--root", str(project), "--agent-id", "a1", "--run", "--fresh-steps",
+         "--json"],
+        interactive=True,
+    )
+    assert "--fresh-steps" in seen[-1]
+
+
+def test_a_flagged_park_without_a_worktree_clears_the_record_in_cwd(
+    project, monkeypatch, tmp_path,
+):
+    import step_ledger
+    import work_once
+
+    monkeypatch.chdir(tmp_path)
+    record = step_ledger.ledger_path(tmp_path, "f1")
+    record.parent.mkdir(parents=True)
+    record.write_text('{"head": null, "steps": {}}')
+    monkeypatch.setattr(work_once, "run_orchestrate", _spent_run(5, _SPENT_PAYLOAD))
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    write(project, "features", "f1")
+    code, _ = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 0
+    assert not record.exists()
+
+
+def test_work_finish_clears_the_step_record(project, monkeypatch):
+    import anchor_ops as ops
+    import plan_finish_gate
+    import plan_lease
+
+    write(project, "in-progress", "f1")
+    plan_lease.claim(project / ".plans", "in-progress/f1.md", "a1",
+                     origin_rel="features/f1.md")
+    monkeypatch.setattr(
+        plan_finish_gate, "check_finish",
+        lambda *a, **k: type("E", (), {"ok": True, "reason": ""})(),
+    )
+    cleared: list[tuple] = []
+    monkeypatch.setattr(ops.step_ledger, "clear", lambda root, slug: cleared.append((root, slug)))
+    code, _ = cli(["work", "--root", str(project), "--agent-id", "a1", "--finish", "f1",
+                   "--json"])
+    assert code == 0
+    assert cleared and cleared[0][1] == "f1"

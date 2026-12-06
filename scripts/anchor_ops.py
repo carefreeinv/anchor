@@ -25,6 +25,10 @@ from typing import Any, Protocol, TextIO
 import plan_finish_gate
 import plan_lease
 import plan_store
+import step_ledger
+import work_report
+from incident_plan import file_run_report
+from worktree_for_agent import FileLock, RepoBusy, locks_dir, repo_lock, safe_agent_id
 
 SCHEMA_VERSION = 1
 VERBS = ("plans", "work", "review", "draft", "fleet-watch", "models", "release", "watch")
@@ -263,11 +267,13 @@ class WorkClaimParams:
     no_finish: bool = False
     no_commit: bool = False
     no_resume: bool = False
+    fresh_steps: bool = False
     tier: str | None = None
     model: str | None = None
     effort: str | None = None
     endpoint: str | None = None
     registry: str | None = None
+    lease_ttl: int = plan_lease.DEFAULT_TTL_SECONDS  # renewed while a run is active
 
 
 @dataclass(frozen=True)
@@ -449,12 +455,23 @@ def commit_lane_move(root: str | Path, slug: str, lane: str, why: str) -> dict[s
     """Light-path commit of a lane move. Never a bare ``git commit``.
 
     Outcomes: ``committed``, ``untracked``, ``refused-merge-in-progress``,
-    ``refused-foreign-staged``.
+    ``refused-foreign-staged``, ``busy`` (another process held the repository
+    lock past the wait) and ``failed`` (git refused, e.g. a foreign
+    ``index.lock``). Neither ``busy`` nor ``failed`` raises: the move is on disk
+    and the next lane commit (``git add .plans/``) picks it up.
     """
     root = Path(root).expanduser().resolve()
     msg = f"Plans: {slug} → {lane} ({why})"
     if _git(root, "rev-parse", "--is-inside-work-tree").returncode != 0:
         return {"outcome": "untracked", "message": msg}
+    try:
+        with repo_lock(root):
+            return _commit_plans(root, msg)
+    except RepoBusy as exc:
+        return {"outcome": "busy", "message": msg, "error": str(exc)}
+
+
+def _commit_plans(root: Path, msg: str) -> dict[str, Any]:
     if _git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0:
         return {"outcome": "refused-merge-in-progress", "message": msg}
     staged = [
@@ -469,6 +486,8 @@ def commit_lane_move(root: str | Path, slug: str, lane: str, why: str) -> dict[s
         }
     add = _git(root, "add", "--", ".plans/")
     if add.returncode != 0:
+        if "index.lock" in (add.stderr or ""):
+            return {"outcome": "failed", "message": msg, "error": add.stderr.strip()}
         return {"outcome": "untracked", "message": msg}
     cached = [
         p for p in _git(root, "diff", "--cached", "--name-only", "--", ".plans/").stdout.splitlines()
@@ -478,9 +497,8 @@ def commit_lane_move(root: str | Path, slug: str, lane: str, why: str) -> dict[s
         return {"outcome": "untracked", "message": msg}
     commit = _git(root, "commit", "-m", msg, "--", ".plans/")
     if commit.returncode != 0:
-        raise CliError(
-            f"plans-only commit failed: {(commit.stderr or commit.stdout).strip() or commit.returncode}"
-        )
+        why = (commit.stderr or commit.stdout).strip() or str(commit.returncode)
+        return {"outcome": "failed", "message": msg, "error": f"plans-only commit failed: {why}"}
     sha = _git(root, "rev-parse", "HEAD").stdout.strip()
     return {"outcome": "committed", "message": msg, "sha": sha}
 
@@ -494,7 +512,8 @@ def _record_lane_commit(res: Result, root: str, slug: str, lane: str, why: str) 
     if outcome == "untracked":
         res.notes.append("lane move (untracked)")
         return
-    res.notes.append(f"lane move not committed: {outcome}")
+    detail = f" ({out['error']})" if out.get("error") else ""
+    res.notes.append(f"lane move not committed: {outcome}{detail}")
 
 
 def _worker(params: WorkListParams | WorkClaimParams):
@@ -693,6 +712,8 @@ def op_work_finish(params: WorkSlugParams, _answers: Answers, ctx: Ctx) -> Resul
             "(stay in-progress; operator exception in ## Handoff to override)"
         )
     dest = plan_lease.finish_to_review(plans, rel, ctx.agent_id)
+    # A plan sent back after review must start its steps over, not resume them.
+    step_ledger.clear(git_dir, params.slug)
     ref = plan_store.ref_for_path(plans, dest)
     res = Result("work", "finish")
     res.data.update(plan=ref.rel if ref else str(dest), agent_id=ctx.agent_id)
@@ -770,7 +791,7 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
         slug=params.slug, path=None, no_fit_check=params.no_fit_check,
         no_dep_check=params.no_dep_check, recover=params.recover,
         allow_assigned=False, agent_id=ctx.agent_id,
-        lease_ttl=plan_lease.DEFAULT_TTL_SECONDS,
+        lease_ttl=params.lease_ttl,
     )
     if params.run and params.registry:
         reg = Path(params.registry)
@@ -824,31 +845,111 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
         except WorktreeError as exc:
             res.exit_code = EXIT_ERROR
             res.error = f"{exc}; plan stays in in-progress/"
+            res.data["work_produced"] = False
             res.need(
                 "execute",
                 NEEDS_MODEL,
                 next_command(f"anchor work {slug}", f"resume {title} once the worktree problem is fixed"),
             )
             return res
-        code = run_orchestrate_with_resume(
-            ctx.run_orchestrate,
-            dest,
-            extra,
-            resume=resume_enabled(bool(params.no_resume)),
-        )
-        res.data["orchestrate_exit"] = code
-        from commit_prep import PARTIAL_RUN_EXIT, after_partial_run, after_run_success
-
         wt = None
         if "--worktree" in extra:
             i = extra.index("--worktree")
             if i + 1 < len(extra):
                 wt = Path(extra[i + 1])
+        if params.fresh_steps:
+            extra = [*extra, "--fresh-steps"]
+        before = _tree_state(wt)
+        sink: dict = {}
+        with plan_lease.heartbeat(plans, rel, ctx.agent_id, ttl_seconds=params.lease_ttl):
+            code = run_orchestrate_with_resume(
+                ctx.run_orchestrate,
+                dest,
+                extra,
+                resume=resume_enabled(bool(params.no_resume)),
+                payload_sink=sink,
+            )
+        res.data["orchestrate_exit"] = code
+        from commit_prep import PARTIAL_RUN_EXIT, after_partial_run, after_run_success
+
+        # orchestrate keeps its step record under the worktree it ran in: --worktree
+        # when given, else the directory it was started from (this process's cwd).
+        ledger_root = wt if wt is not None else Path.cwd()
+
+        def park(how: str) -> None:
+            _park_for_review(res, params, plans, rel, ctx.agent_id, slug, title, how)
+            step_ledger.clear(ledger_root, slug)
+
+        payload = sink.get("payload")
+        if code != 0 and _spent_run(payload):
+            # The step driver already retried every step across endpoints within
+            # its budget: settle the run instead of reporting a CLI failure.
+            res.notes.append(after_partial_run(wt, slug, dest, no_commit=params.no_commit))
+            after = _tree_state(wt)
+            if wt is None or before is None:
+                # No git worktree to commit in: the work is what the steps applied.
+                kept = work_report.applied(payload)
+                res.data["work_produced"] = kept
+            else:
+                kept = after is not None and after[0] != before[0]
+                res.data["work_produced"] = kept or after != before
+            report = work_report.render_run_report(payload, exit_code=code)
+            if kept:
+                work_report.set_run_report(dest, report)
+                res.data["flagged"] = True
+                res.notes.append(
+                    f"{len(work_report.not_done(payload))} step(s) not done, "
+                    f"{len(work_report.unverified(payload))} unverified; "
+                    "the Run report in the plan lists them"
+                )
+                if params.no_finish:
+                    res.notes.append("--no-finish: plan stays in in-progress/")
+                    res.need("review", NEEDS_OPERATOR, detail)
+                else:
+                    park("anchor work --run (flagged)")
+            else:
+                res.exit_code = EXIT_ERROR
+                if not res.data["work_produced"]:
+                    res.error = "no step's work could be kept; plan stays in in-progress/"
+                elif params.no_commit:
+                    res.error = (f"--no-commit: the run's work is left uncommitted in {wt}; "
+                                 "plan stays in in-progress/")
+                else:
+                    res.error = ("the run's work did not pass commit-prep and is left "
+                                 f"uncommitted in {wt}; plan stays in in-progress/")
+                # The step record keeps each endpoint's attempts at this commit, so
+                # a plain rerun would find no endpoint left: name the way out.
+                res.notes.append(
+                    "a plain rerun at this commit gives no endpoint another attempt at "
+                    "the failed step: commit a fix first, or pass --fresh-steps"
+                )
+                res.need(
+                    "execute",
+                    NEEDS_MODEL,
+                    next_command(
+                        f"anchor work {slug} --fresh-steps",
+                        f"retry {title} with fresh attempts for every step",
+                    ),
+                )
+            # Unverified steps are for the reviewer, not a bug: file one only
+            # when a step failed or never ran.
+            info = file_run_report(
+                plans, plan_rel=res.data.get("plan") or rel, report=report,
+                traces=work_report.tracebacks(payload),
+            ) if work_report.not_done(payload) else None
+            if info:
+                res.data["incident_plan"] = info["rel"]
+                res.notes.append(f"filed {info['rel']} with the run report")
+            return res
         if code != 0:
+            res.data["work_produced"] = before is None or _tree_state(wt) != before
             if code == PARTIAL_RUN_EXIT:
                 res.notes.append(
                     after_partial_run(wt, slug, dest, no_commit=params.no_commit)
                 )
+                after = _tree_state(wt)
+                if after is not None:
+                    step_ledger.mark_head(ledger_root, slug, after[0])
             res.exit_code = EXIT_ERROR
             res.error = f"orchestrate.py exited {code}; plan stays in in-progress/"
             res.need(
@@ -889,31 +990,59 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
                 ),
             )
             return res
-        try:
-            parked = plan_lease.finish_to_review(plans, rel, ctx.agent_id)
-            parked_ref = plan_store.ref_for_path(plans, parked)
-            res.data["plan"] = parked_ref.rel if parked_ref else str(parked)
-            parked_slug = parked_ref.slug if parked_ref else slug
-            parked_title = _title(parked_ref) if parked_ref else title
-            res.need(
-                "review",
-                NEEDS_OPERATOR,
-                next_command(
-                    f"anchor review {parked_slug}",
-                    f"review {parked_title}",
-                ),
-            )
-            _record_lane_commit(
-                res, params.root,
-                parked_ref.slug if parked_ref else rel,
-                "review-needed",
-                "anchor work --run",
-            )
-        except plan_lease.ClaimError as exc:
-            res.notes.append(f"auto-finish skipped: {exc}")
+        work_report.set_run_report(dest, None)
+        park("anchor work --run")
         return res
     res.need("execute", NEEDS_MODEL, detail)
     return res
+
+
+# A run that ended on one of these stays in progress with a CLI incident, as
+# before the step driver: retrying elsewhere cannot fix an out-of-scope edit.
+_HARD_STOP_RESULTS = frozenset({"failed-scope", "failed-role", "refused-fit"})
+
+
+def _spent_run(payload: dict | None) -> bool:
+    """True when the step driver finished the run (retries and budget used) without
+    a hard stop — its outcome is a flagged park, not a CLI failure."""
+    if not isinstance(payload, dict) or "budget" not in payload:
+        return False
+    if payload.get("role_violations"):
+        return False
+    return not any(r.get("status") in _HARD_STOP_RESULTS for r in payload.get("results") or [])
+
+
+def _park_for_review(
+    res: Result, params: WorkClaimParams, plans: Path, rel: str, agent_id: str,
+    slug: str, title: str, how: str,
+) -> None:
+    """Move the claimed plan to review-needed and commit the lane move."""
+    try:
+        parked = plan_lease.finish_to_review(plans, rel, agent_id)
+    except plan_lease.ClaimError as exc:
+        res.notes.append(f"auto-finish skipped: {exc}")
+        return
+    parked_ref = plan_store.ref_for_path(plans, parked)
+    res.data["plan"] = parked_ref.rel if parked_ref else str(parked)
+    parked_slug = parked_ref.slug if parked_ref else slug
+    parked_title = _title(parked_ref) if parked_ref else title
+    res.need(
+        "review",
+        NEEDS_OPERATOR,
+        next_command(f"anchor review {parked_slug}", f"review {parked_title}"),
+    )
+    _record_lane_commit(res, params.root, parked_slug, "review-needed", how)
+
+
+def _tree_state(wt: Path | None) -> tuple[str, str] | None:
+    """(HEAD, status) of a worktree, to tell whether a run produced work; None if unknown."""
+    if wt is None:
+        return None
+    head = _git(wt, "rev-parse", "HEAD")
+    status = _git(wt, "status", "--porcelain")
+    if head.returncode != 0 or status.returncode != 0:
+        return None
+    return head.stdout.strip(), status.stdout
 
 
 # --- review --------------------------------------------------------------------
@@ -1167,18 +1296,35 @@ def op_review_promote(params: ReviewPromoteParams, answers: Answers, _ctx: Ctx) 
     if choice != "promote":
         res.notes.append("not promoted; branches unchanged")
         return res
-    sha = ff_mainline(Path(params.root), integ, main)
+    try:
+        with repo_lock(Path(params.root)):
+            if _promote_hint(params.root) is None:
+                res.notes.append("already promoted by another process; branches unchanged")
+                return res
+            sha = ff_mainline(Path(params.root), integ, main)
+    except RepoBusy as exc:
+        raise CliError(str(exc)) from exc
     res.data["merged"] = True
     res.data["head"] = sha
     res.notes.append(f"fast-forwarded {main} to {integ} ({sha[:12]})")
     return res
 
 
-def pick_review_slug(plans: Path) -> str | None:
-    """Highest-priority review-needed slug (Priority → Value → oldest mtime)."""
+def pick_review_slug(
+    plans: Path,
+    *,
+    skip: Callable[[plan_store.PlanRef], bool] | None = None,
+    later: Callable[[plan_store.PlanRef], bool] | None = None,
+) -> str | None:
+    """Highest-priority review-needed slug (Priority → Value → oldest mtime).
+
+    ``skip`` drops a plan (e.g. claimed by another watcher); ``later`` sorts a
+    plan after every other one (e.g. already reviewed at its current head), so
+    each queued plan gets its turn.
+    """
     from plan_select import parse_priority, parse_value
 
-    refs = plan_store.list_lane(plans, "review-needed")
+    refs = [r for r in plan_store.list_lane(plans, "review-needed") if not (skip and skip(r))]
     if not refs:
         return None
     pri = {"P1": 0, "P2": 1, "P3": 2}
@@ -1187,6 +1333,7 @@ def pick_review_slug(plans: Path) -> str | None:
     def key(ref):
         text = ref.path.read_text(encoding="utf-8")
         return (
+            bool(later and later(ref)),
             pri.get(parse_priority(text), 1),
             val.get(parse_value(text), 1),
             ref.path.stat().st_mtime,
@@ -1927,8 +2074,6 @@ def _present_critic(ctx: Ctx, res: Result) -> None:
 
 
 def _approve(res: Result, root: Path, plans: Path, ref, pkg: dict[str, Any]) -> Result:
-    import merge_feature as mf
-
     if pkg.get("remote_only"):
         res.exit_code = EXIT_NEEDS_OPERATOR
         res.need(
@@ -1938,15 +2083,34 @@ def _approve(res: Result, root: Path, plans: Path, ref, pkg: dict[str, Any]) -> 
             "approving now would archive the plan without merging it",
         )
         return res
+    not_ff = (
+        f"{pkg['branch']} is not a fast-forward of {pkg['target']}: a merge commit "
+        f"needs /commit-prep on the merged tree — finish with /review {ref.slug}"
+    )
+    if pkg["branch"] and not pkg["already_merged"] and not pkg["fast_forward"]:
+        res.exit_code = EXIT_NEEDS_OPERATOR
+        res.need("merge-commit", NEEDS_HARNESS, not_ff)
+        return res
+    try:
+        with repo_lock(root):
+            return _merge_and_archive(res, root, plans, ref, pkg, not_ff)
+    except RepoBusy as exc:
+        res.exit_code = EXIT_ERROR
+        res.error = f"not landed: {exc}"
+        return res
+
+
+def _merge_and_archive(
+    res: Result, root: Path, plans: Path, ref, pkg: dict[str, Any], not_ff: str,
+) -> Result:
+    """Merge (when needed) and move to completed/: one step under the repo lock."""
+    import merge_feature as mf
+
+    if plan_store.get(plans, ref.rel) is None:
+        res.exit_code = EXIT_NOTHING
+        res.notes.append(f"{ref.rel} already left review-needed/ (another process); skipped")
+        return res
     if pkg["branch"] and not pkg["already_merged"]:
-        not_ff = (
-            f"{pkg['branch']} is not a fast-forward of {pkg['target']}: a merge commit "
-            f"needs /commit-prep on the merged tree — finish with /review {ref.slug}"
-        )
-        if not pkg["fast_forward"]:
-            res.exit_code = EXIT_NEEDS_OPERATOR
-            res.need("merge-commit", NEEDS_HARNESS, not_ff)
-            return res
         verdict, outcome = mf.run(
             root, ref.slug, tuple(pkg["changed"]),
             expect_head=pkg["head"], target=pkg["target"], title=res.data.get("title", ""),
@@ -2406,6 +2570,16 @@ def git_ff_pull(root: Path) -> dict[str, Any]:
         out["skipped"] = "dirty"
         out["paths"] = dirty
         return out
+    try:
+        with repo_lock(root):
+            return _fetch_ff(root, out)
+    except RepoBusy as exc:
+        out["skipped"] = "busy"
+        out["error"] = str(exc)
+        return out
+
+
+def _fetch_ff(root: Path, out: dict[str, Any]) -> dict[str, Any]:
     fetched = _git_c(root, "fetch")
     if fetched.returncode != 0:
         out["skipped"] = "fetch-failed"
@@ -2475,7 +2649,7 @@ def _watch_banner(ctx: Ctx, params: WatchParams) -> None:
     mode = "once" if params.once else "loop"
     line = (
         f"start root={Path(params.root).resolve()} mode={mode} "
-        f"interval={params.interval}s flags={','.join(on) or 'none'}"
+        f"interval={params.interval}s flags={','.join(on) or 'none'} agent={params.agent_id}"
     )
     if params.endpoint:
         line += f" endpoint={params.endpoint}"
@@ -2497,12 +2671,19 @@ def _watch_work_line(work: dict[str, Any]) -> str:
         line = f"work exit={work.get('exit_code')}"
     if work.get("error"):
         line += f" error: {work['error']}"
+    stuck = work.get("stuck") or {}
+    if stuck.get("returned_to"):
+        line += f"; no work produced, returned to {stuck['returned_to']}"
+    elif stuck.get("plan"):
+        line += f"; stuck in {stuck['plan']}: {stuck['recover']}"
     return line
 
 
 def _watch_review_line(review: dict[str, Any]) -> str:
     if review.get("idle"):
-        return "critic idle (review-needed/ empty)"
+        return f"critic idle ({review.get('reason') or 'review-needed/ empty'})"
+    if review.get("skipped"):
+        return f"critic {review.get('slug')} skipped ({review['skipped']})"
     outcome = review.get("decision") or "none"
     if (review.get("merge") or {}).get("ok"):
         outcome = "landed"
@@ -2537,9 +2718,10 @@ def _reviews_save(root: Path, slug: str, entry: dict[str, Any]) -> None:
     path = _reviews_path(root)
     scratch = path.with_name(f"{path.name}.{os.getpid()}")
     try:
-        scratch.write_text(json.dumps({**_reviews_load(root), slug: entry}), encoding="utf-8")
-        scratch.replace(path)
-    except OSError:
+        with repo_lock(root):  # another watcher's save must not be lost
+            scratch.write_text(json.dumps({**_reviews_load(root), slug: entry}), encoding="utf-8")
+            scratch.replace(path)
+    except (OSError, RepoBusy):
         pass  # forgetting only costs a repeat review
 
 
@@ -2582,23 +2764,84 @@ def _review_matches(seen: Any, key: dict[str, Any]) -> bool:
     return isinstance(critic, dict) and critic.get("verdict") in WATCH_VERDICTS
 
 
-def _watch_review(
-    params: WatchParams, ctx: Ctx, answers: Answers, parked: str | None,
-) -> dict[str, Any]:
-    plans = plans_root(params.root)
-    slug = parked or pick_review_slug(plans)
-    if not slug:
-        return {"idle": True}
-    root = Path(params.root)
-    ref = _one(plans, "review-needed", slug)
-    pkg = _review_package(root, ref.slug)
-    rp = ReviewParams(
+REVIEW_LEASE_TTL = 900  # renewed while the critic runs; a dead watcher's claim lapses
+
+
+def _watch_review_params(params: WatchParams, slug: str) -> ReviewParams:
+    return ReviewParams(
         root=params.root,
         slug=slug,
         delegate=params.delegate or params.endpoint or "auto",
         registry=params.registry,
         critic_passes=max(1, int(params.critic_passes or 2)),
     )
+
+
+def _watch_reviewed(params: WatchParams, root: Path, ref: plan_store.PlanRef) -> bool:
+    """True when the review record already covers this plan at its current head."""
+    text, _ = plan_store.read_text(ref)
+    key = _review_key(
+        root, _review_package(root, ref.slug), text or "", _watch_review_params(params, ref.slug),
+    )
+    return key is not None and _review_matches(_reviews_load(root).get(ref.slug), key)
+
+
+def _watch_pick_review(params: WatchParams, ctx: Ctx, plans: Path, root: Path) -> str | None:
+    """Highest-priority queued plan no other watcher holds; unreviewed plans first."""
+    def claimed(ref: plan_store.PlanRef) -> bool:
+        lease = plan_lease.active_lease(plans, ref.rel)
+        return lease is not None and lease.agent_id != ctx.agent_id
+
+    return pick_review_slug(
+        plans, skip=claimed, later=lambda ref: _watch_reviewed(params, root, ref),
+    )
+
+
+def _watch_review(
+    params: WatchParams, ctx: Ctx, answers: Answers, parked: str | None,
+) -> dict[str, Any]:
+    """Claim one queued plan, critic it and apply the verdict, then free the claim.
+
+    The claim is a machine-local lease on the ``review-needed/`` path, renewed
+    while the critic runs: two watchers never review the same plan at once.
+    """
+    plans = plans_root(params.root)
+    root = Path(params.root)
+    slug = parked or _watch_pick_review(params, ctx, plans, root)
+    if not slug:
+        if plan_store.list_lane(plans, "review-needed"):
+            return {"idle": True, "reason": "every queued plan is claimed by another watcher"}
+        return {"idle": True}
+    ref = _one(plans, "review-needed", slug)
+    try:
+        plan_lease.claim(plans, ref.rel, ctx.agent_id, ttl_seconds=REVIEW_LEASE_TTL)
+    except plan_lease.ClaimError as exc:
+        return {"slug": slug, "idle": False, "skipped": str(exc)}
+    try:
+        if plan_store.get(plans, ref.rel) is None:
+            return {"slug": slug, "idle": False, "skipped": "already left review-needed/"}
+        with plan_lease.heartbeat(
+            plans, ref.rel, ctx.agent_id, ttl_seconds=REVIEW_LEASE_TTL, shared=False,
+        ):
+            return _watch_review_claimed(params, ctx, answers, plans, root, ref)
+    finally:
+        try:
+            plan_lease.release(plans, ref.rel, agent_id=ctx.agent_id, shared=False)
+        except plan_lease.ClaimError:
+            pass  # the claim lapsed and another watcher holds it now: leave theirs
+
+
+def _holds_claim(plans: Path, rel: str, agent_id: str) -> bool:
+    lease = plan_lease.active_lease(plans, rel)
+    return lease is not None and lease.agent_id == agent_id
+
+
+def _watch_review_claimed(
+    params: WatchParams, ctx: Ctx, answers: Answers, plans: Path, root: Path, ref,
+) -> dict[str, Any]:
+    slug = ref.slug
+    pkg = _review_package(root, ref.slug)
+    rp = _watch_review_params(params, slug)
     res = Result("watch", "review")
     res.data.update(plan=ref.rel, **pkg)
     text, _ = plan_store.read_text(ref)
@@ -2626,6 +2869,9 @@ def _watch_review(
     skipped = [n for n in res.notes if str(n).startswith("critic not delegated")]
     if skipped:
         payload["reason"] = str(skipped[0])
+    if not _holds_claim(plans, ref.rel, ctx.agent_id):
+        payload["skipped"] = "review claim lost during the critic; verdict not applied"
+        return payload
     if verdict == "REVISE" and _watch_actionable(str(critic.get("text") or "")):
         rp = ReviewParams(
             root=params.root, slug=slug, decision="needs-work",
@@ -2636,6 +2882,13 @@ def _watch_review(
         payload["decision"] = decided.data.get("decision")
         payload["moved_to"] = decided.data.get("moved_to")
         payload["notes"] = decided.notes
+        return payload
+    if verdict == "ACCEPT" and params.land and work_report.is_flagged(text or ""):
+        payload["decision"] = "skip"
+        payload["notes"] = [
+            "flagged by anchor work (the plan has a Run report with steps not done): "
+            "not landed; a person signs it off with anchor review",
+        ]
         return payload
     if verdict == "ACCEPT" and params.land:
         rp = ReviewParams(
@@ -2662,16 +2915,62 @@ def _watch_review(
     return payload
 
 
+WATCH_ID_SLOTS = 32
+
+
+def _anchor_state_dir(root: str | Path) -> Path:
+    """Per-repository runtime state shared by every worktree (never committed)."""
+    return locks_dir(Path(root)) or plans_root(str(root)) / ".locks"
+
+
+def _watcher_lock(root: str | Path, agent_id: str) -> FileLock:
+    return FileLock(_anchor_state_dir(root) / "watchers" / f"{safe_agent_id(agent_id)}.lock")
+
+
+def _hold_watch_identity(params: WatchParams, ctx: Ctx) -> tuple[WatchParams, Ctx, FileLock]:
+    """One agent id per running watcher, held by an OS lock for the process's life.
+
+    No ``--agent-id``: the first free of ``<default>``, ``<default>-2``, … — a
+    lone watcher keeps the plain default, so a restart resumes as itself. An
+    explicit id held by a live process is refused. A dead process's lock is
+    freed by the kernel, so its stale record never blocks a restart.
+    """
+    explicit = params.agent_id
+    names = [explicit] if explicit else [
+        ctx.agent_id, *(f"{ctx.agent_id}-{n}" for n in range(2, WATCH_ID_SLOTS + 1)),
+    ]
+    for name in names:
+        lock = _watcher_lock(params.root, name)
+        if lock.acquire():
+            return replace(params, agent_id=name), replace(ctx, agent_id=name), lock
+    if explicit:
+        pid = lock.holder_pid()
+        raise CliError(
+            f"agent id {explicit!r} is in use by a running watcher"
+            f"{f' (pid {pid})' if pid else ''}; stop it or pass another --agent-id"
+        )
+    raise CliError(f"all {WATCH_ID_SLOTS} default watcher ids are in use; pass --agent-id")
+
+
+def _watcher_dead(root: str | Path, agent_id: str) -> bool:
+    """True when ``agent_id`` belonged to a watcher on this machine that is not running."""
+    lock = _watcher_lock(root, agent_id)
+    return lock.path.is_file() and not lock.is_held_elsewhere()
+
+
 @_op("watch.tick", mutates=True, requires=NEEDS_MODEL)
 def op_watch_tick(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
     plans_root(params.root)  # refuse a bad root before announcing a start
-    once = replace(params, once=True)
-    _watch_banner(ctx, once)
+    once, ctx, identity = _hold_watch_identity(replace(params, once=True), ctx)
     try:
-        return _watch_cycle(once, answers, ctx, "tick 1")
-    except Exception as exc:
-        _watch_status(ctx, once, f"error: {exc}")
-        raise
+        _watch_banner(ctx, once)
+        try:
+            return _watch_cycle(once, answers, ctx, "tick 1")
+        except Exception as exc:
+            _watch_status(ctx, once, f"error: {exc}")
+            raise
+    finally:
+        identity.release()
 
 
 def _watch_release(
@@ -2731,13 +3030,10 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
             endpoint=params.endpoint,
             registry=params.registry,
         )
-        if params.agent_id:
-            ctx = Ctx(
-                mode=ctx.mode, agent_id=params.agent_id,
-                delegate=ctx.delegate, run_orchestrate=ctx.run_orchestrate,
-                display=ctx.display,
-            )
-        work_res = op_work_claim(claim, answers, ctx)
+        try:
+            work_res = op_work_claim(claim, answers, ctx)
+        except WATCH_STEP_ERRORS as exc:
+            work_res = Result("work", "claim", exit_code=EXIT_ERROR, error=str(exc))
         work_payload = {
             "exit_code": work_res.exit_code,
             "plan": work_res.data.get("plan"),
@@ -2745,6 +3041,10 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
             "error": work_res.error,
             "notes": work_res.notes,
         }
+        if work_res.exit_code == EXIT_ERROR:
+            work_payload["stuck"] = _watch_settle_failed(params, ctx, work_res)
+        elif work_res.exit_code == EXIT_OK and work_res.data.get("plan"):
+            _watch_returns_clear(params.root, str(work_res.data["plan"]))
         rel = str(work_res.data.get("plan") or "")
         lane_name = rel.split("/", 1)
         if len(lane_name) == 2 and lane_name[0] == "review-needed":
@@ -2759,31 +3059,19 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
         res.error = work_payload.get("error") or f"work interrupted (orchestrate exit {code})"
     if not params.no_run:
         _watch_status(ctx, params, _watch_work_line(work_payload))
-    review = _watch_review(params, ctx, answers, parked)
+    try:
+        review = _watch_review(params, ctx, answers, parked)
+    except WATCH_STEP_ERRORS as exc:
+        review = {"idle": False, "slug": parked, "error": str(exc), "exit_code": EXIT_ERROR}
     res.data["review"] = review
     _watch_status(ctx, params, _watch_review_line(review))
+    _watch_stranded(params, ctx, res)
     if params.promote:
-        plans = plans_root(params.root)
-        if not plan_store.list_lane(plans, "review-needed"):
-            promo = _promote_hint(params.root)
-            if promo:
-                integ, main, n = promo
-                _watch_status(ctx, params, f"promote {integ} → {main} starting")
-                try:
-                    sha = ff_mainline(root, integ, main)
-                except CliError as exc:
-                    res.data["promote"] = {
-                        "ok": False, "skipped": "non-ff", "error": str(exc),
-                    }
-                else:
-                    res.data["promote"] = {
-                        "ok": True, "integration": integ, "mainline": main,
-                        "ahead": n, "head": sha,
-                    }
-            else:
-                res.data["promote"] = {"ok": False, "skipped": "not-ahead"}
-        else:
-            res.data["promote"] = {"ok": False, "skipped": "queue-not-empty"}
+        try:
+            with repo_lock(root):
+                res.data["promote"] = _watch_promote(params, ctx, root)
+        except RepoBusy as exc:
+            res.data["promote"] = {"ok": False, "skipped": "busy", "error": str(exc)}
     if params.promote:
         promo_data = res.data["promote"]
         line = "promote ok"
@@ -2796,7 +3084,10 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
         from pending_merges import GitError
 
         try:
-            _watch_release(params, answers, ctx, root, res)
+            with repo_lock(root):
+                _watch_release(params, answers, ctx, root, res)
+        except RepoBusy as exc:
+            res.data["release"] = {"ok": False, "skipped": "busy", "error": str(exc)}
         except (CliError, GitError) as exc:
             res.data["release"] = {"exit_code": EXIT_ERROR, "error": str(exc)}
             res.exit_code = EXIT_ERROR
@@ -2817,13 +3108,124 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
         or work_payload.get("skipped") == "no-run"
         or work_payload.get("exit_code") == EXIT_NOTHING
     )
-    idle_review = bool(review.get("idle")) or (
+    idle_review = bool(review.get("idle") or review.get("skipped")) or (
         bool(review.get("cached")) and review.get("decision") == "skip"
     )
     if idle_work and idle_review and res.exit_code == EXIT_OK:
         res.exit_code = EXIT_NOTHING
         res.notes.append("idle: no ready plan and nothing in review-needed/")
     return res
+
+
+def _watch_promote(params: WatchParams, ctx: Ctx, root: Path) -> dict[str, Any]:
+    """Promote integration → mainline; checked under the repo lock, so a second
+    watcher sees the first one's result and skips."""
+    if plan_store.list_lane(plans_root(params.root), "review-needed"):
+        return {"ok": False, "skipped": "queue-not-empty"}
+    promo = _promote_hint(params.root)
+    if not promo:
+        return {"ok": False, "skipped": "not-ahead"}
+    integ, main, n = promo
+    _watch_status(ctx, params, f"promote {integ} → {main} starting")
+    try:
+        sha = ff_mainline(root, integ, main)
+    except CliError as exc:
+        return {"ok": False, "skipped": "non-ff", "error": str(exc)}
+    return {"ok": True, "integration": integ, "mainline": main, "ahead": n, "head": sha}
+
+
+# A collision or a vanished plan ends this step of the tick, never the watcher.
+WATCH_STEP_ERRORS = (CliError, plan_lease.ClaimError, plan_store.PlanMoveError, RepoBusy)
+WATCH_RETURN_CAP = 2  # times a run that produced nothing goes back to ready
+
+
+def _watch_returns_path(root: str) -> Path:
+    return _anchor_state_dir(root) / "watch-returns.json"
+
+
+def _watch_returns(root: str) -> dict[str, int]:
+    try:
+        data = json.loads(_watch_returns_path(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, int)} if isinstance(data, dict) else {}
+
+
+def _watch_returns_write(root: str, data: dict[str, int]) -> None:
+    path = _watch_returns_path(root)
+    scratch = path.with_name(f"{path.name}.{os.getpid()}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        scratch.write_text(json.dumps(data), encoding="utf-8")
+        scratch.replace(path)
+    except OSError:
+        pass  # losing a count only allows one more retry
+
+
+def _watch_returns_clear(root: str, rel: str) -> None:
+    slug = plan_store.layout().slug_of(rel.rsplit("/", 1)[-1])
+    data = _watch_returns(root)
+    if data.pop(slug, None) is not None:
+        _watch_returns_write(root, data)
+
+
+def _watch_settle_failed(params: WatchParams, ctx: Ctx, work_res: Result) -> dict[str, Any] | None:
+    """A failed run never leaves a silently stuck plan.
+
+    No work produced (and fewer than ``WATCH_RETURN_CAP`` returns so far): the
+    plan goes back to its ready lane for the next tick. Otherwise it stays in
+    ``in-progress/`` under this watcher's lease and the recover command is logged.
+    """
+    rel = str(work_res.data.get("plan") or "")
+    plans = plans_root(params.root)
+    ref = plan_store.get(plans, rel) if rel.startswith("in-progress/") else None
+    if ref is None:
+        return None
+    if work_res.data.get("work_produced") is False:
+        counts = _watch_returns(params.root)
+        if counts.get(ref.slug, 0) < WATCH_RETURN_CAP:
+            try:
+                dest = plan_lease.return_to_ready(plans, ref.rel, agent_id=ctx.agent_id)
+            except plan_lease.ClaimError:
+                dest = None
+            back = plan_store.ref_for_path(plans, dest) if dest else None
+            if back is not None:
+                _watch_returns_write(params.root, {**counts, ref.slug: counts.get(ref.slug, 0) + 1})
+                commit_lane_move(params.root, back.slug, back.lane, "anchor watch: run produced no work")
+                return {"returned_to": back.rel}
+    return {
+        "plan": ref.rel,
+        "recover": f"resume with `anchor work {ref.slug} --agent-id {ctx.agent_id}`",
+    }
+
+
+_STRANDED_LOGGED: set[tuple[str, str, str]] = set()
+
+
+def _watch_stranded(params: WatchParams, ctx: Ctx, res: Result) -> None:
+    """Log (once per process) in-progress plans whose watcher is no longer running."""
+    plans = plans_root(params.root)
+    found = []
+    for ref in plan_store.list_lane(plans, "in-progress"):
+        lease = plan_lease.read_lease(plans, ref.rel)
+        if lease is None or lease.agent_id == ctx.agent_id:
+            continue
+        if not _watcher_dead(params.root, lease.agent_id):
+            continue
+        entry = {
+            "plan": ref.rel, "agent_id": lease.agent_id,
+            "recover": f"resume with `anchor work {ref.slug} --agent-id {lease.agent_id}`",
+        }
+        found.append(entry)
+        seen = (str(plans), ref.rel, lease.agent_id)
+        if seen not in _STRANDED_LOGGED:
+            _STRANDED_LOGGED.add(seen)
+            _watch_status(
+                ctx, params,
+                f"stranded {ref.rel}: its watcher {lease.agent_id} is not running; {entry['recover']}",
+            )
+    if found:
+        res.data["stranded"] = found
 
 
 class _WatchStop(BaseException):
@@ -2847,6 +3249,7 @@ def op_watch_loop(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
             raise _WatchStop
 
     plans = plans_root(params.root)
+    params, ctx, identity = _hold_watch_identity(params, ctx)
     _watch_banner(ctx, params)
     prev_int = sig.signal(sig.SIGINT, _stop)
     prev_term = sig.signal(sig.SIGTERM, _stop)
@@ -2892,6 +3295,7 @@ def op_watch_loop(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
         raise
     finally:
         stop["waiting"] = False
+        identity.release()
         why = f" ({stop['signal']})" if stop["signal"] else ""
         _watch_status(ctx, params, f"stop ticks={n}{why}")
         held = params.hold_signals and bool(stop["signal"])

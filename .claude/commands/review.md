@@ -376,7 +376,10 @@ Show the human, in one structured block:
 1. Plan identity (path, slug, Goal)
 2. **`## Handoff` note, when the plan body has one** — a `hold — <reason> — <date>`
    line means the operator parked this deliberately for testing, so lead with it:
-   the reason is usually the thing to check before approving
+   the reason is usually the thing to check before approving. A **`## Run report`**
+   means `anchor work` spent its retries and time with steps not done and parked the
+   plan flagged: lead with its failed, unverified and not-run steps and their check
+   output (a `work-incomplete-<slug>` bug carries the same report)
 3. Evidence (diff, Done when, PR/URLs, commits ahead of integration)
 4. AI verdict + top findings (or skip/fail reason)
 5. How to exercise the system (launch URLs/commands)

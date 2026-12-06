@@ -153,6 +153,8 @@ FLEET_FILES: list[str] = [
     "scripts/apply_executor_diff.py",
     "scripts/handoff.py",
     "scripts/work_once.py",
+    "scripts/step_ledger.py",
+    "scripts/work_report.py",
     "scripts/commit_prep.py",
     "scripts/plan_select.py",
     "scripts/plan_parse.py",

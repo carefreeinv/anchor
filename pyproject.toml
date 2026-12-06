@@ -50,7 +50,9 @@ py-modules = [
     "plan_watch",
     "release_progress",
     "scope_gate",
+    "step_ledger",
     "work_once",
+    "work_report",
     "worktree_for_agent",
     "write_aider_env",
 ]

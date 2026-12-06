@@ -1,6 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from plan_parse import (
     TriageAction,
     has_goal_section,
@@ -188,3 +189,37 @@ def test_triage_missing_goal_beats_deps_and_assignee_ordering():
     rec = _record(has_goal=False, deps_met=False, deps_unmet=("x",))
     verdict = triage_plan(rec, _worker())
     assert "Goal" in verdict.reason
+
+
+def test_step_verify_cells_align_with_rows():
+    from plan_parse import step_verify_cells
+
+    plan = (
+        "| # | Task | Verify by |\n|---|---|---|\n"
+        "| 1 | a | `pytest -q` |\n| 2 | b | `rg a \\| wc` |\n\n"
+        "| # | Other |\n|---|---|\n| 1 | c |\n"
+    )
+    assert step_verify_cells(plan) == ["`pytest -q`", "`rg a | wc`", None]
+
+
+@pytest.mark.parametrize("cell", [
+    "entry present",
+    "step 1 test passes",
+    "`pytest -q tests/x.py` fails",
+    "tests in `tests/test_x.py` pass",
+    "no `git push` happens",
+    "`pytest -q && rm -rf build`",
+    "`python x.py <plan>`",
+])
+def test_verify_commands_refuses_what_it_cannot_run(cell):
+    from plan_parse import verify_commands
+
+    commands, why = verify_commands(cell)
+    assert commands == [] and why
+
+
+def test_verify_commands_extracts_backticked_commands():
+    from plan_parse import verify_commands
+
+    commands, _ = verify_commands("`pytest -q` and `gen.py --id 'A|B'` exit 0; see `README`")
+    assert commands == [["pytest", "-q"], ["gen.py", "--id", "A|B"]]

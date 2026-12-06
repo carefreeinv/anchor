@@ -309,12 +309,16 @@ def _post_with_retry(url: str, *, json: dict, headers: dict, timeout: int) -> re
     """POST with a couple of short retries for transient connection errors / 5xx.
 
     The swarm tier in particular is CPU-bound and flaky under load, so a bare
-    single-shot request is too brittle to trust.
+    single-shot request is too brittle to trust. A read timeout is not retried:
+    the endpoint accepted the request and then sat on it for the whole timeout,
+    and asking it again only repeats that wait. The caller moves on instead.
     """
     last_exc: Exception | None = None
     for attempt in range(MAX_RETRIES + 1):
         try:
             resp = requests.post(url, json=json, headers=headers, timeout=timeout)
+        except requests.exceptions.ReadTimeout:
+            raise
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
             last_exc = exc
         else:
@@ -557,8 +561,7 @@ class Endpoint:
              temperature: float | None = None, max_tokens: int = 4096,
              timeout: int | None = None, _budget_retry: bool = False) -> str:
         if timeout is None:
-            raw = self.quirks.get("timeout")
-            timeout = int(raw) if raw is not None else 600
+            timeout = endpoint_timeout(self)
         msgs = [dict(m) for m in messages]
 
         # Registry-driven guardrail line(s) a model needs to behave (Gemma's BLOCKED
@@ -700,6 +703,13 @@ class Endpoint:
 
 
 HEALTH_TIMEOUT_S = 3.0
+DEFAULT_CHAT_TIMEOUT_S = 600
+
+
+def endpoint_timeout(ep) -> int:
+    """Chat timeout in seconds: the endpoint's ``timeout`` quirk, else 600."""
+    raw = (getattr(ep, "quirks", None) or {}).get("timeout")
+    return int(raw) if raw is not None else DEFAULT_CHAT_TIMEOUT_S
 NVIDIA_BUILD_ENDPOINT_NAME = "nvidia-build"
 
 
