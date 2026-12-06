@@ -587,9 +587,15 @@ def release_file(plans_root: Path, slug: str) -> Path:
 
 
 def create(plans_root: Path, lane: str, slug: str, text: str, *, local: bool = False) -> PlanRef:
-    """Write a new plan. Refuses when that slug already has a plan in ``lane``."""
-    if lookup(plans_root, lane, slug):
-        raise FileExistsError(f"a plan named {slug!r} already exists in {lane}/")
+    """Write a new plan. Refuses when that slug already has a plan in any lane.
+
+    ``completed/`` counts too (only dated ``YYYY-MM-DD-<slug>`` history does not),
+    because a second copy is exactly what ``duplicate_slugs`` reports.
+    """
+    taken = find_slug(plans_root, slug, dated=False)
+    if taken:
+        where = ", ".join(dict.fromkeys(f"{r.lane}/" for r in taken))
+        raise FileExistsError(f"a plan named {slug!r} already exists in {where}")
     names = _layout.names_for(slug)
     ref = _ref(plans_root, lane, names[1] if local else names[0])
     ref.path.parent.mkdir(parents=True, exist_ok=True)

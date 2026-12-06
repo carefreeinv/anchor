@@ -482,3 +482,19 @@ def test_duplicate_slugs_spans_lanes_only(tmp_path):
     assert plan_store.duplicate_notes(plans) == [
         "foo in features/ and review-needed/: keep one"
     ]
+
+
+def test_create_refuses_a_slug_held_in_another_lane(plans):
+    _write(plans, "bugs", "shared-slug")
+    with pytest.raises(FileExistsError) as exc:
+        plan_store.create(plans, "drafts", "shared-slug", "# Plan: x\n")
+    assert "bugs/" in str(exc.value)
+    assert not plan_store.lookup(plans, "drafts", "shared-slug")
+
+
+def test_create_refuses_a_slug_in_completed_but_not_its_dated_history(plans):
+    _write(plans, "completed", "done-slug")
+    with pytest.raises(FileExistsError, match="completed/"):
+        plan_store.create(plans, "drafts", "done-slug", "# Plan: x\n")
+    _write(plans, "completed", "2026-01-02-old-slug")
+    assert plan_store.create(plans, "drafts", "old-slug", "# Plan: x\n").lane == "drafts"

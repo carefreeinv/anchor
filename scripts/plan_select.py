@@ -1232,8 +1232,12 @@ def select_one(
 
     # Ready lanes only — bare pick never resumes/reclaims in-progress. Resuming
     # your own work is an explicit named claim (resolve_target enforces the lease).
+    dupes = plan_store.duplicate_slugs(plans_root)
     for rec in inventory_ready(plans_root, worker):
         if rec.rel in skip:
+            continue
+        # A slug in two lanes is for a person to settle, never a pick.
+        if rec.slug.lower() in dupes:
             continue
         # Assigned to a named person → never a bare pick, regardless of fit.
         # (A named target still returns the record so callers can refuse loudly.)
