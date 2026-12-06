@@ -37,6 +37,8 @@ EXIT_OK = 0
 EXIT_NOTHING = 1
 EXIT_ERROR = 2
 EXIT_NEEDS_OPERATOR = 3
+# `anchor work --run` found no model to run the plan, before claiming anything.
+EXIT_CANNOT_DELEGATE = 4
 
 NEEDS_MODEL = "model"
 NEEDS_OPERATOR = "operator"
@@ -48,6 +50,8 @@ MYTHOS_CORE = "anchor/system-prompts/mythos-core.md"
 
 DelegateFn = Callable[[str, str, str | None, str], tuple[str, str]]
 RunOrchFn = Callable[[Path, list[str]], int]
+# Why no executor can run a plan right now (None: one can). Must be quick.
+ExecutorCheckFn = Callable[["WorkClaimParams"], "str | None"]
 DisplayFn = Callable[[str], None]
 
 
@@ -193,6 +197,7 @@ class Ctx:
     delegate: DelegateFn | None = None
     run_orchestrate: RunOrchFn | None = None
     display: DisplayFn | None = None
+    check_executor: ExecutorCheckFn | None = None
 
 
 @dataclass(frozen=True)
@@ -766,6 +771,13 @@ def op_work_return(params: WorkSlugParams, _answers: Answers, ctx: Ctx) -> Resul
     return res
 
 
+def _work_run_blocker(params: WorkClaimParams, ctx: Ctx) -> str | None:
+    """Why ``--run`` could not reach a model, checked before any claim."""
+    if params.registry and not Path(params.registry).is_file():
+        return f"registry not found: {params.registry}"
+    return ctx.check_executor(params) if ctx.check_executor is not None else None
+
+
 @_op("work.claim", mutates=True, requires=NEEDS_MODEL)
 def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Result:
     import argparse
@@ -793,10 +805,18 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
         allow_assigned=False, agent_id=ctx.agent_id,
         lease_ttl=params.lease_ttl,
     )
-    if params.run and params.registry:
-        reg = Path(params.registry)
-        if not reg.is_file():
-            raise CliError(f"registry not found: {reg}")
+    if params.run and ctx.run_orchestrate is not None:
+        why = _work_run_blocker(params, ctx)
+        if why:
+            res.exit_code = EXIT_CANNOT_DELEGATE
+            res.error = f"cannot delegate: {why}; no plan was claimed"
+            res.data["cannot_delegate"] = why
+            res.need(
+                "execute", NEEDS_HARNESS,
+                "no model can run the plan: the calling agent works it itself, "
+                "or fix the fleet and run `anchor work` again",
+            )
+            return res
     try:
         dest = pick_claim_one(plans, _worker(params), ns)
     except ValueError as exc:

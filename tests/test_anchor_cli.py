@@ -382,11 +382,86 @@ def test_work_run_missing_registry_errors(project, tmp_path, monkeypatch):
             "--no-fit-check",
         ],
     )
-    assert code == 2
+    assert code == 4
     assert "registry not found" in (doc.get("error") or "")
+    assert doc["result"]["cannot_delegate"].startswith("registry not found")
     assert not ran
     assert (project / ".plans" / "features" / "f1.md").is_file()
     assert not (project / ".plans" / "in-progress" / "f1.md").exists()
+
+
+def test_work_run_cannot_delegate_before_claiming(project, monkeypatch):
+    """No usable model: a distinct exit 4, said before any claim or lane commit."""
+    import anchor_cli
+    import work_once
+
+    ran: list = []
+    seen: list = []
+    monkeypatch.setattr(work_once, "run_orchestrate", lambda *a, **k: ran.append(True) or 0)
+
+    def blocker(**kw):
+        seen.append(kw)
+        return "no reachable executor endpoint in r.yaml, and no NVIDIA Build fallback"
+
+    monkeypatch.setattr(anchor_cli, "executor_blocker", blocker)
+    write(project, "bugs", "b1")
+    code, doc = cli(["work", "--root", str(project), "--agent-id", "a1", "--run",
+                     "--endpoint", "e1", "--effort", "low"])
+    assert code == 4
+    assert doc["ok"] is False
+    assert doc["error"].startswith("cannot delegate: no reachable executor")
+    assert "no plan was claimed" in doc["error"]
+    assert doc["pending"] == [{
+        "step": "execute", "needs": "harness",
+        "detail": "no model can run the plan: the calling agent works it itself, "
+                  "or fix the fleet and run `anchor work` again",
+    }]
+    assert seen and seen[0]["endpoint"] == "e1" and seen[0]["effort"] == "low"
+    assert not ran
+    assert (project / ".plans" / "bugs" / "b1.md").is_file()
+    assert not list((project / ".plans" / "in-progress").glob("*.md"))
+    assert not (project / ".plans" / ".leases").exists() or not any(
+        (project / ".plans" / ".leases").iterdir())
+
+
+def test_work_no_run_claims_without_checking_executors(project, monkeypatch):
+    import anchor_cli
+
+    monkeypatch.setattr(anchor_cli, "executor_blocker",
+                        lambda **kw: pytest.fail("--no-run must not probe the fleet"))
+    write(project, "bugs", "b1")
+    code, doc = cli(["work", "--root", str(project), "--agent-id", "a1", "--no-run"])
+    assert code == 0
+    assert doc["result"]["plan"] == "in-progress/b1.md"
+
+
+@pytest.mark.real_executor_check
+def test_executor_blocker_reasons(tmp_path, monkeypatch):
+    import anchor_cli
+
+    monkeypatch.setenv("ANCHOR_PREFER_LOCAL", "1")  # no NVIDIA Build fallback
+    kw = dict(endpoint=None, effort=None, overlay_root=tmp_path)
+    missing = tmp_path / "missing.yaml"
+    assert anchor_cli.executor_blocker(registry=str(missing), **kw) == (
+        f"no endpoint registry at {missing}")
+    reg = tmp_path / "r.yaml"
+    reg.write_text(
+        "endpoints:\n"
+        "  - name: dead\n"
+        "    tier: executor\n"
+        "    base_url: http://127.0.0.1:9/v1\n"
+        "    model: m\n"
+        "roles:\n"
+        "  executor: [executor]\n",
+        encoding="utf-8",
+    )
+    why = anchor_cli.executor_blocker(registry=str(reg), **kw)
+    assert why == f"no reachable executor endpoint in {reg}, and no NVIDIA Build fallback"
+    named = anchor_cli.executor_blocker(registry=str(reg), **{**kw, "endpoint": "nope"})
+    assert named == f"no endpoint named 'nope' in {reg}"
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("endpoints: [", encoding="utf-8")
+    assert anchor_cli.executor_blocker(registry=str(bad), **kw).startswith(f"cannot load {bad}")
 
 
 def test_work_run_forwards_endpoint_interactive(project, monkeypatch, tmp_path):

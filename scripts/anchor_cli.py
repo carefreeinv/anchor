@@ -252,6 +252,42 @@ def _chat_bounded(ep, msgs, *, wall: float, **kw) -> str:
 JUDGMENT_EFFORT = {"critic": "high", "planner": "high"}
 
 
+def executor_blocker(
+    *,
+    registry: str | None,
+    endpoint: str | None,
+    effort: str | None,
+    overlay_root: str | Path | None,
+) -> str | None:
+    """Why ``anchor work --run`` cannot reach an executor right now, else None.
+
+    Loads the fleet as ``orchestrate.py`` does and asks for a healthy executor
+    (connect probes of a few seconds each, NVIDIA Build fallback included), so a
+    harness learns "no model" before any plan is claimed.
+    """
+    try:
+        import anchor_client
+    except ImportError as exc:
+        return f"running a model needs the {exc.name!r} package"
+    reg = Path(registry) if registry else anchor_client.DEFAULT_REGISTRY
+    if not reg.is_file():
+        return f"no endpoint registry at {reg}"
+    bound = Path(overlay_root) if overlay_root is not None else (
+        plan_store.discover_project_root(Path.cwd()) or Path.cwd())
+    try:
+        fleet = anchor_client.Fleet(reg, overlay_root=bound)
+    except Exception as exc:
+        return f"cannot load {reg}: {exc}"
+    if endpoint:
+        try:
+            fleet.lookup(endpoint)
+        except LookupError:
+            return f"no endpoint named {endpoint!r} in {reg}"
+    if not fleet.executor_candidates(effort):
+        return f"no reachable executor endpoint in {reg}, and no NVIDIA Build fallback"
+    return None
+
+
 def delegate(
     mode: Mode,
     *,
@@ -887,6 +923,10 @@ def main(
     ctx = Ctx(mode=mode, agent_id=agent_id)
     ctx.delegate = lambda endpoint, role, registry, user: delegate(
         mode, endpoint=endpoint, role=role, registry=registry, user=user,
+        overlay_root=getattr(args, "root", None),
+    )
+    ctx.check_executor = lambda p: executor_blocker(
+        registry=p.registry, endpoint=p.endpoint, effort=p.effort,
         overlay_root=getattr(args, "root", None),
     )
     from work_once import run_orchestrate
