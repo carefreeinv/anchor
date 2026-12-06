@@ -25,8 +25,11 @@ Now the CLI works a plan one step at a time:
   skipped, and no endpoint gets a third try at a step on the same commit. Commit
   a fix, or pass `--fresh-steps`, to give every step a new round.
 
-When the budget runs out with steps not done, the work is committed on the
-plan's feature branch. A `## Run report` lists each step's status, attempts,
+When the budget runs out with steps not done but at least one step passed its
+check, the work is committed on the plan's feature branch. A `## Run report` lists each step's status, attempts,
 endpoints and last check output. The plan is parked in `review-needed/`
 flagged, so a person can judge the work. A failed or unrun step also files a
 `work-incomplete-<slug>` bug carrying the same report and any tracebacks.
+When no step passed, nothing is committed or parked: the edits are saved as a
+patch under the worktree's `var/work-runs/`, the worktree goes back to its
+HEAD, and the plan stays in `in-progress/` with a non-zero exit.

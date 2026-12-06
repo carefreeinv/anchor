@@ -884,6 +884,12 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
         if code != 0 and _spent_run(payload):
             # The step driver already retried every step across endpoints within
             # its budget: settle the run instead of reporting a CLI failure.
+            report = work_report.render_run_report(payload, exit_code=code)
+            if not work_report.worth_keeping(payload):
+                return _settle_unverified_run(
+                    res, params, plans, rel, slug, title, payload, report,
+                    wt=wt, before=before,
+                )
             res.notes.append(after_partial_run(wt, slug, dest, no_commit=params.no_commit))
             after = _tree_state(wt)
             if wt is None or before is None:
@@ -893,7 +899,6 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
             else:
                 kept = after is not None and after[0] != before[0]
                 res.data["work_produced"] = kept or after != before
-            report = work_report.render_run_report(payload, exit_code=code)
             if kept:
                 work_report.set_run_report(dest, report)
                 res.data["flagged"] = True
@@ -1000,6 +1005,88 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
 # A run that ended on one of these stays in progress with a CLI incident, as
 # before the step driver: retrying elsewhere cannot fix an out-of-scope edit.
 _HARD_STOP_RESULTS = frozenset({"failed-scope", "failed-role", "refused-fit"})
+
+
+def _settle_unverified_run(
+    res: Result, params: WorkClaimParams, plans: Path, rel: str, slug: str, title: str,
+    payload: dict, report: str, *, wt: Path | None, before: tuple[str, str] | None,
+) -> Result:
+    """No step passed its check and at least one failed or never ran.
+
+    Nothing is committed and the plan is not parked: the edits are saved as a
+    patch and the worktree goes back to its HEAD, so the next run does not start
+    from code that failed its checks. The plan stays in in-progress/.
+    """
+    failed = len(work_report.not_done(payload))
+    res.exit_code = EXIT_ERROR
+    res.data["flagged"] = False
+    res.error = (f"no step passed its check ({failed} failed or not run); nothing was "
+                 "committed and the plan stays in in-progress/")
+    if wt is None or before is None:
+        # No git worktree: the steps' edits stay where they were applied.
+        res.data["work_produced"] = work_report.applied(payload)
+    else:
+        patch, note = _set_aside_edits(wt, before, slug, no_commit=params.no_commit)
+        res.data["work_produced"] = patch is not None or _tree_state(wt) != before
+        if patch is not None:
+            res.data["set_aside"] = str(patch)
+        res.notes.append(note)
+    res.notes.append(
+        "a plain rerun at this commit gives no endpoint another attempt at "
+        "the failed step: commit a fix first, or pass --fresh-steps"
+    )
+    res.need(
+        "execute",
+        NEEDS_MODEL,
+        next_command(
+            f"anchor work {slug} --fresh-steps",
+            f"retry {title} with fresh attempts for every step",
+        ),
+    )
+    info = file_run_report(
+        plans, plan_rel=rel, report=report, traces=work_report.tracebacks(payload),
+    )
+    if info:
+        res.data["incident_plan"] = info["rel"]
+        res.notes.append(f"filed {info['rel']} with the run report")
+    return res
+
+
+def _set_aside_edits(
+    wt: Path, before: tuple[str, str], slug: str, *, no_commit: bool,
+) -> tuple[Path | None, str]:
+    """Save a failed run's edits as a patch and reset the worktree to its HEAD.
+
+    Only when the worktree was clean before the run and committing was allowed;
+    otherwise the edits stay in place. ``var/`` (the run's own records, the patch
+    itself) is never staged or cleaned.
+    """
+    if no_commit:
+        return None, f"--no-commit: the run's edits are left uncommitted in {wt}"
+    if before[1].strip():
+        return None, (f"the worktree had changes before the run, so the run's edits "
+                      f"are left uncommitted in {wt}")
+    after = _tree_state(wt)
+    if after is None or after == before:
+        return None, "the run left no edits to set aside"
+    keep = ":(exclude)var"
+    patch = step_ledger.ledger_path(wt, slug).with_suffix(".patch")
+    staged = _git(wt, "add", "-A", "--", ".", keep)
+    # Bytes: a patch may hold files that are not UTF-8.
+    diff = subprocess.run(
+        ["git", "-C", str(wt), "diff", "--cached", "--binary", "--", ".", keep],
+        capture_output=True, check=False,
+    )
+    if staged.returncode != 0 or diff.returncode != 0:
+        _git(wt, "reset", "-q")
+        return None, f"could not save the run's edits; they are left uncommitted in {wt}"
+    patch.parent.mkdir(parents=True, exist_ok=True)
+    patch.write_bytes(diff.stdout)
+    _git(wt, "reset", "-q", "--hard", "HEAD")
+    _git(wt, "clean", "-fdq", "-e", "/var/")
+    return patch, (f"nothing was committed: the run's edits are saved in {patch} "
+                   f"(`git apply` it to inspect) and the worktree is back at "
+                   f"{after[0][:12]}")
 
 
 def _spent_run(payload: dict | None) -> bool:

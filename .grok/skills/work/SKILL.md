@@ -602,6 +602,11 @@ commit succeeded · the session is **interactive** · the project uses Git · th
 operator did **not** ask for the autonomous PR finish. Unattended / cloud runs
 skip this question and use the autonomous critic loop above.
 
+An `anchor work` run in which no step passed its check exits 2, commits nothing,
+saves its edits as `var/work-runs/<slug>.patch` in the worktree and leaves the
+plan in `in-progress/`. Report it as a failed run and offer the `pending`
+command; do not finish or park the plan by hand.
+
 ```text
 Plan '<slug>' is done and committed on feature/<slug>. What now?
   1. Review it now (default) — /review does an AI critic pass, then you sign off

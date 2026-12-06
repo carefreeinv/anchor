@@ -4027,6 +4027,144 @@ def test_work_run_with_no_worktree_and_nothing_applied_stays_in_progress(project
     assert "## Run report" not in (project / ".plans" / "in-progress" / "f1.md").read_text()
 
 
+_ZERO_OK_PAYLOAD = {**_SPENT_PAYLOAD, "results": [
+    {**_SPENT_PAYLOAD["results"][1], "task": "write gen | `gen.py` | `python gen.py` | mid"},
+    {**_SPENT_PAYLOAD["results"][2], "task": "write readme | `README.md` | x | mid"},
+    {**_SPENT_PAYLOAD["results"][2], "task": "write tests | `t.py` | x | mid"},
+]}
+
+
+def _repo(path: Path) -> Path:
+    import subprocess
+
+    path.mkdir()
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    (path / "kept.txt").write_text("base\n")
+    subprocess.run(["git", "-C", str(path), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(path), "-c", "user.email=t@t", "-c", "user.name=t",
+         "commit", "-q", "-m", "base"], check=True,
+    )
+    return path
+
+
+def _editing_run(wt: Path, code: int, payload: dict):
+    """A run that edits the worktree (as failed attempts do) and reports *payload*."""
+    def fake(dest, extra, **kw):
+        (wt / "gen.py").write_text("raise SystemExit(1)\n")
+        (wt / "kept.txt").write_text("broken\n")
+        return _spent_run(code, payload)(dest, extra, **kw)
+    return fake
+
+
+def test_a_run_with_no_passing_step_commits_nothing_and_stays_in_progress(
+    project, monkeypatch, tmp_path,
+):
+    """The 2026-12-06 consumer run: step 1 failed its check, steps 2-3 never ran."""
+    import work_once
+
+    wt = _repo(tmp_path / "wt")
+    head = _git(wt, "rev-parse", "HEAD")
+    monkeypatch.setattr(work_once, "run_orchestrate", _editing_run(wt, 5, _ZERO_OK_PAYLOAD))
+    monkeypatch.setattr(
+        work_once, "orchestrate_worktree_args", lambda *a, **k: ["--worktree", str(wt)],
+    )
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 2
+    assert doc["ok"] is False
+    assert doc["error"].startswith("no step passed its check (3 failed or not run)")
+    plan = project / ".plans" / "in-progress" / "f1.md"
+    assert plan.is_file()
+    assert not (project / ".plans" / "review-needed" / "f1.md").exists()
+    assert "## Run report" not in plan.read_text(encoding="utf-8")
+    assert doc["result"].get("flagged") is False
+    # Nothing committed, the worktree is clean, and the edits are kept as a patch.
+    assert _git(wt, "rev-parse", "HEAD") == head
+    assert _git(wt, "status", "--porcelain", "--untracked-files=no") == ""
+    assert not (wt / "gen.py").exists()
+    assert (wt / "kept.txt").read_text() == "base\n"
+    patch = Path(doc["result"]["set_aside"])
+    assert patch == wt / "var" / "work-runs" / "f1.patch"
+    body = patch.read_text(encoding="utf-8")
+    assert "gen.py" in body and "+broken" in body and "work-runs" not in body
+    assert doc["result"]["work_produced"] is True
+    assert "anchor work f1 --fresh-steps" in doc["pending"][0]["detail"]
+    assert (project / ".plans" / "bugs" / "work-incomplete-f1.local.md").is_file()
+    assert not (project / ".plans" / "bugs" / "cli-fail-work-f1.local.md").exists()
+
+
+def test_a_failed_run_on_a_dirty_worktree_leaves_the_edits_alone(
+    project, monkeypatch, tmp_path,
+):
+    import work_once
+
+    wt = _repo(tmp_path / "wt")
+    (wt / "mine.txt").write_text("operator's own file\n")
+    monkeypatch.setattr(work_once, "run_orchestrate", _editing_run(wt, 5, _ZERO_OK_PAYLOAD))
+    monkeypatch.setattr(
+        work_once, "orchestrate_worktree_args", lambda *a, **k: ["--worktree", str(wt)],
+    )
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 2
+    assert (wt / "mine.txt").is_file() and (wt / "gen.py").is_file()
+    assert "set_aside" not in doc["result"]
+    assert any("had changes before the run" in n for n in doc["notes"])
+    assert (project / ".plans" / "in-progress" / "f1.md").is_file()
+
+
+def test_one_passing_step_still_parks_flagged(project, monkeypatch, tmp_path):
+    import subprocess
+
+    import commit_prep
+    import work_once
+
+    wt = _repo(tmp_path / "wt")
+
+    def commit_partial(worktree, slug, plan_path, *, no_commit=False):
+        subprocess.run(["git", "-C", str(worktree), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(worktree), "-c", "user.email=t@t", "-c",
+                        "user.name=t", "commit", "-q", "-m", "Partial run: f1"], check=True)
+        return "partial work committed"
+
+    monkeypatch.setattr(commit_prep, "after_partial_run", commit_partial)
+    monkeypatch.setattr(work_once, "run_orchestrate", _editing_run(wt, 5, _SPENT_PAYLOAD))
+    monkeypatch.setattr(
+        work_once, "orchestrate_worktree_args", lambda *a, **k: ["--worktree", str(wt)],
+    )
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json", "--no-finish"],
+        interactive=True,
+    )
+    assert code == 0, (doc["error"], doc["notes"])
+    assert _git(wt, "log", "-1", "--format=%s") == "Partial run: f1"
+    assert doc["result"]["flagged"] is True
+    assert "set_aside" not in doc["result"]
+
+
+def test_worth_keeping_counts_passing_steps_not_tree_changes():
+    import work_report
+
+    def run(*statuses):
+        return {"results": [{"status": s} for s in statuses]}
+
+    assert work_report.worth_keeping(run("ok", "failed-verify", "not-run"))
+    assert work_report.worth_keeping(run("unverified", "unverified"))
+    assert work_report.worth_keeping(run({"status": "ok"}["status"]))
+    assert not work_report.worth_keeping(run("failed-verify", "not-run", "not-run"))
+    assert not work_report.worth_keeping(run("unverified", "failed-verify"))
+    assert not work_report.worth_keeping(run())
+    assert [i for i, _ in work_report.verified(run("failed", "ok", "unverified"))] == [2]
+
+
 def test_a_clean_run_drops_a_stale_run_report(project, monkeypatch):
     import work_once
 

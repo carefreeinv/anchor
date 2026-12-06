@@ -599,6 +599,10 @@ Ask it **once**, and only when **all** of these hold:
 Unattended / cloud runs skip this question and use the autonomous critic loop
 above. Red gates and no-op plans still do not ask — they stop with a one-line
 note; they do **not** park in `review-needed/` as a fake finish.
+The same holds for an `anchor work` run in which no step passed its check: it
+exits 2, commits nothing, saves its edits as `var/work-runs/<slug>.patch` in
+the worktree and leaves the plan in `in-progress/`. Report it as a failed run
+and offer the `pending` command; do not finish or park the plan by hand.
 
 ```text
 Plan '<slug>' is done and committed on feature/<slug>. What now?
