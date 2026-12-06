@@ -74,7 +74,8 @@ Write slugs in **Depends on** (header). Executors **must not** start this plan w
 any dependency is unmet (still open outside `completed/`, and not evidenced complete
 in git history of `completed/`). Use `none` if you truly checked and found none.
 
-Optional detail list:
+Optional detail list. The header is authoritative: when it says `none`, the detail list
+is ignored for dependency checks; when the header is absent, its slug bullets count.
 
 ```markdown
 ## Depends on (detail)
