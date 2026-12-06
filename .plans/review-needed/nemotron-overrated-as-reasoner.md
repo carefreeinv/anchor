@@ -34,6 +34,20 @@ Anchor's ratings for the Nemotron models match what they have been seen to do. A
 - If lowering the fallback's tier leaves a `mid` plan with no eligible endpoint, the CLI says so before claiming (see `harness-delegates-work-to-anchor-cli`), instead of running the plan on an underqualified model.
 - Date-stamp the `model-fitness.md` change and cite this evidence. Do not quote vendor scores as if they were measured here.
 
+## Decision
+Decided 2026-12-06 (step 1), on the operator's finding and the run record above.
+
+| Model id (NVIDIA Build) | Registry tier | Fit tier | Executor | Critic / planner |
+|---|---|---|---|---|
+| `nvidia/nemotron-3.5-lightning-30b-a3b` | `swarm` | `small` | small plans only | last resort only |
+| `nvidia/nemotron-3.5-super-vl-120b-a12b` | `swarm` | `small` | small plans only | last resort only |
+| any other Build model id | `swarm` | `small` | small plans only, with an `unrated` note | last resort only |
+
+- The rating is keyed by model id (`nvidia_build_probe.BUILD_MODEL_TIERS`). A model id without an entry is treated as `small` and named as unrated in the fleet note, so a new release is re-rated on purpose rather than silently promoted.
+- Critic and planner: not rated `reasoner` any more. The built-in endpoint stays reachable for those roles only through the existing last-resort fallback (`Fleet.pick` uses NVIDIA Build when no endpoint of the role's tiers is healthy), and the fleet note says so. No evidence here says it is a good critic; the fallback keeps `anchor review` from failing outright on a machine with nothing else.
+- Bare `anchor work --run` with no `--tier`/`--endpoint` takes its worker tier from the best executor it can reach (the pre-claim probe), so a Nemotron-only fleet claims only `small` plans; `--no-fit-check` and an explicit `--tier` still override.
+- Operators override per row in `~/.config/anchor/endpoints.local.yaml` (`tier:`); Anchor never edits that file.
+
 ## Likely touch points
 - `scripts/anchor_client.py: _nvidia_build_fallback()`
 - `scripts/nvidia_build_probe.py` (if the tier should follow the chosen model)
@@ -59,3 +73,18 @@ Anchor's ratings for the Nemotron models match what they have been seen to do. A
 - The built-in fallback and the doctrine rate the Nemotron NIM models as `small` executors by default, with the decision on critic and planner roles recorded.
 - `anchor work` with only Nemotron endpoints does not claim a `mid` plan unless the operator passes `--no-fit-check`.
 - `pytest` passes.
+
+## Progress
+- [x] Step 1: decide the ratings (see `## Decision`)
+- [x] Step 2: built-in `nvidia-build` endpoint rated by model id (`swarm` → fit `small`), unrated ids flagged
+- [x] Step 3: `model-fitness.md`, plan template and docs mirrors re-rated, dated 2026-12-06
+- [x] Step 4: bare `anchor work --run` takes its worker tier from the best reachable executor; a small-only fleet leaves `mid` plans unclaimed and says why
+- [x] Step 5: CHANGELOG `[Unreleased]` entry with the `endpoints.local.yaml` override note
+- [x] Done when holds — full gate green (1998 passed, ruff clean, docs in sync), commit `3ea339f` on `feature/nemotron-overrated-as-reasoner`
+
+**Merge order:** this branch is stacked on `feature/harness-delegates-work-to-anchor-cli` (it builds on that branch's pre-claim executor probe) — land that one first. It and `feature/executor-reply-cap-8192-truncates` both edit the `nvidia-build` `Endpoint(...)` block in `scripts/anchor_client.py`; expect a small conflict there and keep both changes (`tier=` from this branch, the `min_completion_tokens` quirk from that one).
+
+**Test-harness note:** `tests/test_multi_watcher.py` now stubs `executor_blocker` in its fake watcher subprocess; before, those subprocesses probed the machine's real fleet, so their outcome depended on which endpoints the machine could reach.
+
+## Handoff
+handed to /review 2026-12-06
