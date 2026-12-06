@@ -1322,19 +1322,18 @@ def pick_review_slug(
     plan after every other one (e.g. already reviewed at its current head), so
     each queued plan gets its turn.
     """
-    from plan_select import parse_priority, parse_value
+    from plan_select import parse_priority, parse_value, priority_rank
 
     refs = [r for r in plan_store.list_lane(plans, "review-needed") if not (skip and skip(r))]
     if not refs:
         return None
-    pri = {"P1": 0, "P2": 1, "P3": 2}
     val = {"high": 0, "medium": 1, "low": 2}
 
     def key(ref):
         text = ref.path.read_text(encoding="utf-8")
         return (
             bool(later and later(ref)),
-            pri.get(parse_priority(text), 1),
+            priority_rank(parse_priority(text, source=ref.rel)),
             val.get(parse_value(text), 1),
             ref.path.stat().st_mtime,
             ref.path.name,

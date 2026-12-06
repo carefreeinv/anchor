@@ -71,6 +71,43 @@ def test_parse_priority_tolerant():
     assert parse_priority("- **Priority:** banana\n") == "P2"
 
 
+def test_parse_priority_reads_the_whole_number():
+    from plan_select import parse_priority
+
+    assert parse_priority("- **Priority:** P5\n") == "P5"
+    assert parse_priority("- **Priority:** P16\n") == "P16"
+    assert parse_priority("- **Priority:** P100\n") == "P100"
+    assert parse_priority("- **Priority:** P2.\n") == "P2"
+    assert parse_priority("- **Priority:** p1\n") == "P1"
+    assert parse_priority("- **Priority:** 47\n") == "P47"
+
+
+def test_parse_priority_out_of_range_is_default_and_reported(capsys):
+    from plan_select import parse_priority
+
+    for raw in ("P101", "P0", "P2.5", "P1x", "banana"):
+        assert parse_priority(f"- **Priority:** {raw}\n") == "P2", raw
+        assert f"Priority {raw!r}" in capsys.readouterr().err, raw
+    # A missing header is not a mistake: the default applies quietly.
+    assert parse_priority("no header") == "P2"
+    assert capsys.readouterr().err == ""
+
+
+def test_priority_rank_orders_numerically():
+    from plan_select import priority_rank
+
+    assert priority_rank("P1") < priority_rank("P2") < priority_rank("P5")
+    assert priority_rank("P5") < priority_rank("P16") < priority_rank("P100")
+
+
+def test_p5_plan_beats_p16_plan(tmp_path):
+    plans = _tree(tmp_path)
+    _plan(plans / "features" / "p16.md", value="high", priority="P16")
+    _plan(plans / "features" / "p5.md", value="low", priority="P5")
+    recs = inventory_ready(plans, Worker("t", "mid"))
+    assert [r.rel for r in recs] == ["features/p5.md", "features/p16.md"]
+
+
 def test_priority_orders_within_lane_and_bugs_first(tmp_path):
     plans = _tree(tmp_path)
     # Same lane: P1 beats P2 even though the P2 plan has higher Value.

@@ -173,7 +173,7 @@ inside plan files.
 (user-authorized; agent infers `bugs/` vs `features/` from the plan; **keeps**
 `.local.md` if present) or a human filesystem move — never from `/work` or fleet pullers. Selection order: own
 in-progress, then bugs before features; within a lane by **`Priority`**
-(`P1`>`P2`>`P3`, default `P2`) then `Value`, then oldest first. Plan headers
+(`P1` … `P100`, lower number first, default `P2`) then `Value`, then oldest first. Plan headers
 include **Priority**, **Preferred models** and **Depends on**.
 
 **Draft with `/draft`** (list / load / create / promote). **Start execution with

@@ -71,7 +71,7 @@ No shell here, so you cannot list files or `git mv` yourself. When the user type
       .plans/ambiguous .plans/blocked .plans/drafts .plans/completed 2>/dev/null
    ```
 2. **Lanes:** resume their `in-progress/` first; else `bugs/` then `features/`
-   (within a lane by `Priority:` P1→P2→P3, default **P2**, then `Value:`
+   (within a lane by `Priority:` P1 … P100, lower number first, default **P2**, then `Value:`
    high→medium→low, then oldest first). Honor **Preferred models** and **Depends on**
    (skip unmet deps). Never execute `drafts/` / `completed/` / `ambiguous/` /
    `blocked/`. **Ignore** foreign `in-progress/`. If they name a draft, offer

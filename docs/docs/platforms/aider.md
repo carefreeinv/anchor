@@ -3,7 +3,7 @@ sidebar_position: 6
 sidebar_label: Aider
 ---
 
-<!-- synced-from: platforms/aider/AIDER.md @ 9d01b2748887e83272feac6bb37cdb4dedfbaf20 -->
+<!-- synced-from: platforms/aider/AIDER.md @ 98323a0fa4ea3cabec422208818fbbfb11acecd8 -->
 
 # Aider
 
