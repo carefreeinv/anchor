@@ -1413,14 +1413,12 @@ def _decide(
     if choice == "needs-work":
         lane = params.to or answers.choose("needs-work-lane", "Return it as", READY_LANES)
         notes = (params.notes or "").strip() or answers.text("needs-work-notes", "Actionable notes (required)")
-        _append_section(ref, "Review notes", notes)
-        new = plan_store.move(plans, ref.rel, lane)
+        new = _annotate_and_move(plans, ref, "Review notes", notes, lane)
         res.data["moved_to"] = new.rel
         _record_lane_commit(res, str(root), ref.slug, lane, "anchor review needs-work")
         return res
     blocker = (params.notes or "").strip() or answers.text("defer-blocker", "What blocks it (required)")
-    _append_section(ref, "Blocked", blocker)
-    new = plan_store.move(plans, ref.rel, "blocked")
+    new = _annotate_and_move(plans, ref, "Blocked", blocker, "blocked")
     res.data["moved_to"] = new.rel
     _record_lane_commit(res, str(root), ref.slug, "blocked", "anchor review defer")
     return res
@@ -2137,6 +2135,26 @@ def _append_section(ref: plan_store.PlanRef, heading: str, body: str) -> None:
     if err is not None or text is None:
         raise CliError(f"cannot read {ref.rel}: {err}")
     ref.path.write_text(text.rstrip("\n") + f"\n\n## {heading}\n{body}\n", encoding="utf-8")
+
+
+def _annotate_and_move(plans: Path, ref: plan_store.PlanRef, heading: str, body: str,
+                       lane: str) -> plan_store.PlanRef:
+    """Append ``## heading`` to the plan and move it to ``lane``, or change nothing.
+
+    A decision whose move fails must not leave its notes behind: the plan would
+    look decided while it stays put, and a retry would add a second section.
+    """
+    if plan_store.destination_taken(plans, ref.rel, lane):
+        dest = f"{lane}/{ref.name}"
+        raise CliError(f"{dest} already exists; compare it with {ref.rel} and remove one, "
+                       "then re-run (nothing was changed)")
+    original = ref.path.read_bytes()
+    _append_section(ref, heading, body)
+    try:
+        return plan_store.move(plans, ref.rel, lane)
+    except plan_store.PlanMoveError as exc:
+        ref.path.write_bytes(original)
+        raise CliError(f"{exc} (nothing was changed)") from exc
 
 
 # --- draft ---------------------------------------------------------------------

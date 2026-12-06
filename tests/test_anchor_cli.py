@@ -864,6 +864,55 @@ def test_review_defer_moves_to_blocked(project):
     assert code == 0 and doc["result"]["moved_to"] == "blocked/r1.md"
 
 
+def _bytes(project, rel):
+    return (project / ".plans" / rel).read_bytes()
+
+
+def test_review_needs_work_into_an_occupied_lane_changes_nothing(project):
+    write(project, "review-needed", "r1")
+    write(project, "features", "r1")
+    src, dest = _bytes(project, "review-needed/r1.md"), _bytes(project, "features/r1.md")
+
+    code, doc = cli(["review", "r1", "--no-delegate", "--needs-work", "--to", "features",
+                     "--notes", "fix it", "--root", str(project), "--json"])
+
+    assert code == 2
+    assert "features/r1.md" in doc["error"] and "review-needed/r1.md" in doc["error"]
+    assert _bytes(project, "review-needed/r1.md") == src
+    assert _bytes(project, "features/r1.md") == dest
+
+
+def test_review_defer_into_an_occupied_blocked_changes_nothing(project):
+    write(project, "review-needed", "r1")
+    write(project, "blocked", "r1")
+    src, dest = _bytes(project, "review-needed/r1.md"), _bytes(project, "blocked/r1.md")
+
+    code, doc = cli(["review", "r1", "--no-delegate", "--defer", "--notes", "waiting",
+                     "--root", str(project), "--json"])
+
+    assert code == 2
+    assert "blocked/r1.md" in doc["error"] and "review-needed/r1.md" in doc["error"]
+    assert _bytes(project, "review-needed/r1.md") == src
+    assert _bytes(project, "blocked/r1.md") == dest
+
+
+def test_review_needs_work_move_failure_restores_the_plan(project, monkeypatch):
+    import plan_store
+
+    write(project, "review-needed", "r1")
+    src = _bytes(project, "review-needed/r1.md")
+
+    def boom(*_a, **_k):
+        raise plan_store.PlanMoveError("could not move: disk on fire")
+
+    monkeypatch.setattr(plan_store, "move", boom)
+    code, doc = cli(["review", "r1", "--no-delegate", "--needs-work", "--to", "bugs",
+                     "--notes", "fix it", "--root", str(project), "--json"])
+
+    assert code == 2 and "disk on fire" in doc["error"]
+    assert _bytes(project, "review-needed/r1.md") == src
+
+
 def test_review_approve_without_branch_archives(project):
     write(project, "review-needed", "r1")
     code, doc = cli(["review", "r1", "--no-delegate", "--root", str(project), "--json"],
