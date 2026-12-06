@@ -208,3 +208,4 @@ changes:
 - m5: `--no-commit` error message names the real cause.
 - n2: work-incomplete append numbering counts `## Run N —` only.
 - Review fixes in ac00a13 (2026-12-05): all of M1–M3, n1, n2, m1–m5 addressed; 1980 passed, 5 skipped; ruff clean; docs sync OK. Not separately tested: `anchor work --finish` clearing the step record (one call to `step_ledger.clear` at the finish worktree).
+- /review 2026-12-05 (second pass): critic REVISE on ac00a13, all ten first-pass findings confirmed fixed; one new finding (a rerun at the same commit was a dead end after a spent run kept nothing). Operator chose "Add --fresh-steps, then Approve". Fixed in 230db30 (`anchor work --fresh-steps`, dead-end hint, nits, tests for the record helpers, cwd/--finish clears, planner exit). Gates: 1990 passed, 5 skipped; ruff clean; docs sync OK. dev fast-forwarded to 230db30.
