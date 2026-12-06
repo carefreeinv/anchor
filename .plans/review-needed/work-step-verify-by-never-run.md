@@ -129,3 +129,6 @@ changes:
     why: "Record the fix"
     steps: [5]
 ```
+
+## Handoff
+handed to /review 2026-12-05 — operator moved it from in-progress (owner sonnet55-verify never handed off; all Progress ticked, work in c0f08fd)
