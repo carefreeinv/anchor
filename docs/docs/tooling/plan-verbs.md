@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ d591294c85e8afd6404f33e8ba51b6ad9fc95676 -->
+<!-- synced-from: anchor/cli.md @ 2c617ad477a8bb40f25f0c0783960727b7a008b2 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -61,8 +61,15 @@ the first argument is a verb. `anchor init` (and `anchor init <dir>`) is the
 scaffolder selector — not a plan verb, and not listed in `anchor_ops.VERBS`.
 Every other non-verb invocation is the scaffolder, including `anchor <dir>`
 (compat). A project directory that happens to be named `plans`, `work`,
-`review`, `draft`, or `init` is scaffolded as `./work` / `./init`. `anchor --help`
-is the scaffolder; verb help is `anchor work --help` (etc.). Empty `anchor`
+`review`, `draft`, or `init` is scaffolded as `./work` / `./init`. `anchor help`
+(also `-h`, `--help`) prints the verb usage plus a line on scaffolding and exits 0;
+scaffolder flags are `anchor init --help`, verb help `anchor work --help` (etc.).
+`anchor --version` (also `version`, `-V`) prints the checkout's version. A bare word
+that is not an existing path and is within two letters of a verb (`plan`, `reveiw`,
+`wrok`) exits 2 with ``did you mean `anchor plans`?`` instead of scaffolding;
+`./plan` still scaffolds. A scaffold that would create its target directory creates
+it only with the files, after confirmation: `--dry-run`, or no terminal without
+`--yes`, leaves nothing on disk. Empty `anchor`
 inside a project prints one line — already set up for Anchor, with the next
 commands — and exits 0. A project is a `.plans/` tree or an Anchor manifest in
 the current folder or the nearest parent that has one, never above the current

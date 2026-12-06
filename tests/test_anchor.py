@@ -1434,3 +1434,65 @@ def test_config_effort_priority_keeps_lines_that_are_not_utf8(tmp_path):
     assert _config(tmp_path, "--model-priority-high", "nim").returncode == 0
     saved = (tmp_path / "cfg" / "defaults").read_bytes()
     assert saved == b"LANGUAGE=caf\xe9\nMODEL_PRIORITY_HIGH=nim\n"
+
+
+# --- no directory without confirmation; help, version, verb typos --------------
+
+
+def _scaffold_env(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
+
+
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]])
+def test_unconfirmed_scaffold_creates_no_directory(tmp_path, monkeypatch, capsys, extra):
+    _scaffold_env(tmp_path, monkeypatch)
+    try:
+        anchor.main(["./newdir", "--platform", "claude", "--framework", "node", *extra])
+    except SystemExit:
+        pass
+    assert not (tmp_path / "newdir").exists()
+    if extra:
+        assert "would create" in capsys.readouterr().out
+
+
+def test_confirmed_scaffold_still_creates_the_directory(tmp_path, monkeypatch):
+    _scaffold_env(tmp_path, monkeypatch)
+    anchor.main(["./newdir", "--platform", "claude", "--framework", "node", "--yes"])
+    assert (tmp_path / "newdir" / anchor.MANIFEST_NAME).is_file()
+
+
+@pytest.mark.parametrize("word", ["help", "-h", "--help"])
+def test_help_prints_usage_and_creates_nothing(tmp_path, monkeypatch, capsys, word):
+    _scaffold_env(tmp_path, monkeypatch)
+    anchor.main([word])
+    out = capsys.readouterr().out
+    assert "usage: anchor" in out and "anchor <project-dir>" in out
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("word", ["--version", "version"])
+def test_version_prints_the_checkout_version(tmp_path, monkeypatch, capsys, word):
+    _scaffold_env(tmp_path, monkeypatch)
+    anchor.main([word])
+    out = capsys.readouterr().out.strip()
+    assert re.fullmatch(r"anchor \d+\.\d+\.\d+\S*", out), out
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("word,verb", [("plan", "plans"), ("reveiw", "review"),
+                                       ("wrok", "work")])
+def test_a_verb_typo_is_not_scaffolded(tmp_path, monkeypatch, capsys, word, verb):
+    _scaffold_env(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        anchor.main([word])
+    assert exc.value.code == 2
+    assert f"did you mean `anchor {verb}`" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_typo_like_path_with_a_slash_still_scaffolds(tmp_path, monkeypatch):
+    _scaffold_env(tmp_path, monkeypatch)
+    anchor.main(["./plan", "--platform", "claude", "--framework", "node", "--yes"])
+    assert (tmp_path / "plan" / anchor.MANIFEST_NAME).is_file()
