@@ -2611,11 +2611,22 @@ def _watch_actionable(text: str) -> bool:
 
 WATCH_LINE_CAP = 600
 # Endpoint errors quote URLs: drop user:password@ and key-like query values.
-_URL_USERINFO_RE = re.compile(r"([A-Za-z][\w+.-]*://)[^/\s?#]*@")
+# Everything from the scheme to the first @ goes, so a slash in the password
+# cannot hide the rest of it (over-redacting a path that holds an @ is fine).
+_URL_USERINFO_RE = re.compile(r"([A-Za-z][\w+.-]*://)[^\s@]*@")
+# Schemeless ``user:token@host`` (no slash allowed in the user part, so the
+# ``git@host:org/repo`` form, which has no secret, is left alone).
+_BARE_USERINFO_RE = re.compile(r"(?<![\w/:@.-])[\w.+-]+:[^\s@/]+@(?=[\w-]+\.[\w.-])")
 _SECRET_QUERY_RE = re.compile(
     r"([?&][\w-]*(?:key|token|secret|password|pwd|sig|auth)[\w-]*=|\bBearer\s+)[^&\s'\")]+",
     re.IGNORECASE,
 )
+
+
+def _redact(text: str) -> str:
+    text = _URL_USERINFO_RE.sub(r"\1***@", text)
+    text = _BARE_USERINFO_RE.sub("***@", text)
+    return _SECRET_QUERY_RE.sub(r"\1***", text)
 
 
 def _watch_why(payload: dict[str, Any]) -> str:
@@ -2631,7 +2642,7 @@ def _watch_status(ctx: Ctx, params: WatchParams, msg: str) -> None:
     if params.quiet:
         return
     # One line per event: git errors span several.
-    text = _SECRET_QUERY_RE.sub(r"\1***", _URL_USERINFO_RE.sub(r"\1***@", " ".join(msg.split())))
+    text = _redact(" ".join(msg.split()))
     line = f"[watch] {text[:WATCH_LINE_CAP]}{'…' if len(text) > WATCH_LINE_CAP else ''}"
     if ctx.display is not None:
         ctx.display(line)
@@ -2745,10 +2756,15 @@ def _review_key(root: Path, pkg: dict[str, Any], plan: str, rp) -> dict[str, Any
                 base = mf.merge_base(root, pkg["target"], pkg["branch"])
             except (mf.GitError, OSError):
                 return None
-    registry = Path(rp.registry) if rp.registry else None
-    digest = hashlib.sha256(
-        registry.read_bytes() if registry and registry.is_file() else b""
-    ).hexdigest()
+    from anchor_client import DEFAULT_REGISTRY, overlay_paths
+
+    # The default registry and local overlays pick the critic as much as --registry.
+    registry = Path(rp.registry) if rp.registry else DEFAULT_REGISTRY
+    h = hashlib.sha256()
+    for path in (registry, *overlay_paths(root)):
+        h.update(str(path).encode("utf-8") + b"\0")
+        h.update(path.read_bytes() if path.is_file() else b"")
+    digest = h.hexdigest()
     return {
         "head": pkg.get("head"), "target": pkg.get("target"), "base": base,
         "plan": hashlib.sha256(plan.encode("utf-8")).hexdigest(),
@@ -3379,12 +3395,32 @@ def watch_release_idle_reason(root: Path) -> str | None:
     if _changelog_untracked(root):
         # A release cannot fold it, so its bullets would tag again after every commit.
         return "changelog-untracked"
+    if (root / "CHANGELOG.md").is_symlink():
+        return "changelog-symlink"
     if not _unreleased_has_bullets(root):
         return "unreleased-empty"
+    if _changelog_has_section(root, _next_release_tag(root)):
+        # Folding would fail, so the release would tag without moving its bullets.
+        return "changelog-has-next-version"
     base = _git_c(root, "rev-parse", "-q", "--verify", _release_base(root, None))
     if base.returncode == 0 and base.stdout != _git_c(root, "rev-parse", "HEAD").stdout:
         return "head-not-release-base"
     return None
+
+
+def _next_release_tag(root: Path) -> str:
+    """The tag a bare release would suggest (same rule as the release report)."""
+    last = _last_semver_tag(root)
+    level = "minor" if _changelog_wants_minor(root) else "patch"
+    return _bump_tag(last, level, v_prefix=(last or "v0.0.0").startswith("v"))
+
+
+def _changelog_has_section(root: Path, version: str) -> bool:
+    path = root / "CHANGELOG.md"
+    if not path.is_file():
+        return False
+    bare = re.escape(version.lstrip("v"))
+    return bool(re.search(rf"^## \[{bare}\]", path.read_text(encoding="utf-8"), re.M))
 
 
 def _unpushed_release(root: Path) -> dict[str, Any] | None:
@@ -3393,7 +3429,10 @@ def _unpushed_release(root: Path) -> dict[str, Any] | None:
     if not tag:
         return None
     subject = _git_c(root, "log", "-1", "--format=%s", f"{tag}^{{commit}}").stdout.strip()
-    if subject != f"Release {tag}":
+    # Anchor annotates every release tag `Release <tag>`, Release commit or not.
+    note = _git_c(root, "for-each-ref", f"refs/tags/{tag}",
+                  "--format=%(contents:subject)").stdout.strip()
+    if f"Release {tag}" not in (subject, note):
         return None
     base = _release_base(root, None)
     released = _git_c(root, "rev-parse", f"{tag}^{{commit}}").stdout.strip()
@@ -3471,6 +3510,10 @@ def watch_release_recover(root: Path, push: bool) -> dict[str, Any] | None:
             )
             return out
         remote = _git_c(root, "push", "--atomic", "origin", base, tag)
+    elif _git_c(root, "for-each-ref", "--contains", head, "refs/remotes/origin").stdout.strip():
+        # Offline: a remote-tracking branch holds the release, so the atomic
+        # push that sent it also sent the tag.
+        return None
     if remote.returncode != 0:
         out["error"] = f"tag {tag} is not pushed: {remote.stderr.strip() or 'git failed'}"
         return out
@@ -3716,25 +3759,45 @@ def _commit_release(root: Path, tag: str, res: Result) -> tuple[str | None, str]
     started = _release_position(root)
     files = []
     for name in ("CHANGELOG.md", "pyproject.toml"):
+        if (root / name).is_symlink():
+            # git tracks the link, not its target: a fold could not be committed or undone.
+            res.notes.append(f"{name} is a symlink; left alone")
+            continue
         if _git_c(root, "ls-files", "--error-unmatch", "--", name).returncode == 0:
             files.append(root / name)
         elif (root / name).is_file():
             res.notes.append(f"untracked {name} left alone")
+    if (root / "CHANGELOG.md").is_symlink() and _unreleased_has_bullets(root):
+        return ("CHANGELOG.md is a symlink, which a release cannot fold or restore; "
+                "replace it with the file, or fold it by hand"), ""
     before = {path: path.read_bytes() for path in files}
     written: dict[Path, bytes] = {}
     done = False
+    stop_on_term = _raise_on_sigterm()
     try:
         if root / "CHANGELOG.md" in before:
-            _fold_changelog(root, tag)
+            if not _fold_changelog(root, tag) and _unreleased_has_bullets(root):
+                return (f"CHANGELOG.md was not folded for {tag} (no `## [Unreleased]` "
+                        f"heading, or a `## [{tag.lstrip('v')}]` section already exists); "
+                        "move its bullets by hand or pick another --tag"), ""
         if root / "pyproject.toml" in before:
             _bump_pyproject(root, tag)
         written = {path: path.read_bytes() for path in files}
         changed = [path.name for path in files if written[path] != before[path]]
         if _has_python_tests(root):
+            loose = _untracked_outside_plans(root)
+            if loose:
+                res.notes.append(
+                    f"tests ran with {len(loose)} untracked file(s) the release commit "
+                    f"does not include: {', '.join(loose[:8])}"
+                )
             try:
                 ok, log = run_tests(root)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 ok, log = False, str(exc)
+            if not ok and log.startswith("pytest exit 5"):
+                ok = True  # pytest collected nothing: there are no tests to fail
+                res.notes.append("pytest collected no tests; release tests skipped")
             if not ok:
                 res.notes.append(log[-2000:])
                 first = log.splitlines()[0] if log else "no output"
@@ -3755,22 +3818,62 @@ def _commit_release(root: Path, tag: str, res: Result) -> tuple[str | None, str]
         done = True
         return None, _git_out(root, "rev-parse", "HEAD")
     finally:
+        stop_on_term()
         if not done:
-            _restore_release_files(root, before, written)
+            for name in _restore_release_files(root, before, written):
+                res.notes.append(f"{name} changed during the release and was left as it is; "
+                                 "check it before the next release")
+
+
+def _raise_on_sigterm():
+    """Turn SIGTERM into SystemExit so a release's ``finally`` restores its files.
+
+    Returns the function that puts the previous handler back. Off the main
+    thread (where handlers cannot be set) it does nothing.
+    """
+    import signal
+    import threading
+
+    if threading.current_thread() is not threading.main_thread():
+        return lambda: None
+
+    def stop(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    try:
+        previous = signal.signal(signal.SIGTERM, stop)
+    except (ValueError, OSError):
+        return lambda: None
+    return lambda: signal.signal(signal.SIGTERM, previous)
+
+
+def _untracked_outside_plans(root: Path) -> list[str]:
+    out = _git_c(root, "ls-files", "--others", "--exclude-standard").stdout.splitlines()
+    skip = (plan_store.PLANS_DIRNAME + "/", "var/")
+    return [p for p in out if p and not p.startswith(skip)]
 
 
 def _restore_release_files(
     root: Path, before: dict[Path, bytes], written: dict[Path, bytes],
-) -> None:
-    """Undo this release's edits only: skip files someone else has since changed."""
+) -> list[str]:
+    """Undo this release's edits only: skip files someone else has since changed.
+
+    Returns the names left as they are because they changed after the release
+    wrote them (by a test, or by hand), so the caller can say so.
+    """
+    left: list[str] = []
     for path, content in before.items():
         now = path.read_bytes() if path.is_file() else None
-        if now == content or (path in written and now != written[path]):
+        if now == content:
+            continue
+        if path in written and now != written[path]:
+            left.append(path.name)
             continue
         if _git_c(root, "diff", "--quiet", "HEAD", "--", path.name).returncode == 0:
             continue  # already committed by someone else
         _git_c(root, "reset", "-q", "--", path.name)
         path.write_bytes(content)
+    return left
 
 
 @_op("release.ship", mutates=True, requires=NEEDS_OPERATOR)
