@@ -194,3 +194,16 @@ changes:
     why: "Changed entry for anchor work"
     steps: [6]
 ```
+
+## Review notes
+/review 2026-12-05: critic REVISE on 98776be; operator chose "Fix all, re-review".
+- M1: rule 6 per (step, actual endpoint): count chats per endpoint name inside the step across hops/escalations and reruns; `human-report` rotates to the next endpoint instead of ending the step; `dead` records the endpoint that actually failed.
+- M2: with no worktree, "committed" must come from whether any step applied (not `before is None`); clear the ledger at the root orchestrate used.
+- M3: `anchor watch` must not auto-land a flagged park (skip land or force REVISE when `flagged`).
+- n1: a ReadTimeout in `review()` (critic) or the planner must not crash the run; fall back to "critic skipped".
+- m1: ledger stores HEAD sha and is ignored on mismatch; `anchor work --finish` clears it.
+- m2: `--deadline` injection respects `--time-budget` in extra, handles `--deadline=N`, no IndexError.
+- m3: docs/CHANGELOG: fit refusals rotate endpoints; exit 2 only if all refuse.
+- m4: count attempts across handoff windows.
+- m5: `--no-commit` error message names the real cause.
+- n2: work-incomplete append numbering counts `## Run N —` only.
