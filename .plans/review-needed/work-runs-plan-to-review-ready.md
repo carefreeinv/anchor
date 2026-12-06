@@ -17,13 +17,30 @@
 - `tests/test_orchestrate.py`, `tests/test_work_once.py`, `tests/test_anchor_cli.py`
 
 ## Progress
-- [ ] Step 1: Failing tests for the roof-target run
-- [ ] Step 2: Step ledger: each step's state is saved and resumed
-- [ ] Step 3: Step driver: per-step attempts across endpoints, with feedback
-- [ ] Step 4: Run time budget and fail-fast calls
-- [ ] Step 5: Outcome: park flagged work for review, file one bug report
-- [ ] Step 6: Docs, skill text and CHANGELOG
-- [ ] Done when holds
+- [x] Step 1: Failing tests for the roof-target run
+- [x] Step 2: Step ledger: each step's state is saved and resumed
+- [x] Step 3: Step driver: per-step attempts across endpoints, with feedback
+- [x] Step 4: Run time budget and fail-fast calls
+- [x] Step 5: Outcome: park flagged work for review, file one bug report
+- [x] Step 6: Docs, skill text and CHANGELOG
+- [x] Done when holds
+
+Done in session on Opus 5.5, 2026-12-05, commit 98776be on feature/work-runs-plan-to-review-ready.
+Gates: 1968 passed, 5 skipped; ruff clean; docs sync OK. Choices to review:
+- Default `--step-attempts` is 6 (three endpoints), not 4: 4 reached only two endpoints.
+- Red commit-prep is not committed (the plan's constraint said commit it with the partial
+  prefix): committing red would break the commit-prep rule. The plan stays in in-progress,
+  the error names the worktree, and the bug is still filed.
+- A run whose open steps are all `unverified` also parks flagged, but files no bug (nothing
+  failed). This replaces the just-landed "exit 3, stay in-progress" unverified path.
+- `refused-fit` on one endpoint now moves to the next endpoint instead of ending the run.
+- A run the step driver finished is not auto-resumed (it already retried); the outer resume
+  remains only for runs with no driver report, within the shared deadline.
+- Also touched, outside the change map: `pyproject.toml` and `scripts/anchor.py` (ship
+  `step_ledger`/`work_report`), `.claude/commands/review.md` and `.grok/skills/review/SKILL.md`
+  (lead with a Run report), `docs/blog/2026-12-05-anchor-work-step-by-step.md`.
+- `plan_finish_gate.py` cannot check this layout (plan in the main checkout, commits in the
+  worktree); evidence is commit 98776be.
 
 ## Goal
 Running `anchor work <slug>` in a consumer project keeps working the plan, one step at a time with retries, until every step's check passes or the run's budget is used up. It then parks the work for review. Failed steps are flagged in the plan and in one bug report. The command stops ending in a mid-plan "CLI failure".
