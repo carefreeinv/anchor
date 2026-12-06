@@ -41,3 +41,14 @@ Consumer run, 2026-12-06, `anchor work roof-target-generator --endpoint nemotron
 ## Done when
 - A cut-off reply is reported as truncated, and retried with more room once.
 - `pytest` passes.
+
+## Progress
+- [x] Step 1: tests — cut-off whole-file reply, cut-off twice, empty `finish_reason='length'`, `max_context` cap, `min_completion_tokens` floor.
+- [x] Step 2: `Endpoint.last_finish_reason`; `failed-truncated` status (`TRUNCATED:` history, never FORMAT; cut-off replies never applied).
+- [x] Step 3: `EXECUTOR_MAX_TOKENS = 16384`, raised by `min_completion_tokens`, capped by `max_context`; one retry per endpoint with twice the room and a request for unified diffs.
+- [x] Step 4: built-in `nvidia-build` gets `min_completion_tokens: 16384` (cited in code). The `nemotron-build` row lives in the operator's `~/.config/anchor/endpoints.local.yaml`, not in this repo; the operator already set 32768 / 131072 there.
+- [x] Step 5: CHANGELOG; ANCHOR.md + doctrine mirror.
+- Committed `0ccdde7` on `feature/executor-reply-cap-8192-truncates`. Critic and planner calls inside orchestrate still ask for 8192 (the nvidia-build floor covers that endpoint).
+
+## Handoff
+handed to /review 2026-12-06
