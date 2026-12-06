@@ -207,3 +207,4 @@ changes:
 - m4: count attempts across handoff windows.
 - m5: `--no-commit` error message names the real cause.
 - n2: work-incomplete append numbering counts `## Run N —` only.
+- Review fixes in ac00a13 (2026-12-05): all of M1–M3, n1, n2, m1–m5 addressed; 1980 passed, 5 skipped; ruff clean; docs sync OK. Not separately tested: `anchor work --finish` clearing the step record (one call to `step_ledger.clear` at the finish worktree).
