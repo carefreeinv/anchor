@@ -23,13 +23,13 @@
   column can show the same phantom blockers
 
 ## Progress
-- [ ] Step 1: Reproduce with a failing test on the real plan text
-- [ ] Step 2: Make a `none` header authoritative over detail bullets
-- [ ] Step 3: Stop scraping prose bullets as slugs
-- [ ] Step 4: Document which field wins in the template
-- [ ] Step 5: Re-check the live backlog for other silently-blocked plans
-- [ ] Step 6: CHANGELOG
-- [ ] Done when holds
+- [x] Step 1: Reproduce with a failing test on the real plan text
+- [x] Step 2: Make a `none` header authoritative over detail bullets
+- [x] Step 3: Stop scraping prose bullets as slugs
+- [x] Step 4: Document which field wins in the template
+- [x] Step 5: Re-check the live backlog for other silently-blocked plans
+- [x] Step 6: CHANGELOG
+- [x] Done when holds
 
 ## Goal
 A plan whose header says `Depends on: none` is pickable by `/work`, even when it
@@ -108,3 +108,18 @@ Pure-stdlib parser change; tests via `PYTHONPATH=scripts python3 -m pytest`.
 - [ ] `.plans/features/local-coding-harness-survey.local.md` shows as eligible in
       `plan_fit.py` instead of `deps UNMET`
 - [ ] Template states which field is authoritative
+
+## Work notes (2026-12-04, /work parallel batch — Sonnet executor, verified by orchestrator)
+
+`feature/depends-detail-overrides-none-header` @ `bfdf7e5` (4 files, +39/−3).
+
+- Steps 1, 2: `parse_depends_on` — a header that matched and resolves to zero slugs returns `[]` and skips the detail section (docstring states precedence). Tests: `test_header_none_overrides_detail_bullets` (survey-plan wording), `test_detail_section_alone_still_parses_without_header`.
+- Step 3: already shipped on `dev` (bullet regex accepts only backticked/slug-shaped tokens); added regression test `test_detail_prose_bullet_is_not_a_slug` only.
+- Step 4: one sentence in `anchor/templates/plan.md` "Optional detail list" paragraph.
+- Step 5 (read-only sweep of `.plans/`): only `features/local-coding-harness-survey.md` had real phantom slugs; escalation trigger did not fire.
+- Step 6: CHANGELOG (Fixed).
+- Done-when 4, checked by orchestrator: `plan_fit.py --tier reasoner` on `dev` → `skip … deps UNMET: local-only-install-path, open-models-language-stack-review, local-models-project-stack-specialists`; on this branch → `take … good`. (The plan names the file `.local.md`; it is now `features/local-coding-harness-survey.md`.)
+- Gates: pytest 1890 passed / 5 skipped; ruff clean; docs-sync OK; blog skipped (parser fix).
+
+**For the reviewer:** one existing assertion changed — `test_parse_depends_none_trailing_period_and_no_bullet` asserted `"foo" in deps` (a detail bullet under a `none.` header), which is the behavior this plan removes; now `deps == []`. Its `none`/`no` token checks are unchanged.
+

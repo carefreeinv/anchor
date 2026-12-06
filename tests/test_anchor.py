@@ -9,25 +9,260 @@ import pytest
 import anchor
 
 
-def test_bare_anchor_inside_plans_tree_hints_work(tmp_path, monkeypatch, capsys):
+def _tty(monkeypatch, is_tty: bool) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: is_tty, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: is_tty, raising=False)
+
+
+def _no_input(*_a):
+    raise AssertionError("bare anchor must not prompt here")
+
+
+@pytest.mark.parametrize("is_tty", [True, False])
+def test_bare_anchor_inside_plans_tree_says_already_set_up(
+    tmp_path, monkeypatch, capsys, is_tty,
+):
+    (tmp_path / ".plans" / "features").mkdir(parents=True)
+    sub = tmp_path / "src" / "pkg"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+    _tty(monkeypatch, is_tty)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])  # exit 0: returns without SystemExit
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1
+    assert f"already set up for Anchor at {tmp_path.resolve()}" in out
+    assert "anchor work" in out
+
+
+def test_bare_anchor_with_manifest_only_says_already_set_up(tmp_path, monkeypatch, capsys):
+    (tmp_path / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    sub = tmp_path / "docs"
+    sub.mkdir()
+    monkeypatch.chdir(sub)
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])
+    assert f"already set up for Anchor at {tmp_path.resolve()}" in capsys.readouterr().out
+
+
+def test_bare_anchor_outside_project_non_tty_names_init(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 2
+    assert "anchor init" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("reply", ["", "n", "no", "maybe", None])
+def test_bare_anchor_tty_declined_writes_nothing(tmp_path, monkeypatch, capsys, reply):
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, True)
+    prompts: list[str] = []
+
+    def fake_input(prompt=""):
+        prompts.append(prompt)
+        if reply is None:
+            raise EOFError
+        return reply
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    monkeypatch.setattr(anchor, "scaffold_main", lambda *_a: pytest.fail("scaffolded"))
+    anchor.main([])
+    assert len(prompts) == 1
+    assert str(tmp_path.resolve()) in prompts[0] and "[y/N]" in prompts[0]
+    assert "anchor init" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("reply", ["y", "Y", "yes", " Yes "])
+def test_bare_anchor_tty_yes_runs_init_flow(tmp_path, monkeypatch, reply):
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", lambda _p="": reply)
+    calls: list = []
+    monkeypatch.setattr(anchor, "scaffold_main", lambda argv=None: calls.append(argv))
+    anchor.main([])
+    assert calls == [[]]
+
+
+def test_bare_anchor_nearest_marker_wins(tmp_path, monkeypatch, capsys):
+    # Manifest-only subproject B inside a .plans/ project A reports B.
+    (tmp_path / ".plans" / "features").mkdir(parents=True)
+    sub = tmp_path / "vendor" / "b"
+    (sub / "src").mkdir(parents=True)
+    (sub / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    monkeypatch.chdir(sub / "src")
+    _tty(monkeypatch, False)
+    anchor.main([])
+    assert f"already set up for Anchor at {sub.resolve()} " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("marker", ["manifest", "plans"])
+def test_bare_anchor_ignores_stray_home_marker(tmp_path, monkeypatch, capsys, marker):
+    home = tmp_path / "home"
+    work = home / "code" / "newapp"
+    work.mkdir(parents=True)
+    if marker == "manifest":
+        (home / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    else:
+        (home / ".plans" / "features").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(work)
+    _tty(monkeypatch, False)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 2
+    assert "anchor init" in capsys.readouterr().err
+    # ...but in $HOME itself the marker counts.
+    monkeypatch.chdir(home)
+    anchor.main([])
+    assert f"already set up for Anchor at {home.resolve()}" in capsys.readouterr().out
+
+
+def _git_init(path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+
+
+@pytest.mark.parametrize("marker", ["manifest", "plans"])
+def test_bare_anchor_stops_at_git_repo_root(tmp_path, monkeypatch, capsys, marker):
+    # Anchor project folder (not a git repo) holding a separate, unset-up repo.
+    if marker == "manifest":
+        (tmp_path / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    else:
+        (tmp_path / ".plans" / "features").mkdir(parents=True)
+    repo = tmp_path / "biz" / "device"
+    (repo / "docs").mkdir(parents=True)
+    _git_init(repo)
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    for cwd in (repo, repo / "docs"):
+        monkeypatch.chdir(cwd)
+        with pytest.raises(SystemExit) as ei:
+            anchor.main([])
+        assert ei.value.code == 2
+        captured = capsys.readouterr()
+        assert "already set up" not in captured.out
+        assert "anchor init" in captured.err
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+         *args],
+        check=True, capture_output=True,
+    )
+
+
+def _primary_repo(path: Path, *, tracked: list[str], untracked: list[str]) -> Path:
+    """A git repo with ``tracked`` files committed and ``untracked`` files on disk."""
+    path.mkdir(parents=True)
+    _git_init(path)
+    (path / "README.md").write_text("x\n", encoding="utf-8")
+    for rel in [*tracked, *untracked]:
+        f = path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("# Plan: x\n", encoding="utf-8")
+    _git(path, "add", "README.md", *tracked)
+    _git(path, "commit", "-q", "-m", "init")
+    return path
+
+
+def test_bare_anchor_worktree_with_skeleton_plans_binds_to_primary(
+    tmp_path, monkeypatch, capsys,
+):
+    primary = _primary_repo(
+        tmp_path / "app",
+        tracked=[".plans/features/.gitkeep"],
+        untracked=[".plans/features/p.local.md"],
+    )
+    wt = tmp_path / "wt-a"
+    _git(primary, "worktree", "add", "-q", str(wt))
+    assert (wt / ".plans" / "features").is_dir()
+    monkeypatch.chdir(wt)
+    _tty(monkeypatch, False)
+    anchor.main([])
+    assert f"already set up for Anchor at {primary.resolve()} " in capsys.readouterr().out
+
+
+def test_bare_anchor_worktree_without_plans_binds_to_primary(
+    tmp_path, monkeypatch, capsys,
+):
+    primary = _primary_repo(
+        tmp_path / "app", tracked=[], untracked=[".plans/features/p.md"],
+    )
+    wt = tmp_path / "wt-b"
+    _git(primary, "worktree", "add", "-q", str(wt))
+    (wt / "src").mkdir()
+    assert not (wt / ".plans").exists()
+    monkeypatch.chdir(wt / "src")
+    _tty(monkeypatch, False)
+    anchor.main([])
+    assert f"already set up for Anchor at {primary.resolve()} " in capsys.readouterr().out
+
+
+def test_bare_anchor_nested_worktree_with_tracked_plan_reports_itself(
+    tmp_path, monkeypatch, capsys,
+):
+    primary = _primary_repo(
+        tmp_path / "app", tracked=[".plans/features/p.md"], untracked=[],
+    )
+    wt = primary / "var" / "worktrees" / "x"
+    _git(primary, "worktree", "add", "-q", str(wt))
+    monkeypatch.chdir(wt)
+    _tty(monkeypatch, False)
+    anchor.main([])
+    assert f"already set up for Anchor at {wt.resolve()} " in capsys.readouterr().out
+
+
+def test_bare_anchor_marker_inside_git_repo_still_found(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "app"
+    (repo / ".plans" / "features").mkdir(parents=True)
+    (repo / "src" / "deep").mkdir(parents=True)
+    _git_init(repo)
+    monkeypatch.chdir(repo / "src" / "deep")
+    _tty(monkeypatch, False)
+    anchor.main([])
+    assert f"already set up for Anchor at {repo.resolve()} " in capsys.readouterr().out
+
+
+def test_bare_anchor_stdout_piped_never_prompts(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 2
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_bare_anchor_ctrl_c_at_prompt_exits_130(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, True)
+
+    def interrupt(_p=""):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("builtins.input", interrupt)
+    monkeypatch.setattr(anchor, "scaffold_main", lambda *_a: pytest.fail("scaffolded"))
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 130
+    assert "not initialized" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_flag_only_anchor_inside_plans_tree_still_refuses(tmp_path, monkeypatch, capsys):
     (tmp_path / ".plans" / "features").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit) as ei:
-        anchor.main([])
+        anchor.main(["--platform", "claude"])
     assert ei.value.code == 2
-    err = capsys.readouterr().err
-    assert "already has .plans/" in err
-    assert "anchor work" in err
-
-
-def test_bare_anchor_outside_plans_tree_names_init(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    with pytest.raises(SystemExit) as ei:
-        anchor.main([])
-    assert ei.value.code == 2
-    err = capsys.readouterr().err
-    assert "anchor init" in err
-    assert list(tmp_path.iterdir()) == []
+    assert "already has .plans/" in capsys.readouterr().err
 
 
 def test_init_is_not_an_ops_verb():
@@ -863,6 +1098,59 @@ def test_every_script_a_scaffolded_skill_names_is_shipped_to_consumers():
         "scaffolded skills name scripts that FLEET_FILES does not ship to consumer "
         f"projects: {missing}"
     )
+
+
+def _local_imports(path, local_modules):
+    """Top-level names under scripts/ that `path` imports, including imports
+    nested inside functions."""
+    import ast
+
+    found = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            found.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            found.add(node.module.split(".")[0])
+    return found & local_modules
+
+
+def test_shipped_scripts_import_only_shipped_scripts():
+    """A script shipped by `--fleet` must be able to import its sibling modules.
+
+    The skill-reference test above only checks scripts that skills *name*; it does
+    not follow imports between shipped scripts, so `orchestrate.py` shipped without
+    the `fleet_metrics` module it imports at top level and failed on import in
+    every consumer. Includes imports nested in functions.
+    """
+    from pathlib import Path
+
+    import anchor
+
+    scripts = Path(anchor.__file__).resolve().parent
+    shipped = {Path(f).stem for f in anchor.FLEET_FILES
+               if f.startswith("scripts/") and f.endswith(".py")}
+    on_disk = {p.stem for p in scripts.glob("*.py")}
+
+    # (importer, module) pairs that are deliberately not shipped, each with its reason.
+    allowed = {
+        # anchor.py is Anchor-only (see the skill-reference test). local_models_autowire
+        # lazily imports it for ensure_var_gitignored/conventions_path on its --write
+        # path only; detection (--detect/--help) works in a consumer. Reproduced in a
+        # fresh --fleet scaffold: the write helpers raise ModuleNotFoundError there.
+        # Fixing it means moving those helpers out of anchor.py into a shared module,
+        # which is out of scope for this fix; the write path is driven from the
+        # Anchor checkout (--anchor-root is the template source).
+        ("local_models_autowire", "anchor"),
+    }
+
+    missing = {}
+    for name in sorted(shipped):
+        gap = {m for m in _local_imports(scripts / f"{name}.py", on_disk)
+               if m not in shipped and m != name and (name, m) not in allowed}
+        if gap:
+            missing[name] = gap
+
+    assert not missing, f"FLEET_FILES scripts import modules FLEET_FILES does not ship: {missing}"
 
 
 # --- the plan-workflow verbs must not change the scaffolding invocation --------

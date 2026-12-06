@@ -527,7 +527,9 @@ def build_parser() -> argparse.ArgumentParser:
                    "terminal without --json)")
     p.add_argument("--endpoint", help="registry endpoint for work/critic")
     p.add_argument("--registry", help="endpoints.yaml (default: scripts/endpoints.yaml)")
-    p.add_argument("--agent-id", help="lease identity (default: anchor-$USER)")
+    p.add_argument("--agent-id",
+                   help="lease identity (default: anchor-$USER, or anchor-$USER-N "
+                   "while another watcher runs as it)")
     p.add_argument("--land", action="store_true",
                    help="FF-merge critic ACCEPT to local integration")
     p.add_argument("--promote", action="store_true",

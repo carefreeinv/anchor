@@ -32,8 +32,83 @@
 - `pytest -q` passes
 
 ## Progress
-- [ ] Step 1
-- [ ] Step 2
-- [ ] Step 3
-- [ ] Step 4
-- [ ] Done when holds
+- [x] Step 1
+- [x] Step 2
+- [x] Step 3
+- [x] Step 4
+- [x] Done when holds
+
+Step 1 finding (2026-12-03, Sonnet 5.5; routed to reasoner, done on mid): claim, park,
+return and finish all go through `plan_store.move`, an atomic rename, and
+`commit_lane_move` stages all of `.plans/`. A search of the `/work` skill files found no
+instruction to copy a plan. The origin of the incident's stale copy is **not
+determined**. `plan_store.create` can create a cross-lane duplicate (different content);
+that and `plan_select.py --next` are in the follow-up
+`duplicate-slug-other-create-and-claim-paths`.
+
+Execution: `anchor work` crashed (no route to `h100-executor`); done in session.
+
+## Change map
+```yaml
+version: 1
+changes:
+  - id: C1
+    path: scripts/plan_store.py
+    symbol: duplicate_slugs
+    action: add
+    why: "Return slugs found in more than one lane, grouped by name"
+    steps: [2]
+  - id: C2
+    path: scripts/anchor_ops.py
+    symbol: op_plans_list
+    action: modify
+    why: "Add one note per duplicated slug"
+    steps: [3]
+  - id: C3
+    path: scripts/anchor_ops.py
+    symbol: op_work_list
+    action: modify
+    why: "Add one note per duplicated slug"
+    steps: [3]
+  - id: C4
+    path: scripts/anchor_ops.py
+    symbol: op_work_claim
+    action: modify
+    why: "Surface the duplicate message when a named claim is refused"
+    steps: [3]
+  - id: C5
+    path: scripts/work_once.py
+    symbol: pick_claim_one
+    action: modify
+    why: "Refuse a duplicated slug on a named claim and skip it on a bare pick"
+    steps: [3]
+  - id: C6
+    path: scripts/check_plans.py
+    symbol: check_plans
+    action: modify
+    why: "Report each duplicated slug as a failure"
+    steps: [3]
+  - id: C7
+    path: tests/test_plan_store.py
+    action: modify
+    why: "Cover the duplicate-slug helper"
+    steps: [4]
+  - id: C8
+    path: tests/test_anchor_cli.py
+    action: modify
+    why: "Cover list notes, named refusal and bare-pick skip"
+    steps: [4]
+  - id: C9
+    path: tests/test_check_plans.py
+    action: modify
+    why: "Cover the FAIL line for a duplicated slug"
+    steps: [4]
+  - id: C10
+    path: CHANGELOG.md
+    action: modify
+    why: "Record the fix"
+    steps: [4]
+```
+
+## Handoff
+handed to /review 2026-12-03

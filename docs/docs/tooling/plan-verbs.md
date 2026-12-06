@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ ab96eccc2f18c66c9d16a9568e1fc2fee016d7b3 -->
+<!-- synced-from: anchor/cli.md @ ffbd2717fad2c1d842a0e0d21edd8e722a02e508 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -63,9 +63,18 @@ Every other non-verb invocation is the scaffolder, including `anchor <dir>`
 (compat). A project directory that happens to be named `plans`, `work`,
 `review`, `draft`, or `init` is scaffolded as `./work` / `./init`. `anchor --help`
 is the scaffolder; verb help is `anchor work --help` (etc.). Empty `anchor`
-never writes: it names `anchor init`, or `anchor work` / `anchor plans` when
-`.plans/` already exists. A verb plus a
-scaffolder-only flag (`--platform`, `--fleet`, …) still exits 2 and prints
+inside a project prints one line — already set up for Anchor, with the next
+commands — and exits 0. A project is a `.plans/` tree or an Anchor manifest in
+the current folder or the nearest parent that has one, never above the current
+git repository's root (when git cannot name that root, the search is not bounded
+by it). A marker in your home folder counts only when you run `anchor` there. A
+linked git worktree with an empty or missing `.plans/` reports its primary
+checkout when that checkout's `.plans/` holds plans (a primary with only an
+untracked manifest is not found from such a worktree). Outside a project on a
+terminal it asks `Initialize it now? [y/N]`: yes runs the `anchor init` flow; no,
+an empty reply, end-of-input or Ctrl-C (exit 130) writes nothing. Without a
+terminal it never prompts or writes: it names `anchor init` and exits 2. A verb
+plus a scaffolder-only flag (`--platform`, `--fleet`, …) still exits 2 and prints
 ``did you mean `anchor ./work …` to scaffold the directory?``.
 
 `--delegate` / `--endpoint` read an endpoints YAML (`--registry`, default
@@ -226,7 +235,7 @@ their authors wrote them. `--goal` only seeds the skeleton of a new draft.
 |------|------|-----|
 | `git fetch` + `merge --ff-only` of integration upstream | deterministic | skip (do not abort the tick) when not git, not mainline, tracked-dirty, no upstream, or non-ff; never `--force` |
 | work one ready plan | **model** | `work.claim` with `--run` unless `--no-run` |
-| critic one `review-needed/` plan | **model** | prefer the slug this tick parked; else existing pick order |
+| critic one `review-needed/` plan | **model** | prefer the slug this tick parked; else the highest-priority plan no other watcher has claimed, plans not yet reviewed at their current head first |
 | REVISE with actionable bullets | deterministic | Needs Work → `bugs/` (notes + light-path commit if tracked) |
 | ACCEPT without `--land` | deterministic | leave in `review-needed/` |
 | `--land` | standing auth | FF-merge ACCEPT only; never `--force-approve` |
@@ -234,6 +243,8 @@ their authors wrote them. `--goal` only seeds the skeleton of a new draft.
 | `--release` / `--push` | standing auth | `release.ship` gates unchanged; no tag when HEAD is already tagged or Unreleased has no top-level `-` / `*` bullet; an untagged `Release vX` commit is reported, and an unpushed one is pushed with `--push`; never `--force` push |
 
 Default argv is pull + work + critic. `--land` / `--promote` / `--release` / `--push` are opt-in and documented as standing authorization on that argv (a systemd unit with those flags *is* the human decision). `--once` is one tick. The loop heartbeats every `--interval` seconds (default **600**) and also wakes on inotify of ready lanes plus `review-needed/`. `anchor --watch …` rewrites to this verb before the scaffolder runs. MCP does not expose watch land/promote/release.
+
+**Several watchers on one repository.** `anchor watch` can run in several terminals on one repository. Each running watcher holds its own agent id: without `--agent-id` it takes the first free of `anchor-$USER`, `anchor-$USER-2`, `anchor-$USER-3`, …, shown as `agent=` on the start line, so it gets its own worktree (`var/worktrees/<agent-id>/`) and code lands on the plan's own `feature/<slug>` branch. An explicit `--agent-id` that a running watcher already holds is refused. The id is held by an OS file lock under `<git-common-dir>/anchor-locks/watchers/` (`.plans/.locks/` outside git) that the kernel frees when the process dies, so a crashed watcher's id is free again at once. Git changes (pull, lane commits, branch and worktree creation, land, promote, release) run under one per-repository lock, `<git-common-dir>/anchor-locks/repo.lock`, shared by every worktree and never held during a model call; a watcher waits up to `ANCHOR_REPO_LOCK_TIMEOUT` seconds (default 60) for it, then logs the step as `busy` and retries next tick. A lane commit git refuses (for example a foreign `index.lock`, which anchor never deletes) is a note, not an exit; the next lane commit picks the move up. Before a critic runs, the watcher claims the plan (a local lease on its `review-needed/` path, renewed while the critic runs and freed afterwards) and applies the verdict only while it still holds that claim, so no plan is reviewed by two watchers at once. A second land, promote or release attempt re-checks under the lock and reports a skip. The work lease is renewed while a run is active. When a run fails before producing any work (no commit and a clean worktree), the plan returns to its ready lane, at most twice; otherwise it stays in `in-progress/` and the line names the recover command, `anchor work <slug> --agent-id <id>`. Every watcher logs, once, an `in-progress/` plan whose watcher is no longer running, with the same command.
 
 ## Two modes, one code path
 
@@ -617,7 +628,8 @@ options:
                         interactive terminal without --json)
   --endpoint ENDPOINT   registry endpoint for work/critic
   --registry REGISTRY   endpoints.yaml (default: scripts/endpoints.yaml)
-  --agent-id AGENT_ID   lease identity (default: anchor-$USER)
+  --agent-id AGENT_ID   lease identity (default: anchor-$USER, or
+                        anchor-$USER-N while another watcher runs as it)
   --land                FF-merge critic ACCEPT to local integration
   --promote             empty review-needed/ + ahead: FF integration →
                         mainline
