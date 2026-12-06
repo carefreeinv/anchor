@@ -29,3 +29,14 @@ Operator terminal run of bare `anchor work`, 2026-12-03, consumer project, check
 
 ## Done when
 - The step 1 test passes and `CHANGELOG.md` records the change.
+
+## Progress
+- [x] Step 1: repro `tests/test_anchor_cli.py::test_work_run_dirty_agent_worktree_leaves_the_plan_ready` (real git repo, agent worktree dirty on another plan's branch, bare `anchor work --run`) — fails on the old code
+- [x] Step 2: with `--run`, `op_work_claim` commits the claim lane move only after `orchestrate_worktree_args` succeeds; on `WorktreeError`, `_hand_back_unusable_worktree` returns the plan to its ready lane via `plan_lease.return_to_ready` (lease, shared lease included, released). `anchor watch` opts out (`hand_back_unusable_worktree=False`) so its own capped hand-back (`WATCH_RETURN_CAP`) still stops a stuck setup from looping
+- [x] Step 3: no incident for a dirty-worktree refusal — `incident_plan._SKIP_ERROR_RE` (`anchor work`) and a `DirtyWorktreeError` guard in `work_once._one_claim` (`--ensure-worktree`); dirty paths are named, never touched
+- [x] Done when holds — full gate green (1992 passed, ruff clean, docs in sync), CHANGELOG + `anchor/cli.md`/mirror updated; commit `b24dba1` on `feature/work-claims-before-worktree-check`
+
+Scope note: `scripts/work_once.py` was not in the Steps' Touches but files the same incident on the same refusal, so it got the one-line guard; `worktree_for_agent.py` needed no change.
+
+## Handoff
+handed to /review 2026-12-06
