@@ -11,6 +11,7 @@ import argparse
 import dataclasses
 import io
 import json
+import re
 import subprocess
 import sys
 import time
@@ -401,7 +402,8 @@ def test_work_run_cannot_delegate_before_claiming(project, monkeypatch):
 
     def blocker(**kw):
         seen.append(kw)
-        return "no reachable executor endpoint in r.yaml, and no NVIDIA Build fallback"
+        return anchor_cli.ExecutorCheck(
+            blocker="no reachable executor endpoint in r.yaml, and no NVIDIA Build fallback")
 
     monkeypatch.setattr(anchor_cli, "executor_blocker", blocker)
     write(project, "bugs", "b1")
@@ -442,7 +444,7 @@ def test_executor_blocker_reasons(tmp_path, monkeypatch):
     monkeypatch.setenv("ANCHOR_PREFER_LOCAL", "1")  # no NVIDIA Build fallback
     kw = dict(endpoint=None, effort=None, overlay_root=tmp_path)
     missing = tmp_path / "missing.yaml"
-    assert anchor_cli.executor_blocker(registry=str(missing), **kw) == (
+    assert anchor_cli.executor_blocker(registry=str(missing), **kw).blocker == (
         f"no endpoint registry at {missing}")
     reg = tmp_path / "r.yaml"
     reg.write_text(
@@ -455,13 +457,87 @@ def test_executor_blocker_reasons(tmp_path, monkeypatch):
         "  executor: [executor]\n",
         encoding="utf-8",
     )
-    why = anchor_cli.executor_blocker(registry=str(reg), **kw)
+    why = anchor_cli.executor_blocker(registry=str(reg), **kw).blocker
     assert why == f"no reachable executor endpoint in {reg}, and no NVIDIA Build fallback"
-    named = anchor_cli.executor_blocker(registry=str(reg), **{**kw, "endpoint": "nope"})
+    named = anchor_cli.executor_blocker(registry=str(reg), **{**kw, "endpoint": "nope"}).blocker
     assert named == f"no endpoint named 'nope' in {reg}"
     bad = tmp_path / "bad.yaml"
     bad.write_text("endpoints: [", encoding="utf-8")
-    assert anchor_cli.executor_blocker(registry=str(bad), **kw).startswith(f"cannot load {bad}")
+    assert anchor_cli.executor_blocker(registry=str(bad), **kw).blocker.startswith(
+        f"cannot load {bad}")
+
+
+@pytest.mark.real_executor_check
+def test_executor_check_reports_the_best_reachable_fit_tier(tmp_path, monkeypatch):
+    import anchor_client
+
+    class Ep:
+        def __init__(self, tier):
+            self.tier = tier
+
+    class StubFleet:
+        def __init__(self, *_a, **_kw):
+            self.endpoints = []
+
+        def executor_candidates(self, _effort=None):
+            return [Ep("swarm"), Ep("swarm")]
+
+    reg = tmp_path / "r.yaml"
+    reg.write_text("endpoints: []\n", encoding="utf-8")
+    monkeypatch.setattr(anchor_client, "Fleet", StubFleet)
+    check = anchor_cli.executor_blocker(registry=str(reg), endpoint=None, effort=None,
+                                        overlay_root=tmp_path)
+    assert check == anchor_cli.ExecutorCheck(fit_tier="small")
+
+    StubFleet.executor_candidates = lambda self, _e=None: [Ep("swarm"), Ep("reasoner")]
+    check = anchor_cli.executor_blocker(registry=str(reg), endpoint=None, effort=None,
+                                        overlay_root=tmp_path)
+    assert check.fit_tier == "reasoner"
+
+
+def _small_fleet_run(project, monkeypatch, argv=()):
+    import work_once
+
+    monkeypatch.setattr(anchor_cli, "executor_blocker",
+                        lambda **_kw: anchor_cli.ExecutorCheck(fit_tier="small"))
+    monkeypatch.setattr(work_once, "run_orchestrate", lambda *a, **k: 0)
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    return cli(["work", "--root", str(project), "--agent-id", "a1", "--run", *argv])
+
+
+def _plan_with_preferred(project, lane, slug, preferred, priority="P2"):
+    path = write(project, lane, slug, priority=priority)
+    text = path.read_text(encoding="utf-8")
+    path.write_text(re.sub(r"(?m)^- \*\*Preferred models:\*\*.*$",
+                           f"- **Preferred models:** {preferred}", text)
+                    if "Preferred models" in text
+                    else text.replace("\n\n", f"\n- **Preferred models:** {preferred}\n\n", 1),
+                    encoding="utf-8")
+
+
+def test_small_executors_only_never_claim_a_mid_plan(project, monkeypatch):
+    _plan_with_preferred(project, "bugs", "needs-mid", "mid", priority="P1")
+    _plan_with_preferred(project, "features", "tiny", "small", priority="P3")
+    code, doc = _small_fleet_run(project, monkeypatch)
+    assert code == 0, doc
+    assert doc["result"]["worker_tier"] == "small"
+    assert doc["result"]["plan"] == "review-needed/tiny.md"
+    assert (project / ".plans" / "bugs" / "needs-mid.md").is_file()
+
+
+def test_small_executors_only_and_only_mid_plans_say_why(project, monkeypatch):
+    _plan_with_preferred(project, "bugs", "needs-mid", "mid")
+    code, doc = _small_fleet_run(project, monkeypatch)
+    assert code == 1
+    assert any("best executor this machine can reach is small" in n for n in doc["notes"])
+    assert (project / ".plans" / "bugs" / "needs-mid.md").is_file()
+
+
+def test_no_fit_check_or_explicit_tier_still_claims_a_mid_plan(project, monkeypatch):
+    _plan_with_preferred(project, "bugs", "needs-mid", "mid")
+    code, doc = _small_fleet_run(project, monkeypatch, ["--no-fit-check"])
+    assert code == 0 and doc["result"]["plan"] == "review-needed/needs-mid.md"
+    assert "worker_tier" not in doc["result"]
 
 
 def test_work_run_forwards_endpoint_interactive(project, monkeypatch, tmp_path):

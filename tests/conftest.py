@@ -36,7 +36,8 @@ def _executor_always_available(request, monkeypatch):
         return
     import anchor_cli
 
-    monkeypatch.setattr(anchor_cli, "executor_blocker", lambda **_kw: None)
+    monkeypatch.setattr(anchor_cli, "executor_blocker",
+                        lambda **_kw: anchor_cli.ExecutorCheck())
 
 
 @pytest.fixture

@@ -35,6 +35,7 @@ from anchor_ops import (
     DraftCreateParams,
     DraftListParams,
     DraftPromoteParams,
+    ExecutorCheck,
     FleetWatchParams,
     Mode,
     ModelsListParams,
@@ -258,34 +259,41 @@ def executor_blocker(
     endpoint: str | None,
     effort: str | None,
     overlay_root: str | Path | None,
-) -> str | None:
-    """Why ``anchor work --run`` cannot reach an executor right now, else None.
+) -> ExecutorCheck:
+    """What ``anchor work --run`` can reach right now, checked before any claim.
 
-    Loads the fleet as ``orchestrate.py`` does and asks for a healthy executor
-    (connect probes of a few seconds each, NVIDIA Build fallback included), so a
-    harness learns "no model" before any plan is claimed.
+    Loads the fleet as ``orchestrate.py`` does and asks for healthy executors
+    (connect probes of a few seconds each, NVIDIA Build fallback included). No
+    executor → ``blocker`` says why; else ``fit_tier`` is the best of them, so a
+    fleet of small models is never handed a mid plan.
     """
     try:
         import anchor_client
     except ImportError as exc:
-        return f"running a model needs the {exc.name!r} package"
+        return ExecutorCheck(blocker=f"running a model needs the {exc.name!r} package")
+    from plan_select import FIT_RANK, REGISTRY_TIER_TO_FIT
+
     reg = Path(registry) if registry else anchor_client.DEFAULT_REGISTRY
     if not reg.is_file():
-        return f"no endpoint registry at {reg}"
+        return ExecutorCheck(blocker=f"no endpoint registry at {reg}")
     bound = Path(overlay_root) if overlay_root is not None else (
         plan_store.discover_project_root(Path.cwd()) or Path.cwd())
     try:
         fleet = anchor_client.Fleet(reg, overlay_root=bound)
     except Exception as exc:
-        return f"cannot load {reg}: {exc}"
+        return ExecutorCheck(blocker=f"cannot load {reg}: {exc}")
     if endpoint:
         try:
             fleet.lookup(endpoint)
         except LookupError:
-            return f"no endpoint named {endpoint!r} in {reg}"
-    if not fleet.executor_candidates(effort):
-        return f"no reachable executor endpoint in {reg}, and no NVIDIA Build fallback"
-    return None
+            return ExecutorCheck(blocker=f"no endpoint named {endpoint!r} in {reg}")
+    found = fleet.executor_candidates(effort)
+    if not found:
+        return ExecutorCheck(
+            blocker=f"no reachable executor endpoint in {reg}, and no NVIDIA Build fallback")
+    tiers = [REGISTRY_TIER_TO_FIT.get(ep.tier) for ep in found]
+    best = max((t for t in tiers if t), key=FIT_RANK.__getitem__, default=None)
+    return ExecutorCheck(fit_tier=best)
 
 
 def delegate(

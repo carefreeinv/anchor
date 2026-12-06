@@ -3,11 +3,11 @@ sidebar_position: 4
 sidebar_label: Model Fitness
 ---
 
-<!-- synced-from: anchor/model-fitness.md @ d4695758ef95a11f2c0234d1e29d26ad238ce80e -->
+<!-- synced-from: anchor/model-fitness.md @ f5f9a39a7f142518698b000ff8c16df5715610fb -->
 
 # Model fitness
 
-Where each supported model excels and where it fails — reviewed **2026-08-12** (dual-axis specialty profiles) — plus the protocol that makes the list actionable: the **dual-axis fit check** (power + specialty). Vendor-reported numbers stay `(unverified)` until your own `benchmark.py` run confirms them; your benchmark table, not this page, is your routing policy.
+Where each supported model excels and where it fails — reviewed **2026-08-12** (dual-axis specialty profiles; Nemotron on NVIDIA Build re-rated **2026-12-06**) — plus the protocol that makes the list actionable: the **dual-axis fit check** (power + specialty). Vendor-reported numbers stay `(unverified)` until your own `benchmark.py` run confirms them; your benchmark table, not this page, is your routing policy.
 
 ## The fit check (dual-axis, bidirectional)
 
@@ -74,7 +74,7 @@ Copy-paste examples (the argument after the colon is always the **destination** 
 | Grok 4.6 | terminal-agent, coding-agent | Long-running agents; **base mid** + effort-effective tier; xhigh 4.6-only | Repo-scale unconfirmed; default effort high — prefer 4.5 for thin mid |
 | Grok 4.5 | terminal-agent, coding-agent | Lighter/cheaper Grok: terminal/CLI, token-efficient scoped execute; **base mid** + same effort map | Repo-scale weaker than Fable; 4.5 `xhigh` coerces to high → reasoner (not frontier) |
 | Gemini 2.5-class | multimodal, general-chat | Long-context ingestion, multimodal | Same external-verification rules as everyone |
-| Nemotron (NIM) | critic, planner | Local planner/critic stand-in; clean thinking toggle | Fabricates unfamiliar APIs under pressure |
+| Nemotron on NVIDIA Build (Lightning 30B, Super-VL 120B) — rated **`small` executor** 2026-12-06 | swarm-local (small executor) | Free hosted fallback for small, file-scoped plans | Observed: no working result on a `mid` plan in six or more runs (cut-off, failing or empty replies); not rated critic or planner — last-resort fallback only; ratings are per model id, override with `tier:` in your `endpoints.local.yaml` |
 
 
 ## Grok 4.5 vs 4.6

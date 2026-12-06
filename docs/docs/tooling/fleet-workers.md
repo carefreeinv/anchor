@@ -69,9 +69,9 @@ Workers declare a **fit tier** that matches plan Preferred-models vocabulary:
 
 | Fit tier | Typical models / registry tiers | Takes plans preferred for… |
 |---------|----------------------------------|----------------------------|
-| `small` | Haiku, [Qwen3](https://qwen.readthedocs.io/en/latest/getting_started/quickstart.html) ≤8B, swarm | `small` (and name matches) |
+| `small` | Haiku, [Qwen3](https://qwen.readthedocs.io/en/latest/getting_started/quickstart.html) ≤8B, Nemotron on NVIDIA Build, swarm | `small` (and name matches) |
 | `mid` | Sonnet-class, Grok 4.5, [Qwen3](https://qwen.readthedocs.io/en/latest/getting_started/quickstart.html) 32B, `executor` / `executor-heavy` | `mid` |
-| `reasoner` | Opus-class, Nemotron thinking-on, [R1 distill](https://huggingface.co/collections/deepseek-ai/deepseek-r1) | `reasoner` |
+| `reasoner` | Opus-class, [R1 distill](https://huggingface.co/collections/deepseek-ai/deepseek-r1) | `reasoner` |
 | `frontier` | Fable-class | `frontier` |
 
 Registry mapping (`endpoints.yaml` → fit tier), used when you pass `--endpoint`:

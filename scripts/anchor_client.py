@@ -969,16 +969,18 @@ class Fleet:
             "llama-3.3-nemotron-super-49b-v1"
         ):
             model = nbp.DEFAULT_BUILD_MODEL
+        tier, rated = nbp.build_model_tier(model)
         ep = Endpoint(
             name=NVIDIA_BUILD_ENDPOINT_NAME,
-            tier="reasoner",
+            tier=tier,
             base_url=nbp.BUILD_BASE_URL,
             model=model,
             quirks={"think_toggle": "nemotron", "temperature": 0},
             local=False,
         )
         note = (
-            f"key from {probe.key_source}, reachable, model={model}"
+            f"key from {probe.key_source}, reachable, model={model}, tier={tier}"
+            + ("" if rated else " (unrated model: treated as small until rated)")
         )
         return ep, note
 

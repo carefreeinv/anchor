@@ -50,8 +50,8 @@ MYTHOS_CORE = "anchor/system-prompts/mythos-core.md"
 
 DelegateFn = Callable[[str, str, str | None, str], tuple[str, str]]
 RunOrchFn = Callable[[Path, list[str]], int]
-# Why no executor can run a plan right now (None: one can). Must be quick.
-ExecutorCheckFn = Callable[["WorkClaimParams"], "str | None"]
+# Probe of the executors `anchor work --run` could use. Must be quick.
+ExecutorCheckFn = Callable[["WorkClaimParams"], "ExecutorCheck"]
 DisplayFn = Callable[[str], None]
 
 
@@ -771,11 +771,20 @@ def op_work_return(params: WorkSlugParams, _answers: Answers, ctx: Ctx) -> Resul
     return res
 
 
-def _work_run_blocker(params: WorkClaimParams, ctx: Ctx) -> str | None:
-    """Why ``--run`` could not reach a model, checked before any claim."""
+@dataclass(frozen=True)
+class ExecutorCheck:
+    """What ``--run`` can reach before it claims: why not (``blocker``), else the
+    best fit tier (``small`` … ``frontier``) among the reachable executors."""
+
+    blocker: str | None = None
+    fit_tier: str | None = None
+
+
+def _probe_executors(params: WorkClaimParams, ctx: Ctx) -> ExecutorCheck:
+    """Checked before any claim."""
     if params.registry and not Path(params.registry).is_file():
-        return f"registry not found: {params.registry}"
-    return ctx.check_executor(params) if ctx.check_executor is not None else None
+        return ExecutorCheck(blocker=f"registry not found: {params.registry}")
+    return ctx.check_executor(params) if ctx.check_executor is not None else ExecutorCheck()
 
 
 @_op("work.claim", mutates=True, requires=NEEDS_MODEL)
@@ -805,8 +814,10 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
         allow_assigned=False, agent_id=ctx.agent_id,
         lease_ttl=params.lease_ttl,
     )
+    derived_tier: str | None = None
     if params.run and ctx.run_orchestrate is not None:
-        why = _work_run_blocker(params, ctx)
+        check = _probe_executors(params, ctx)
+        why = check.blocker
         if why:
             res.exit_code = EXIT_CANNOT_DELEGATE
             res.error = f"cannot delegate: {why}; no plan was claimed"
@@ -817,6 +828,13 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
                 "or fix the fleet and run `anchor work` again",
             )
             return res
+        if (check.fit_tier and not params.tier and not params.endpoint
+                and not params.no_fit_check):
+            # Fit is judged against what can actually run the plan: with only
+            # small executors reachable, a mid plan is never claimed.
+            derived_tier = check.fit_tier
+            params = replace(params, tier=derived_tier)
+            res.data["worker_tier"] = derived_tier
     try:
         dest = pick_claim_one(plans, _worker(params), ns)
     except ValueError as exc:
@@ -824,6 +842,12 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
     if dest is None:
         res.exit_code = EXIT_NOTHING
         res.notes.append("nothing claimed (see stderr for why)")
+        if derived_tier:
+            res.notes.append(
+                f"the best executor this machine can reach is {derived_tier}; plans that "
+                "need more are left for a stronger endpoint (add one to the registry, "
+                "or pass --tier / --no-fit-check)"
+            )
         res.notes.extend(plan_store.duplicate_notes(plans))
         miss = lane_miss(plans, params.slug) if params.slug else None
         if miss is not None:
