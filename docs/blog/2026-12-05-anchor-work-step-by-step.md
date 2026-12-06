@@ -22,7 +22,8 @@ Now the CLI works a plan one step at a time:
 - **One time budget.** The whole run, resumes included, stops starting new
   attempts after `ANCHOR_WORK_TIME_BUDGET` minutes (default 60).
 - **Reruns resume.** Steps that already applied and still pass their check are
-  skipped.
+  skipped, and no endpoint gets a third try at a step on the same commit. Commit
+  a fix, or pass `--fresh-steps`, to give every step a new round.
 
 When the budget runs out with steps not done, the work is committed on the
 plan's feature branch. A `## Run report` lists each step's status, attempts,

@@ -267,6 +267,7 @@ class WorkClaimParams:
     no_finish: bool = False
     no_commit: bool = False
     no_resume: bool = False
+    fresh_steps: bool = False
     tier: str | None = None
     model: str | None = None
     effort: str | None = None
@@ -856,6 +857,8 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
             i = extra.index("--worktree")
             if i + 1 < len(extra):
                 wt = Path(extra[i + 1])
+        if params.fresh_steps:
+            extra = [*extra, "--fresh-steps"]
         before = _tree_state(wt)
         sink: dict = {}
         with plan_lease.heartbeat(plans, rel, ctx.agent_id, ttl_seconds=params.lease_ttl):
@@ -914,10 +917,19 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
                 else:
                     res.error = ("the run's work did not pass commit-prep and is left "
                                  f"uncommitted in {wt}; plan stays in in-progress/")
+                # The step record keeps each endpoint's attempts at this commit, so
+                # a plain rerun would find no endpoint left: name the way out.
+                res.notes.append(
+                    "a plain rerun at this commit gives no endpoint another attempt at "
+                    "the failed step: commit a fix first, or pass --fresh-steps"
+                )
                 res.need(
                     "execute",
                     NEEDS_MODEL,
-                    next_command(f"anchor work {slug}", f"resume {title}"),
+                    next_command(
+                        f"anchor work {slug} --fresh-steps",
+                        f"retry {title} with fresh attempts for every step",
+                    ),
                 )
             # Unverified steps are for the reviewer, not a bug: file one only
             # when a step failed or never ran.

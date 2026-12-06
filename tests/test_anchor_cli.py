@@ -4051,3 +4051,84 @@ def test_a_second_spent_run_appends_run_2_to_the_bug(project):
     file_run_report(plans, plan_rel="review-needed/f1.md", report="## Run report\ntwo\n")
     body = Path(first["path"]).read_text(encoding="utf-8")
     assert "## Run 2 —" in body and "## Run 3" not in body
+
+
+def test_a_spent_run_that_kept_nothing_names_fresh_steps(project, monkeypatch, tmp_path):
+    import subprocess
+
+    import work_once
+
+    wt = tmp_path / "wt2"
+    wt.mkdir()
+    subprocess.run(["git", "init", "-q", str(wt)], check=True)
+    subprocess.run(
+        ["git", "-C", str(wt), "-c", "user.email=t@t", "-c", "user.name=t",
+         "commit", "-q", "--allow-empty", "-m", "base"], check=True,
+    )
+    payload = {**_SPENT_PAYLOAD, "results": [
+        {**_SPENT_PAYLOAD["results"][1], "status": "no-endpoint"},
+    ]}
+    seen: list[list[str]] = []
+
+    def fake(_dest, extra, **_):
+        seen.append(list(extra))
+        return _spent_run(2, payload)(_dest, extra)
+
+    monkeypatch.setattr(work_once, "run_orchestrate", fake)
+    monkeypatch.setattr(
+        work_once, "orchestrate_worktree_args", lambda *a, **k: ["--worktree", str(wt)],
+    )
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 2
+    assert "anchor work f1 --fresh-steps" in doc["pending"][0]["detail"]
+    code, _ = cli(
+        ["work", "f1", "--root", str(project), "--agent-id", "a1", "--run", "--fresh-steps",
+         "--json"],
+        interactive=True,
+    )
+    assert "--fresh-steps" in seen[-1]
+
+
+def test_a_flagged_park_without_a_worktree_clears_the_record_in_cwd(
+    project, monkeypatch, tmp_path,
+):
+    import step_ledger
+    import work_once
+
+    monkeypatch.chdir(tmp_path)
+    record = step_ledger.ledger_path(tmp_path, "f1")
+    record.parent.mkdir(parents=True)
+    record.write_text('{"head": null, "steps": {}}')
+    monkeypatch.setattr(work_once, "run_orchestrate", _spent_run(5, _SPENT_PAYLOAD))
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    write(project, "features", "f1")
+    code, _ = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 0
+    assert not record.exists()
+
+
+def test_work_finish_clears_the_step_record(project, monkeypatch):
+    import anchor_ops as ops
+    import plan_finish_gate
+    import plan_lease
+
+    write(project, "in-progress", "f1")
+    plan_lease.claim(project / ".plans", "in-progress/f1.md", "a1",
+                     origin_rel="features/f1.md")
+    monkeypatch.setattr(
+        plan_finish_gate, "check_finish",
+        lambda *a, **k: type("E", (), {"ok": True, "reason": ""})(),
+    )
+    cleared: list[tuple] = []
+    monkeypatch.setattr(ops.step_ledger, "clear", lambda root, slug: cleared.append((root, slug)))
+    code, _ = cli(["work", "--root", str(project), "--agent-id", "a1", "--finish", "f1",
+                   "--json"])
+    assert code == 0
+    assert cleared and cleared[0][1] == "f1"

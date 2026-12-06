@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 DONE_STATUSES = frozenset({"ok", "unverified"})
+# Closes the section, so a "## " line inside the check output cannot end it early.
+END_MARK = "<!-- end of run report -->"
 LOG_CHARS = 1500
 TRACEBACK_CHARS = 6000
 _TRACEBACK_RE = re.compile(
@@ -46,8 +48,9 @@ def not_done(payload: dict) -> list[tuple[int, dict]]:
 
 
 def applied(payload: dict) -> bool:
-    """True when at least one step's work went into the tree."""
-    return any(r.get("status") in DONE_STATUSES for r in payload.get("results") or [])
+    """True when this run put at least one step's work into the tree."""
+    return any(r.get("status") in DONE_STATUSES and not r.get("resumed")
+               for r in payload.get("results") or [])
 
 
 def is_flagged(plan_text: str) -> bool:
@@ -92,6 +95,7 @@ def render_run_report(payload: dict, *, exit_code: int) -> str:
         if verify.get("cell"):
             lines += [f"Verify by: {verify['cell']}", ""]
         lines.append(_fence(_last_failure(r)))
+    lines += ["", END_MARK]
     return "\n".join(lines) + "\n"
 
 
@@ -118,8 +122,14 @@ def set_run_report(plan_path: Path, report: str | None) -> None:
     text = plan_path.read_text(encoding="utf-8")
     start = ("\n" + text).find("\n## Run report\n")
     if start != -1:
-        nxt = text.find("\n## ", start + len("## Run report"))
-        text = text[:start].rstrip("\n") + ("\n" + text[nxt:] if nxt != -1 else "\n")
+        mark = text.find(END_MARK, start)
+        if mark != -1:
+            nxt = text.find("\n", mark)
+            nxt = -1 if nxt == -1 or not text[nxt:].strip() else nxt
+        else:  # a report written before the end mark existed
+            nxt = text.find("\n## ", start + len("## Run report"))
+        text = text[:start].rstrip("\n") + ("\n" + text[nxt:].lstrip("\n") if nxt != -1
+                                             else "\n")
     if report:
         text = text.rstrip("\n") + "\n\n" + report
     plan_path.write_text(text, encoding="utf-8")

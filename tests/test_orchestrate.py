@@ -2882,3 +2882,41 @@ def test_a_failing_critic_call_keeps_the_run_report(git_repo, tmp_path, monkeypa
         orchestrate.main()
     run = json.loads(out.read_text(encoding="utf-8"))
     assert run["review"].startswith("critic skipped: the critic call failed")
+
+
+def test_fresh_steps_gives_every_endpoint_new_attempts(git_repo, tmp_path, monkeypatch):
+    cells = _rerun_setup(git_repo)
+    first = NamedEndpoint("ep-a", [
+        _writes(git_repo, "a.txt", "a\n"),
+        _writes(git_repo, "b.txt", "bad\n"), _writes(git_repo, "b.txt", "bad\n"),
+    ], model="a")
+    _run_two_steps(
+        monkeypatch, git_repo, tmp_path, [first], extra=("--task-slug", "two"), cells=cells,
+    )
+    monkeypatch.setattr(
+        "orchestrate.should_stop", lambda *a, **k: type("D", (), {"action": "continue"})(),
+    )
+    again = NamedEndpoint("ep-a", [
+        _writes(git_repo, "a.txt", "a2\n"), _writes(git_repo, "b.txt", "good\n"),
+    ], model="a")
+    code, run = _run_two_steps(
+        monkeypatch, git_repo, tmp_path, [again],
+        extra=("--task-slug", "two", "--fresh-steps"), cells=cells,
+    )
+    assert again.calls == 2 and code == 0
+    assert not run["results"][0].get("resumed")
+
+
+def test_a_failing_planner_call_exits_with_a_message(git_repo, monkeypatch):
+    import orchestrate
+    import requests
+
+    class Down(NamedEndpoint):
+        def chat(self, messages, **kwargs):
+            raise requests.exceptions.ReadTimeout("planner timed out")
+
+    fleet = RosterFleet(planner=Down("planner", []), executors=[], critic=Down("c", []))
+    _run_main(monkeypatch, git_repo, fleet)
+    with pytest.raises(SystemExit) as exc:
+        orchestrate.main()
+    assert "planner call failed" in str(exc.value.code)

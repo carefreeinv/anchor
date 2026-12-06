@@ -1480,6 +1480,7 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
 
         if chats is not None and chats.get(ep.name, 0) >= MAX_ATTEMPTS:
             history.append(f"STOP: {ep.name} already had {MAX_ATTEMPTS} attempts at this step")
+            end_status = "escalate"  # never "hold": the next endpoint may still try
             attempt -= 1
             break
 
@@ -2092,6 +2093,11 @@ def main() -> None:
              "resumed runs share one budget); overrides --time-budget",
     )
     ap.add_argument(
+        "--fresh-steps", action="store_true",
+        help="ignore the steps an earlier run recorded at this commit: no step is "
+             "skipped and every endpoint gets fresh attempts",
+    )
+    ap.add_argument(
         "--prefer-local",
         action="store_true",
         help="never fall back to NVIDIA Build even if LAN endpoints are down",
@@ -2289,7 +2295,8 @@ def main() -> None:
                 "status": "out-of-time" if spent else "no-endpoint",
                 "message": "the run's time budget is spent" if spent else (
                     "no executor endpoint is left to try at this step (each failed earlier "
-                    f"in this run or already had {MAX_ATTEMPTS} attempts at it)"
+                    f"in this run or already had {MAX_ATTEMPTS} attempts at it at this "
+                    "commit; commit a fix or rerun with --fresh-steps)"
                 ),
             }
         last["endpoints"] = tried
@@ -2310,8 +2317,11 @@ def main() -> None:
     except LookupError as exc:
         ap.error(str(exc))
 
-    ledger = (StepLedger.load(ledger_path(root, task_slug), head=git_head(root))
-              if args.plan_file and task_slug else None)
+    ledger = None
+    if args.plan_file and task_slug:
+        path, head = ledger_path(root, task_slug), git_head(root)
+        ledger = StepLedger(path, head=head) if args.fresh_steps else StepLedger.load(
+            path, head=head)
     results: list[dict] = []
     stopped_at: int | None = None
     stop_reason = ""

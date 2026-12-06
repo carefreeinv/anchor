@@ -447,7 +447,18 @@ def with_deadline(extra: list[str]) -> tuple[list[str], float]:
     given = number("--deadline")
     deadline = run_deadline(given, number("--time-budget"))
     if given is None:
-        kept = [t for t in extra if t != "--deadline" and not t.startswith("--deadline=")]
+        kept: list[str] = []
+        skip = False
+        for tok in extra:
+            if skip:
+                skip = False
+                if not tok.startswith("--"):
+                    continue  # the malformed value of a dropped --deadline
+            if tok == "--deadline":
+                skip = True
+                continue
+            if not tok.startswith("--deadline="):
+                kept.append(tok)
         extra = kept + ["--deadline", f"{deadline:.0f}"]
     return extra, deadline
 
