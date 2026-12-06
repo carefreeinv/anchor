@@ -78,3 +78,102 @@ Operator decisions (2026-12-05):
 - A step that fails twice on one endpoint and passes on another ends `ok` without re-running steps that already passed.
 - A dead or stalled endpoint costs at most one short probe or one capped call before the run moves on, and the whole run respects `--time-budget`.
 - `pytest -q -p no:cacheprovider tests`, `ruff check .` and `python3 scripts/check_docs_sync.py` pass.
+
+## Change map
+```yaml
+version: 1
+changes:
+  - id: C1
+    path: tests/test_orchestrate.py
+    action: modify
+    why: "Failing tests: per-step failover after another step passed, budget stop, transport error moves on"
+    steps: [1, 3, 4]
+  - id: C2
+    path: tests/test_anchor_cli.py
+    action: modify
+    why: "Failing tests: exhausted run with commits parks flagged in review-needed and files one bug, no cli-fail incident"
+    steps: [1, 5]
+  - id: C3
+    path: scripts/step_ledger.py
+    action: add
+    why: "Load and save each step's status, attempts, endpoints and last check output for resume"
+    steps: [2]
+  - id: C4
+    path: scripts/orchestrate.py
+    symbol: main
+    action: modify
+    why: "Replace the whole-pass failover rounds with a step driver that uses the ledger, budget and deadline"
+    steps: [2, 3, 4]
+  - id: C5
+    path: scripts/orchestrate.py
+    symbol: execute_task
+    action: modify
+    why: "Cap attempts and call timeout by the run budget; return failed-transport instead of crashing on a request error"
+    steps: [3, 4]
+  - id: C6
+    path: scripts/orchestrate.py
+    symbol: execute_with_continuations
+    action: modify
+    why: "Pass the attempt cap and deadline through to execute_task"
+    steps: [3, 4]
+  - id: C7
+    path: scripts/work_once.py
+    symbol: run_orchestrate_with_resume
+    action: modify
+    why: "Share one deadline across resumes, stop resuming once the run budget is spent, hand back the last run payload"
+    steps: [2, 4]
+  - id: C8
+    path: scripts/work_once.py
+    symbol: classify_orchestrate_run
+    action: modify
+    why: "A run that spent its budget is not a remote give-up to resume"
+    steps: [2]
+  - id: C9
+    path: tests/test_work_once.py
+    action: modify
+    why: "Resume shares the deadline and stops when the budget is spent"
+    steps: [2]
+  - id: C10
+    path: scripts/anchor_client.py
+    symbol: _post_with_retry
+    action: modify
+    why: "A read timeout fails over at once instead of being retried on the same endpoint"
+    steps: [4]
+  - id: C11
+    path: tests/test_anchor_client.py
+    action: modify
+    why: "Read timeout is not retried; connection errors and 5xx still are"
+    steps: [4]
+  - id: C12
+    path: scripts/work_report.py
+    action: add
+    why: "Render the plan's Run report and collect tracebacks from a run payload"
+    steps: [5]
+  - id: C13
+    path: scripts/anchor_ops.py
+    symbol: op_work_claim
+    action: modify
+    why: "Park a flagged run with commits in review-needed, file one work-incomplete bug, keep hard stops as today"
+    steps: [5]
+  - id: C14
+    path: scripts/incident_plan.py
+    symbol: file_run_report
+    action: add
+    why: "Write or append the work-incomplete bug carrying the run report and tracebacks"
+    steps: [5]
+  - id: C15
+    path: anchor/cli.md
+    action: modify
+    why: "Describe the step driver, budget flags and flagged review outcome"
+    steps: [6]
+  - id: C16
+    path: docs/docs/tooling/plan-verbs.md
+    action: modify
+    why: "Mirror of anchor/cli.md"
+    steps: [6]
+  - id: C17
+    path: CHANGELOG.md
+    action: modify
+    why: "Changed entry for anchor work"
+    steps: [6]
+```
