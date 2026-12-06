@@ -35,3 +35,14 @@ No change to endpoint order when a level has no usable list.
 
 ## Done when
 - `python3 -m pytest -q` is green and the items above are fixed or recorded as accepted limits.
+
+## Progress
+- [x] Step 1: `orchestrate.task_efforts(..., pinned=)` skips `ranked_effort` for `--endpoint X --no-failover` (no `ranks_effort` call, so no Build probe); test with a recording stub fleet
+- [x] Step 2: `anchor._read_defaults_file` and `anchor_client.operator_priority` warn on stderr naming a non-UTF-8 defaults file and decode with replacement, so readable lines still apply (the fleet no longer ignores the whole file)
+- [x] Step 3: `anchor_client.LOCAL_FAMILY_NAMES` maps `llama33` → `llama3.3`/`llama-3.3`, `mistral-small` → `mistral-small3.1`/`3.2`, `deepseek-r1-distill` → `deepseek-r1`; one test per advertised family with a sample model, plus negative cases (`qwen3.5`, `llama3.1`); `docs/docs/tooling/cli.md` now says `nim:<model>` also takes the name after `/`
+- [~] Step 4: **not run on bash 3.2** — no bash 3.2 here (Docker daemon unavailable in this WSL session). Static audit instead: no bash-4-only syntax; two `set -u` empty-array expansions (blank local-model answer, all-blank priority list) changed to the `${a[@]+"${a[@]}"}` form already used on line 212. **Accepted limit until someone runs `bash config.sh` with macOS's /bin/bash 3.2.**
+- [x] Done when holds — 15 tests in `tests/test_model_priority_followups.py` (8 fail on the old code; 7 are guards); full gate green (2005 passed, ruff clean, docs in sync); commit `e360760` on `feature/model-priority-followups`
+
+
+## Handoff
+handed to /review 2026-12-06
