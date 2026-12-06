@@ -33,6 +33,18 @@ Consumer run, 2026-12-06, `anchor work roof-target-generator --agent-id anchor-d
 - Commit-prep being green is not evidence that a step worked; it must not decide the lane.
 - The incident file is still written.
 
+## Decision
+Decided 2026-12-06 (step 1). "ok" counts steps whose check passed, in this run or an earlier one at this commit. "Not done" is `failed-*`, `not-run`, `no-endpoint` and the like; `unverified` means the edit applied but its check could not be run.
+
+| Case | Commit | Lane | Exit |
+|------|--------|------|------|
+| Every step ok | normal commit-prep + commit | `review-needed/` | 0 |
+| ≥ 1 step ok, others not done or unverified | `Partial run: …` commit | `review-needed/`, flagged, `## Run report` | 0, `result.flagged` |
+| 0 ok, every step unverified (nothing failed) | `Partial run: …` commit | `review-needed/`, flagged | 0, `result.flagged` |
+| 0 ok, ≥ 1 step not done | **none**: the edits are saved as `var/work-runs/<slug>.patch` in the worktree and the worktree is reset to its HEAD | stays `in-progress/`, lease kept | 2, `ok: false`, `pending` names `--fresh-steps` |
+
+Why save-and-reset rather than leave the edits uncommitted or on a WIP ref: an uncommitted tree makes the next run start from broken code and blocks the agent's worktree for other plans; a WIP ref is one more thing to clean up. A patch file keeps the evidence (named in the error and the bug) and leaves a clean tree. The reset only happens when the worktree was clean before the run and `--no-commit` was not passed; otherwise the edits are left where they are and the error says so. When edits were set aside, `result.work_produced` is true, so `anchor watch` keeps the plan in `in-progress/` and logs the recover command instead of returning it to the ready lane for another run straight away. Commit-prep never decides the lane.
+
 ## Likely touch points
 - `scripts/anchor_ops.py`: the `_spent_run` branch, `kept` / `flagged` logic, `park()`
 - `scripts/commit_prep.py: after_partial_run()`
@@ -54,3 +66,13 @@ Consumer run, 2026-12-06, `anchor work roof-target-generator --agent-id anchor-d
 ## Done when
 - Rerunning the 2026-12-06 scenario (step 1 failed-verify, steps 2–3 not run) leaves no "Partial run" commit, keeps the plan out of `review-needed/`, and returns a non-zero exit with a next command.
 - `pytest` passes.
+
+## Progress
+- [x] Step 1: `## Decision` table above.
+- [x] Step 2: `work_report.verified` / `worth_keeping`; `anchor_ops._settle_unverified_run` + `_set_aside_edits` run before any partial commit (`f5aef3f`).
+- [x] Step 3: tests — zero-ok run (the 2026-12-06 shape: step 1 failed-verify, 2–3 not-run) makes no commit, keeps the plan in `in-progress/`, exits 2, saves the patch; dirty worktree left alone; one ok step still parks flagged; `worth_keeping` cases.
+- [x] Step 4: `/work` skills (§6), `anchor/cli.md` + mirror, the unreleased CHANGELOG entry and the 2026-12-05 blog post corrected in place.
+- Not done: the steps that did pass in a ≥ 1-ok run are still committed together with the failed step's leftover edits (orchestrate does not roll a failed step back). The Run report says which steps are not done.
+
+## Handoff
+handed to /review 2026-12-06
