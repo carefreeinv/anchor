@@ -240,8 +240,17 @@ _SKIP_DIRS = frozenset({".git", "var", "node_modules", ".venv"})
 
 
 def _find_script(tree: Path, name: str) -> Path | None:
-    """``name`` in the worktree, or the only file with that bare name."""
-    direct = tree / name
+    """``name`` in the worktree, or the only file with that bare name.
+
+    Never a file outside ``tree``: an absolute path or a ``..`` that escapes it
+    returns None, so plan text cannot point a check at an arbitrary script.
+    The interpreters a cell may name (``python``, ``npm``, …) still run whatever
+    the plan asks — plan text is trusted input, like the plan's own Steps.
+    """
+    tree = tree.resolve()
+    direct = (tree / name).resolve()
+    if not direct.is_relative_to(tree):
+        return None
     if direct.is_file():
         return direct
     if "/" in name:

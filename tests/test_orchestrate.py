@@ -2620,3 +2620,20 @@ def test_step_check_timeout_is_a_failure(git_repo, monkeypatch):
     monkeypatch.setattr(orchestrate, "VERIFY_TIMEOUT_SECONDS", 0.2)
     result = orchestrate.run_step_check("`python slow.py`", git_repo)
     assert result["status"] == "failed" and "timed out" in result["log"]
+
+
+@pytest.mark.parametrize("ref", ["abs", "dotdot"])
+def test_step_check_never_runs_a_script_outside_the_worktree(git_repo, tmp_path, ref):
+    import os
+
+    import orchestrate
+
+    outside = tmp_path / "outside" / "evil.py"
+    outside.parent.mkdir()
+    marker = tmp_path / "ran"
+    outside.write_text(f"open({str(marker)!r}, 'w').write('x')\n")
+    name = str(outside) if ref == "abs" else os.path.relpath(outside, git_repo)
+    result = orchestrate.run_step_check(f"`{name} --go`", git_repo)
+    assert result["status"] == "failed"
+    assert "script not found" in result["log"]
+    assert not marker.exists()
