@@ -132,3 +132,10 @@ changes:
 
 ## Handoff
 handed to /review 2026-12-05 — operator moved it from in-progress (owner sonnet55-verify never handed off; all Progress ticked, work in c0f08fd)
+
+## Review notes
+/review 2026-12-05: critic REVISE (M1 + dev conflict); operator chose "Fix M1 + merge, then Approve".
+- M1 fixed in cce68ba: Verify by script paths must resolve inside the worktree (absolute and `..` refused; tests).
+- dev merged in e90a147 keeping dev's heartbeat and `work_produced`; the unverified early return sets `work_produced=True`.
+- Gates on the merged tree: 1954 passed, 5 skipped; ruff clean; docs sync OK. dev fast-forwarded to e90a147.
+- Minors m1–m4 and nits moved to drafts/verify-by-followups.
