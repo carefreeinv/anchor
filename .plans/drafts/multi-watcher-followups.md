@@ -48,3 +48,14 @@ From the 2026-12-04 `/review` critic of `multi-watcher-safety` (verdict ACCEPT, 
 - [ ] Lane-commit failures appear in non-JSON watch output
 - [ ] Re-entrancy scope is thread-safe or documented
 - [ ] Full suite, ruff, docs-sync green; CHANGELOG records the fixes
+
+## Added 2026-12-05 (from /review of multi-watcher-safety)
+
+- **Untested path:** a critic verdict applied while a foreign `index.lock` is held moves the plan
+  on disk (e.g. → `bugs/`) but the lane commit is refused (a note, by design:
+  `scripts/anchor_ops.py` lane-commit helper). The next successful `git add .plans/` then sweeps
+  that move in under another commit's message. Add a test for this, and either document it or
+  re-try the pending lane commit on the next tick.
+- **Suite hygiene:** tests that reach `watch`/`review` critics can call real endpoints once
+  `anchor.main()` has loaded `.env` into the process. Add a session-wide fixture that blocks
+  `anchor_cli.delegate` and restores `os.environ`.
