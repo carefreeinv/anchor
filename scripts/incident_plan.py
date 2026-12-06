@@ -308,7 +308,8 @@ def file_run_report(
         hits = plan_store.find_slug(plans_root, slug, dated=False)
         if hits and hits[0].lane in _APPEND_LANES:
             ref = hits[0]
-            n = ref.path.read_text(encoding="utf-8", errors="replace").count("## Run ") + 1
+            body = ref.path.read_text(encoding="utf-8", errors="replace")
+            n = len(re.findall(r"^## Run \d+ —", body, flags=re.M)) + 2
             block = (f"\n\n## Run {n} — {_utcnow()}\n\n- **Working plan:** `{plan_rel}`\n\n"
                      + report.replace("## Run report", "### Run report", 1)
                      + f"\n### Backtrace\n{_fence(traces or '(none)')}\n")

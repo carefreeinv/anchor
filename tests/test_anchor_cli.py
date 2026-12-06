@@ -3982,3 +3982,72 @@ def test_work_run_that_spent_its_budget_with_no_work_stays_in_progress(
     assert doc["result"]["work_produced"] is False
     assert (project / ".plans" / "bugs" / "work-incomplete-f1.local.md").is_file()
     assert not (project / ".plans" / "bugs" / "cli-fail-work-f1.local.md").exists()
+
+
+def test_watch_land_leaves_a_flagged_plan_for_a_person(repo_project, monkeypatch):
+    import anchor_ops as ops
+
+    plan = repo_project / ".plans" / "review-needed" / "r1.md"
+    plan.write_text(plan.read_text(encoding="utf-8") + "\n## Run report\nstep 2 failed-verify\n")
+
+    def fake_critic(params, ctx, ref, pkg, root, res):
+        res.data["critic"] = {
+            "endpoint": "x", "verdict": "ACCEPT",
+            "text": "## Verdict\nACCEPT\n", "chunks": 1, "passes": ["ACCEPT"],
+        }
+
+    monkeypatch.setattr(ops, "_critic", fake_critic)
+    head = _git(repo_project, "rev-parse", "dev")
+    code, doc = cli(
+        ["watch", "--once", "--no-run", "--land", "--json", "--root", str(repo_project)],
+    )
+    assert code == 0, doc
+    assert doc["result"]["review"]["decision"] == "skip"
+    assert "flagged by anchor work" in doc["result"]["review"]["notes"][0]
+    assert _git(repo_project, "rev-parse", "dev") == head
+    assert plan.is_file()
+
+
+def test_work_run_with_no_worktree_and_nothing_applied_stays_in_progress(project, monkeypatch):
+    import work_once
+
+    payload = {**_SPENT_PAYLOAD, "results": [
+        {**_SPENT_PAYLOAD["results"][1], "status": "failed-noop"},
+    ]}
+    monkeypatch.setattr(work_once, "run_orchestrate", _spent_run(2, payload))
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 2
+    assert (project / ".plans" / "in-progress" / "f1.md").is_file()
+    assert doc["result"]["work_produced"] is False
+    assert "## Run report" not in (project / ".plans" / "in-progress" / "f1.md").read_text()
+
+
+def test_a_clean_run_drops_a_stale_run_report(project, monkeypatch):
+    import work_once
+
+    monkeypatch.setattr(work_once, "run_orchestrate", lambda *a, **k: 0)
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    path = write(project, "features", "f1")
+    path.write_text(path.read_text(encoding="utf-8") + "\n## Run report\nold failure\n")
+    code, _ = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 0
+    text = (project / ".plans" / "review-needed" / "f1.md").read_text(encoding="utf-8")
+    assert "## Run report" not in text and "old failure" not in text
+
+
+def test_a_second_spent_run_appends_run_2_to_the_bug(project):
+    from incident_plan import file_run_report
+
+    plans = project / ".plans"
+    first = file_run_report(plans, plan_rel="review-needed/f1.md", report="## Run report\none\n")
+    file_run_report(plans, plan_rel="review-needed/f1.md", report="## Run report\ntwo\n")
+    body = Path(first["path"]).read_text(encoding="utf-8")
+    assert "## Run 2 —" in body and "## Run 3" not in body

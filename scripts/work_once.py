@@ -421,6 +421,37 @@ def _strip_out(extra: list[str]) -> list[str]:
     return out
 
 
+def _flag_value(extra: list[str], flag: str) -> str | None:
+    """Value of ``--flag V`` or ``--flag=V`` in *extra*; None when absent or dangling."""
+    for i, tok in enumerate(extra):
+        if tok == flag:
+            return extra[i + 1] if i + 1 < len(extra) else None
+        if tok.startswith(flag + "="):
+            return tok.split("=", 1)[1]
+    return None
+
+
+def with_deadline(extra: list[str]) -> tuple[list[str], float]:
+    """*extra* carrying one ``--deadline`` for every orchestrate call of this run.
+
+    An explicit ``--deadline`` wins; else ``--time-budget`` minutes from now; else
+    ``$ANCHOR_WORK_TIME_BUDGET``. A malformed value falls back to the default.
+    """
+    def number(flag: str) -> float | None:
+        raw = _flag_value(extra, flag)
+        try:
+            return float(raw) if raw is not None else None
+        except ValueError:
+            return None
+
+    given = number("--deadline")
+    deadline = run_deadline(given, number("--time-budget"))
+    if given is None:
+        kept = [t for t in extra if t != "--deadline" and not t.startswith("--deadline=")]
+        extra = kept + ["--deadline", f"{deadline:.0f}"]
+    return extra, deadline
+
+
 def run_orchestrate_with_resume(
     run_fn,
     dest: Path,
@@ -438,12 +469,7 @@ def run_orchestrate_with_resume(
     after it. Every resume after an explore-only run passes ``--no-tools-retry``.
     The last run's JSON payload goes to ``payload_sink["payload"]``.
     """
-    extra = _strip_out(list(extra or []))
-    if "--deadline" not in extra:
-        deadline = run_deadline(None, None)
-        extra = extra + ["--deadline", f"{deadline:.0f}"]
-    else:
-        deadline = float(extra[extra.index("--deadline") + 1])
+    extra, deadline = with_deadline(_strip_out(list(extra or [])))
     if not resume or cap <= 1:
         cap = 1
     attempt_dir = Path(out_dir) if out_dir is not None else Path(

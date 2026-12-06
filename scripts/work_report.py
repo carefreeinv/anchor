@@ -45,6 +45,16 @@ def not_done(payload: dict) -> list[tuple[int, dict]]:
     ]
 
 
+def applied(payload: dict) -> bool:
+    """True when at least one step's work went into the tree."""
+    return any(r.get("status") in DONE_STATUSES for r in payload.get("results") or [])
+
+
+def is_flagged(plan_text: str) -> bool:
+    """True when ``anchor work`` parked this plan with steps not done."""
+    return "\n## Run report\n" in "\n" + plan_text
+
+
 def unverified(payload: dict) -> list[tuple[int, dict]]:
     return [
         (i, r) for i, r in enumerate(payload.get("results") or [], 1)
@@ -99,7 +109,17 @@ def tracebacks(payload: dict) -> str:
     return "\n\n".join(seen)[-TRACEBACK_CHARS:]
 
 
-def append_to_plan(plan_path: Path, report: str) -> None:
+def set_run_report(plan_path: Path, report: str | None) -> None:
+    """Replace the plan's ``## Run report`` with *report*, or drop it when None.
+
+    Only the latest run is reported: a stale report from an earlier run would keep
+    flagging a plan that has since run cleanly.
+    """
     text = plan_path.read_text(encoding="utf-8")
-    sep = "" if text.endswith("\n\n") else ("\n" if text.endswith("\n") else "\n\n")
-    plan_path.write_text(text + sep + report, encoding="utf-8")
+    start = ("\n" + text).find("\n## Run report\n")
+    if start != -1:
+        nxt = text.find("\n## ", start + len("## Run report"))
+        text = text[:start].rstrip("\n") + ("\n" + text[nxt:] if nxt != -1 else "\n")
+    if report:
+        text = text.rstrip("\n") + "\n\n" + report
+    plan_path.write_text(text, encoding="utf-8")

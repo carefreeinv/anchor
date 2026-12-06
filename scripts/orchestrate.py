@@ -276,6 +276,16 @@ def _find_script(tree: Path, name: str) -> Path | None:
 MIN_CALL_TIMEOUT_SECONDS = 30
 
 
+def git_head(root: Path | str) -> str | None:
+    """HEAD of *root*, or None outside a git checkout."""
+    try:
+        p = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
+                           capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout.strip() or None if p.returncode == 0 else None
+
+
 def call_timeout(ep, deadline: float) -> int:
     """This endpoint's chat timeout, cut to the run's remaining time budget."""
     left = deadline - time.time()
@@ -1366,8 +1376,14 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                  effort: str | None = None,
                  check: str | None = None,
                  max_attempts: int = MAX_ATTEMPTS,
-                 deadline: float | None = None) -> dict:
+                 deadline: float | None = None,
+                 chats: dict[str, int] | None = None) -> dict:
     """Up to *max_attempts* (never more than ``MAX_ATTEMPTS``) chats on one endpoint.
+
+    *chats* counts this step's chats per endpoint actually called (a fit hop or a
+    ledger escalation may call a different one than was picked). It is updated in
+    place, and an endpoint that already had ``MAX_ATTEMPTS`` chats on this step is
+    never called again (mythos-core rule 6).
 
     *deadline* (epoch seconds) is the run's time budget: no attempt starts after
     it, and each call's timeout is cut to what is left. A request error ends the
@@ -1395,6 +1411,7 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
     recorded = False
     check_failure: dict | None = None
     end_status: str | None = None  # out-of-time / failed-transport cut the loop short
+    dead_endpoint: str | None = None
     attempt = 0
     tid = task_id_for(task, slug=task_slug)
     fit_tiers = available_fit_tiers(fleet)
@@ -1460,6 +1477,11 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                 ep = escalated
                 last_ep = ep
                 escalation_suffix = escalation_directive(decision)
+
+        if chats is not None and chats.get(ep.name, 0) >= MAX_ATTEMPTS:
+            history.append(f"STOP: {ep.name} already had {MAX_ATTEMPTS} attempts at this step")
+            attempt -= 1
+            break
 
         print(f"[exec {attempt}/{max_attempts}] {ep.name}: {task[:70]}", file=sys.stderr)
         tree = worktree if worktree is not None else (scope.root if scope is not None else None)
@@ -1547,6 +1569,8 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
         chat_kw: dict = {}
         if deadline is not None:
             chat_kw["timeout"] = call_timeout(ep, deadline)
+        if chats is not None:
+            chats[ep.name] = chats.get(ep.name, 0) + 1
         try:
             out = ep.chat([{"role": "system", "content": system},
                            {"role": "user", "content": prompt}], max_tokens=8192, **chat_kw)
@@ -1554,6 +1578,7 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
             print(f"[exec] {ep.name}: request failed, moving on: {exc}", file=sys.stderr)
             history.append(f"TRANSPORT: {ep.name}: {str(exc)[:300]}")
             end_status = "failed-transport"
+            dead_endpoint = ep.name
             break
         except EmptyAssistantText as exc:
             # HTTP 200 with no text (finish_reason=length): a failed attempt, not a
@@ -1788,8 +1813,8 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
     result = {"task": task, "status": status, "attempts": attempt, "history": history}
     if check_failure is not None:
         result["verify"] = check_failure
-    if end_status == "failed-transport":
-        result["transport_error"] = True
+    if dead_endpoint is not None:
+        result["dead_endpoint"] = dead_endpoint
     return result
 
 
@@ -1807,7 +1832,8 @@ def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: s
                                step: int = 1,
                                check: str | None = None,
                                max_attempts: int = MAX_ATTEMPTS,
-                               deadline: float | None = None) -> dict:
+                               deadline: float | None = None,
+                               chats: dict[str, int] | None = None) -> dict:
     """Run one task, respawning fresh contexts from handoffs up to the cap.
 
     Each continuation is a *new* context seeded with the handoff — never a longer
@@ -1833,7 +1859,7 @@ def execute_with_continuations(task: str, plan: str, fleet: Fleet, verify_cmd: s
             metrics_ledger=metrics_ledger, task_slug=task_slug,
             outcome_sink=outcome_sink, transcript_root=transcript_root,
             worktree=worktree, retry_note=retry_note, step=step, effort=effort,
-            check=check, max_attempts=max_attempts, deadline=deadline,
+            check=check, max_attempts=max_attempts, deadline=deadline, chats=chats,
         )
         if result["status"] != "handoff":
             if windows:
@@ -1955,8 +1981,9 @@ def review(goal: str, plan: str, results: list[dict], fleet: Fleet) -> str:
 STEP_ATTEMPTS_ENV = "ANCHOR_WORK_STEP_ATTEMPTS"
 DEFAULT_STEP_ATTEMPTS = 6
 # A step that ends with one of these stops trying other endpoints: retrying
-# elsewhere cannot fix an out-of-scope edit, and hold/human-report hand it up.
-STEP_STOP_STATUSES = HARD_STOP_STATUSES | {"human-report", "hold"}
+# elsewhere cannot fix an out-of-scope edit, and hold hands it up. A human-report
+# is about one endpoint's record on this task, so the next endpoint still tries.
+STEP_STOP_STATUSES = HARD_STOP_STATUSES | {"hold"}
 
 
 def default_step_attempts(env: dict[str, str] | None = None) -> int:
@@ -2134,7 +2161,10 @@ def main() -> None:
     else:
         log_event(events, "role-start", role="planner")
         before = snapshot_changes(root)
-        plan = make_plan(args.goal, context, fleet)
+        try:
+            plan = make_plan(args.goal, context, fleet)
+        except (requests.exceptions.RequestException, EmptyAssistantText) as exc:
+            sys.exit(f"planner call failed: {exc}")
         guard(PLANNER, before)
     log_event(events, "role-transition", role_from="planner", role_to="executor",
               note="plan approved; executors spawned")
@@ -2194,18 +2224,26 @@ def main() -> None:
     base_note = NO_TOOLS_RETRY_NOTE if args.no_tools_retry else ""
     dead: set[str] = set()  # endpoints a request error took out for this run
 
-    def run_step(step: int, t: str, order: list[Endpoint]) -> dict:
-        """One Steps row: endpoints in try order, two chats each, until it applies."""
-        used = 0
+    def run_step(step: int, t: str, order: list[Endpoint], chats: dict[str, int]) -> dict:
+        """One Steps row: endpoints in try order, two chats each, until it applies.
+
+        *chats* holds this step's chats per endpoint, seeded from earlier runs on
+        the same commit, so no endpoint ever gets a third chat at this step.
+        """
+        earlier = sum(chats.values())
         tried: list[str] = []
         note = base_note
         last: dict | None = None
+
+        def used() -> int:
+            return sum(chats.values()) - earlier
+
         for ep in order:
-            if ep.name in dead:
+            if ep.name in dead or chats.get(ep.name, 0) >= MAX_ATTEMPTS:
                 continue
-            if used >= step_attempts or budget_spent(deadline):
+            if used() >= step_attempts or budget_spent(deadline):
                 break
-            print(f"[step {step}] {ep.name} ({used}/{step_attempts} attempts used)",
+            print(f"[step {step}] {ep.name} ({used()}/{step_attempts} attempts used)",
                   file=sys.stderr)
             log_event(events, "executor-try", endpoint=ep.name, index=len(tried) + 1, step=step)
             before = snapshot_changes(root)
@@ -2217,7 +2255,8 @@ def main() -> None:
                 outcome_sink=outcome_sink, max_respawns=args.max_respawns, events=events,
                 transcript_root=transcript_root, worktree=root, retry_note=note,
                 step=step, check=checks[step - 1],
-                max_attempts=step_attempts - used, deadline=deadline,
+                max_attempts=min(step_attempts - used(), MAX_ATTEMPTS - chats.get(ep.name, 0)),
+                deadline=deadline, chats=chats,
             )
             if r.get("status") == "human-report":
                 report_path = write_human_report(
@@ -2236,23 +2275,26 @@ def main() -> None:
                     "pass" if role_verdict.ok else "fail"
                 ),
             )
-            used += int(r.get("attempts") or 0)
             tried.append(ep.name)
             last = r
-            if r.get("transport_error"):
-                dead.add(ep.name)
+            if r.get("dead_endpoint"):
+                dead.add(r["dead_endpoint"])
             if r.get("status") in APPLIED_STATUSES or r.get("status") in STEP_STOP_STATUSES:
                 break
             note = retry_note_after(r, base_note)
         if last is None:
+            spent = budget_spent(deadline)
             last = {
                 "task": t, "attempts": 0,
-                "status": "out-of-time" if budget_spent(deadline) else "no-endpoint",
-                "message": "the run's time budget is spent" if budget_spent(deadline)
-                else "every executor endpoint failed earlier in this run",
+                "status": "out-of-time" if spent else "no-endpoint",
+                "message": "the run's time budget is spent" if spent else (
+                    "no executor endpoint is left to try at this step (each failed earlier "
+                    f"in this run or already had {MAX_ATTEMPTS} attempts at it)"
+                ),
             }
         last["endpoints"] = tried
-        last["step_attempts"] = used
+        last["step_attempts"] = used()
+        last["chats"] = dict(chats)
         return last
 
     # One try order per effort level in the plan: the operator's per-effort list
@@ -2268,7 +2310,7 @@ def main() -> None:
     except LookupError as exc:
         ap.error(str(exc))
 
-    ledger = (StepLedger.load(ledger_path(root, task_slug))
+    ledger = (StepLedger.load(ledger_path(root, task_slug), head=git_head(root))
               if args.plan_file and task_slug else None)
     results: list[dict] = []
     stopped_at: int | None = None
@@ -2286,7 +2328,8 @@ def main() -> None:
             log_event(events, "step-resumed", step=step)
             results.append({**prior, "resumed": True})
             continue
-        r = run_step(step, t, orders[efforts[step - 1]])
+        chats = ledger.chats(step, t, check) if ledger is not None else {}
+        r = run_step(step, t, orders[efforts[step - 1]], chats)
         results.append(r)
         if ledger is not None:
             ledger.record(step, t, check, r)
@@ -2313,7 +2356,13 @@ def main() -> None:
         log_event(events, "role-transition", role_from="executor", role_to="critic",
                   note="execution finished; review starts")
         before = snapshot_changes(root)
-        verdict = review(args.goal or "(plan file)", plan, results, fleet)
+        try:
+            verdict = review(args.goal or "(plan file)", plan, results, fleet)
+        except (requests.exceptions.RequestException, EmptyAssistantText) as exc:
+            # The executor work is done and must still be reported: a slow or
+            # failing critic is not a reason to lose the run payload.
+            verdict = f"critic skipped: the critic call failed ({str(exc)[:200]})"
+            print(f"[review] {verdict}", file=sys.stderr)
         guard(CRITIC, before)
 
     run = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "goal": args.goal, "plan": plan,

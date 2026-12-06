@@ -711,6 +711,8 @@ def op_work_finish(params: WorkSlugParams, _answers: Answers, ctx: Ctx) -> Resul
             "(stay in-progress; operator exception in ## Handoff to override)"
         )
     dest = plan_lease.finish_to_review(plans, rel, ctx.agent_id)
+    # A plan sent back after review must start its steps over, not resume them.
+    step_ledger.clear(git_dir, params.slug)
     ref = plan_store.ref_for_path(plans, dest)
     res = Result("work", "finish")
     res.data.update(plan=ref.rel if ref else str(dest), agent_id=ctx.agent_id)
@@ -867,9 +869,13 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
         res.data["orchestrate_exit"] = code
         from commit_prep import PARTIAL_RUN_EXIT, after_partial_run, after_run_success
 
+        # orchestrate keeps its step record under the worktree it ran in: --worktree
+        # when given, else the directory it was started from (this process's cwd).
+        ledger_root = wt if wt is not None else Path.cwd()
+
         def park(how: str) -> None:
             _park_for_review(res, params, plans, rel, ctx.agent_id, slug, title, how)
-            step_ledger.clear(wt, slug)
+            step_ledger.clear(ledger_root, slug)
 
         payload = sink.get("payload")
         if code != 0 and _spent_run(payload):
@@ -877,11 +883,16 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
             # its budget: settle the run instead of reporting a CLI failure.
             res.notes.append(after_partial_run(wt, slug, dest, no_commit=params.no_commit))
             after = _tree_state(wt)
-            committed = before is None or (after is not None and after[0] != before[0])
-            res.data["work_produced"] = committed or after != before
+            if wt is None or before is None:
+                # No git worktree to commit in: the work is what the steps applied.
+                kept = work_report.applied(payload)
+                res.data["work_produced"] = kept
+            else:
+                kept = after is not None and after[0] != before[0]
+                res.data["work_produced"] = kept or after != before
             report = work_report.render_run_report(payload, exit_code=code)
-            if committed:
-                work_report.append_to_plan(dest, report)
+            if kept:
+                work_report.set_run_report(dest, report)
                 res.data["flagged"] = True
                 res.notes.append(
                     f"{len(work_report.not_done(payload))} step(s) not done, "
@@ -895,12 +906,14 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
                     park("anchor work --run (flagged)")
             else:
                 res.exit_code = EXIT_ERROR
-                res.error = (
-                    "no step's work could be committed; plan stays in in-progress/"
-                    if not res.data["work_produced"] else
-                    "the run's work did not pass commit-prep and is left uncommitted in "
-                    f"{wt}; plan stays in in-progress/"
-                )
+                if not res.data["work_produced"]:
+                    res.error = "no step's work could be kept; plan stays in in-progress/"
+                elif params.no_commit:
+                    res.error = (f"--no-commit: the run's work is left uncommitted in {wt}; "
+                                 "plan stays in in-progress/")
+                else:
+                    res.error = ("the run's work did not pass commit-prep and is left "
+                                 f"uncommitted in {wt}; plan stays in in-progress/")
                 res.need(
                     "execute",
                     NEEDS_MODEL,
@@ -922,6 +935,9 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
                 res.notes.append(
                     after_partial_run(wt, slug, dest, no_commit=params.no_commit)
                 )
+                after = _tree_state(wt)
+                if after is not None:
+                    step_ledger.mark_head(ledger_root, slug, after[0])
             res.exit_code = EXIT_ERROR
             res.error = f"orchestrate.py exited {code}; plan stays in in-progress/"
             res.need(
@@ -962,6 +978,7 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
                 ),
             )
             return res
+        work_report.set_run_report(dest, None)
         park("anchor work --run")
         return res
     res.need("execute", NEEDS_MODEL, detail)
@@ -2853,6 +2870,13 @@ def _watch_review_claimed(
         payload["decision"] = decided.data.get("decision")
         payload["moved_to"] = decided.data.get("moved_to")
         payload["notes"] = decided.notes
+        return payload
+    if verdict == "ACCEPT" and params.land and work_report.is_flagged(text or ""):
+        payload["decision"] = "skip"
+        payload["notes"] = [
+            "flagged by anchor work (the plan has a Run report with steps not done): "
+            "not landed; a person signs it off with anchor review",
+        ]
         return payload
     if verdict == "ACCEPT" and params.land:
         rp = ReviewParams(

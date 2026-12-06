@@ -55,18 +55,33 @@ def step_key(task: str, check: str | None) -> str:
 
 
 class StepLedger:
-    def __init__(self, path: Path, steps: dict[str, dict] | None = None):
+    """Steps recorded at one commit. A record made at a different HEAD (the branch
+    was reset, recreated or moved on by hand) says nothing about this tree."""
+
+    def __init__(self, path: Path, steps: dict[str, dict] | None = None,
+                 head: str | None = None):
         self.path = path
         self.steps: dict[str, dict] = steps or {}
+        self.head = head
 
     @classmethod
-    def load(cls, path: Path) -> StepLedger:
+    def load(cls, path: Path, *, head: str | None) -> StepLedger:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return cls(path)
-        steps = data.get("steps") if isinstance(data, dict) else None
-        return cls(path, steps if isinstance(steps, dict) else {})
+            return cls(path, head=head)
+        if not isinstance(data, dict) or data.get("head") != head:
+            return cls(path, head=head)
+        steps = data.get("steps")
+        return cls(path, steps if isinstance(steps, dict) else {}, head=head)
+
+    def chats(self, step: int, task: str, check: str | None) -> dict[str, int]:
+        """Chats per endpoint this row already had at this commit (rule 6 carries over)."""
+        entry = self.steps.get(str(step))
+        if not entry or entry.get("key") != step_key(task, check):
+            return {}
+        raw = (entry.get("result") or {}).get("chats") or {}
+        return {str(k): int(v) for k, v in raw.items() if isinstance(v, int)}
 
     def done(self, step: int, task: str, check: str | None) -> dict | None:
         """The recorded result when this row already applied, else None."""
@@ -85,8 +100,25 @@ class StepLedger:
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"steps": self.steps}, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps({"head": self.head, "steps": self.steps}, indent=2),
+                       encoding="utf-8")
         tmp.replace(self.path)
+
+
+def mark_head(root: Path | str | None, slug: str, head: str | None) -> None:
+    """Re-stamp the record after the CLI committed the run's own work, so the next
+    run on that commit still resumes from it. Never raises."""
+    if root is None or not head:
+        return
+    path = ledger_path(root, slug)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return
+        data["head"] = head
+        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except (OSError, ValueError):
+        return
 
 
 def clear(root: Path | str | None, slug: str) -> None:

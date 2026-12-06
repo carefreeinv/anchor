@@ -2763,13 +2763,17 @@ def test_a_request_error_moves_to_the_next_endpoint(git_repo, tmp_path, monkeypa
     assert code == 6
 
 
-def test_a_rerun_skips_steps_that_already_passed(git_repo, tmp_path, monkeypatch):
-    import orchestrate
-
+def _rerun_setup(git_repo):
     (git_repo / "check_a.py").write_text(
         "import sys\nsys.exit(0 if open('a.txt').read() else 1)\n"
     )
-    cells = ("`python check_a.py`", "`python check_b.py`")
+    return ("`python check_a.py`", "`python check_b.py`")
+
+
+def test_a_rerun_skips_passed_steps_and_never_gives_an_endpoint_a_third_try(
+    git_repo, tmp_path, monkeypatch,
+):
+    cells = _rerun_setup(git_repo)
     first = NamedEndpoint("ep-a", [
         _writes(git_repo, "a.txt", "a\n"),
         _writes(git_repo, "b.txt", "bad\n"), _writes(git_repo, "b.txt", "bad\n"),
@@ -2778,17 +2782,103 @@ def test_a_rerun_skips_steps_that_already_passed(git_repo, tmp_path, monkeypatch
         monkeypatch, git_repo, tmp_path, [first], extra=("--task-slug", "two"), cells=cells,
     )
     assert code == 5
-    # The fleet-metrics ledger would refuse a third ep-a attempt on step 2; this
-    # test is about the step ledger, so let that check pass.
-    monkeypatch.setattr(
-        orchestrate, "should_stop",
-        lambda *a, **k: type("D", (), {"action": "continue"})(),
-    )
-    again = NamedEndpoint("ep-a", [_writes(git_repo, "b.txt", "good\n")], model="a")
+    again = NamedEndpoint("ep-a", [], model="a")
+    other = NamedEndpoint("ep-b", [_writes(git_repo, "b.txt", "good\n")], model="b")
     code, run = _run_two_steps(
-        monkeypatch, git_repo, tmp_path, [again], extra=("--task-slug", "two"), cells=cells,
+        monkeypatch, git_repo, tmp_path, [again, other],
+        extra=("--task-slug", "two"), cells=cells,
     )
-    assert again.calls == 1
+    assert again.calls == 0  # ep-a already had its two attempts at step 2
+    assert other.calls == 1
     assert run["results"][0].get("resumed") is True
     assert [r["status"] for r in run["results"]] == ["ok", "ok"]
     assert code == 0
+
+
+def test_a_record_from_another_commit_is_ignored(git_repo, tmp_path, monkeypatch):
+    import subprocess
+
+    cells = _rerun_setup(git_repo)
+    first = NamedEndpoint("ep-a", [
+        _writes(git_repo, "a.txt", "a\n"),
+        _writes(git_repo, "b.txt", "bad\n"), _writes(git_repo, "b.txt", "bad\n"),
+    ], model="a")
+    _run_two_steps(
+        monkeypatch, git_repo, tmp_path, [first], extra=("--task-slug", "two"), cells=cells,
+    )
+    subprocess.run(["git", "-C", str(git_repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(git_repo), "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-qm", "operator fix"], check=True)
+    monkeypatch.setattr(
+        "orchestrate.should_stop", lambda *a, **k: type("D", (), {"action": "continue"})(),
+    )
+    again = NamedEndpoint("ep-a", [
+        _writes(git_repo, "a.txt", "a2\n"), _writes(git_repo, "b.txt", "good\n"),
+    ], model="a")
+    _, run = _run_two_steps(
+        monkeypatch, git_repo, tmp_path, [again], extra=("--task-slug", "two"), cells=cells,
+    )
+    assert again.calls == 2  # nothing resumed: the record was made at another commit
+    assert not run["results"][0].get("resumed")
+
+
+def test_an_endpoint_with_two_attempts_at_a_step_is_not_called_again():
+    from orchestrate import execute_task
+
+    fleet = FakeFleet([GOOD_OUTPUT])
+    chats = {"fake-ep": 2}
+    result = execute_task("edit | README | none | mid", "plan", fleet, verify_cmd=None,
+                          hold_on_fail=False, chats=chats)
+    assert fleet.ep.calls == 0
+    assert result["status"] == "escalate"
+    assert chats == {"fake-ep": 2}
+
+
+def test_a_human_report_moves_the_step_to_the_next_endpoint(git_repo, tmp_path, monkeypatch):
+    import orchestrate
+
+    real = orchestrate.should_stop
+
+    def stop_on_a(tid, model, rows, **kw):
+        if model == "a":
+            return type("D", (), {"action": "human-report", "reason": "a failed this before",
+                                  "evidence": []})()
+        return real(tid, model, rows, **kw)
+
+    monkeypatch.setattr(orchestrate, "should_stop", stop_on_a)
+    monkeypatch.setattr(orchestrate, "render_human_report", lambda task, ev: "report")
+    a = NamedEndpoint("ep-a", [], model="a")
+    b = NamedEndpoint("ep-b", [
+        _writes(git_repo, "a.txt", "a\n"), _writes(git_repo, "b.txt", "good\n"),
+    ], model="b")
+    code, run = _run_two_steps(monkeypatch, git_repo, tmp_path, [a, b])
+    assert a.calls == 0
+    assert [r["status"] for r in run["results"]] == ["unverified", "ok"]
+
+
+def test_a_failing_critic_call_keeps_the_run_report(git_repo, tmp_path, monkeypatch):
+    import requests
+
+    class SlowCritic(NamedEndpoint):
+        def chat(self, messages, **kwargs):
+            raise requests.exceptions.ReadTimeout("critic timed out")
+
+    a = NamedEndpoint("ep-a", [
+        _writes(git_repo, "a.txt", "a\n"), _writes(git_repo, "b.txt", "good\n"),
+    ], model="a")
+    import json
+
+    import orchestrate
+
+    (git_repo / "check_b.py").write_text(
+        "import sys\nsys.exit(0 if open('b.txt').read() == 'good\\n' else 1)\n"
+    )
+    plan = tmp_path / "two.md"
+    plan.write_text(_two_step_plan("`a.txt` written", "`python check_b.py`"))
+    fleet = RosterFleet(planner=NamedEndpoint("p", []), executors=[a],
+                        critic=SlowCritic("critic", []))
+    out = _run_main(monkeypatch, git_repo, fleet, ("--plan-file", str(plan)))
+    with pytest.raises(SystemExit):
+        orchestrate.main()
+    run = json.loads(out.read_text(encoding="utf-8"))
+    assert run["review"].startswith("critic skipped: the critic call failed")
