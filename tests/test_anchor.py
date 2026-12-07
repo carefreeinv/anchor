@@ -1496,3 +1496,142 @@ def test_a_typo_like_path_with_a_slash_still_scaffolds(tmp_path, monkeypatch):
     _scaffold_env(tmp_path, monkeypatch)
     anchor.main(["./plan", "--platform", "claude", "--framework", "node", "--yes"])
     assert (tmp_path / "plan" / anchor.MANIFEST_NAME).is_file()
+
+
+# --- an already-initialized project is offered the safe upgrade -----------------
+
+
+def _drifted_project(tmp_path, monkeypatch, *, upstream="NEW UPSTREAM", local=None):
+    """A manifest-tracked project whose ``core.md`` was scaffolded as "OLD"."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "core.md").write_text(upstream)
+    monkeypatch.setattr(anchor, "REPO_ROOT", repo)
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "core.md").write_text(local if local is not None else "OLD")
+    manifest = {"platforms": [], "fleet": False,
+                "files": {"core.md": {"src": "core.md", "hash": anchor._sha256_text("OLD")}}}
+    (project / anchor.MANIFEST_NAME).write_text(json.dumps(manifest))
+    monkeypatch.chdir(project)
+    return project
+
+
+def test_scaffold_drift_counts_what_a_safe_upgrade_would_do(tmp_path, monkeypatch):
+    project = _drifted_project(tmp_path, monkeypatch)
+    drift = anchor.scaffold_drift(project)
+    assert drift == {"update": 1, "new": 0, "moves": 0, "kept_local": 0}
+    assert anchor.drift_pending(drift)
+    assert "1 file(s) to update" in anchor.format_drift_summary(drift)
+
+
+def test_scaffold_drift_is_quiet_when_current_or_only_locally_edited(tmp_path, monkeypatch):
+    current = _drifted_project(tmp_path, monkeypatch, upstream="OLD")
+    assert not anchor.drift_pending(anchor.scaffold_drift(current))
+    (current / "core.md").write_text("mine")
+    drift = anchor.scaffold_drift(current)
+    assert drift["kept_local"] == 1 and not anchor.drift_pending(drift)
+
+
+def test_scaffold_drift_is_none_without_a_readable_manifest(tmp_path):
+    assert anchor.scaffold_drift(tmp_path) is None
+    (tmp_path / anchor.MANIFEST_NAME).write_text("not json")
+    assert anchor.scaffold_drift(tmp_path) is None
+
+
+@pytest.mark.parametrize("reply", ["y", "yes", " Yes "])
+def test_bare_anchor_tty_yes_updates_a_drifted_project(tmp_path, monkeypatch, capsys, reply):
+    project = _drifted_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+    prompts: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda p="": prompts.append(p) or reply)
+    anchor.main([])
+    assert len(prompts) == 1 and "[y/N]" in prompts[0]
+    assert (project / "core.md").read_text() == "NEW UPSTREAM"
+    out = capsys.readouterr().out
+    assert "already set up for Anchor" in out and "1 file(s) to update" in out
+
+
+@pytest.mark.parametrize("reply", ["", "n", "maybe", None])
+def test_bare_anchor_tty_declined_update_writes_nothing(tmp_path, monkeypatch, capsys, reply):
+    project = _drifted_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+
+    def fake_input(_p=""):
+        if reply is None:
+            raise EOFError
+        return reply
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    anchor.main([])
+    assert (project / "core.md").read_text() == "OLD"
+    assert "not updated; run `anchor --upgrade` when ready." in capsys.readouterr().out
+
+
+def test_bare_anchor_ctrl_c_at_update_prompt_exits_130(tmp_path, monkeypatch):
+    project = _drifted_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+
+    def interrupt(_p=""):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("builtins.input", interrupt)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 130
+    assert (project / "core.md").read_text() == "OLD"
+
+
+def test_bare_anchor_non_tty_names_the_upgrade_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    project = _drifted_project(tmp_path, monkeypatch)
+    sub = project / "src"
+    sub.mkdir()
+    monkeypatch.chdir(sub)
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])
+    out = capsys.readouterr().out
+    assert f"run `anchor init {project.resolve()} --upgrade` to update" in out
+    assert (project / "core.md").read_text() == "OLD"
+
+
+def test_bare_anchor_current_scaffold_keeps_the_one_line(tmp_path, monkeypatch, capsys):
+    _drifted_project(tmp_path, monkeypatch, upstream="OLD")
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "already set up for Anchor" in out
+
+
+def test_init_on_a_drifted_project_tty_yes_updates_it(tmp_path, monkeypatch):
+    project = _drifted_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", lambda _p="": "y")
+    anchor.main(["init"])
+    assert (project / "core.md").read_text() == "NEW UPSTREAM"
+
+
+def test_init_on_a_drifted_project_tty_no_refuses(tmp_path, monkeypatch):
+    project = _drifted_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", lambda _p="": "n")
+    with pytest.raises(SystemExit) as ei:
+        anchor.main(["init"])
+    assert ei.value.code == 1
+    assert (project / "core.md").read_text() == "OLD"
+
+
+@pytest.mark.parametrize("tty,extra", [(False, []), (True, ["--yes"])])
+def test_init_on_a_scaffolded_project_never_prompts_without_consent(
+    tmp_path, monkeypatch, capsys, tty, extra,
+):
+    (tmp_path / anchor.MANIFEST_NAME).write_text("{}\n")
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, tty)
+    monkeypatch.setattr("builtins.input", _no_input)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main(["init", "--platform", "claude", "--framework", "node", *extra])
+    assert ei.value.code == 1
+    err = capsys.readouterr().err
+    assert "Refusing to overwrite" in err and "`anchor --upgrade`" in err

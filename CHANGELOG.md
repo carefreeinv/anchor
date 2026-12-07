@@ -6,6 +6,10 @@ Newest first.
 
 ## [Unreleased]
 
+### Added
+
+- **`anchor` offers to update a project it already set up.** Bare `anchor` in a project with an Anchor manifest used to print only "already set up", and `anchor init` there refused to overwrite without saying how to update. When `--upgrade` would change something, bare `anchor` now adds a one-line summary (files to update, new files, layout moves, and locally modified files the update keeps). On a terminal it asks `Update it to the current scaffold now? [y/N]`; yes runs the safe upgrade, which never overwrites your local edits. Without a terminal it names the upgrade command and writes nothing. `anchor init` on a terminal offers the same update before refusing (not with `--yes` or `--dry-run`), and its refusal now names the upgrade command. A project that is current, or has only `.plans/`, prints exactly what it did before.
+
 ### Changed
 
 - **Nemotron on NVIDIA Build is rated a `small` executor, and `anchor work` matches plans to the executors it can reach.** The built-in `nvidia-build` endpoint was rated `reasoner`; it is now `swarm` (fit `small`), by model id (`nvidia_build_probe.BUILD_MODEL_TIERS`; an unlisted Build model is treated as `small` and named as unrated). Observed 2026-12-06: across six or more runs on one `mid` plan, Nemotron 3.5 Lightning 30B and Super-VL 120B never produced a working result. They are no longer rated `critic` or `planner`; NVIDIA Build is still used for those roles as the last-resort fallback when nothing else is healthy. Bare `anchor work --run` (no `--tier`, `--endpoint` or `--no-fit-check`) now takes its worker tier from the best executor it can reach before claiming, so a fleet of small models leaves `mid` plans unclaimed and says why. **If you rate your own `nemotron-*` rows `reasoner` in `~/.config/anchor/endpoints.local.yaml`, consider `tier: swarm`.**
