@@ -140,3 +140,16 @@ changes:
     why: "record the firewall"
     steps: [7]
 ```
+
+## Progress
+- [x] Step 1: per-call log (`var/fleet-metrics/requests.jsonl`) and transcript headers carry prompt chars, estimated tokens, endpoint, elapsed, outcome — `tests/test_remote_context_firewall.py`
+- [ ] Step 2: measure — **not done.** Consumer transcripts never recorded prompt size, and replaying them means paid requests to `integrate.api.nvidia.com`; no replay was run. Step 1's log now records size vs outcome on every call, so the table above can be filled from real runs.
+- [x] Step 3: remote endpoints without `max_context` get 32,768 tokens (conservative, no model card checked); `nvidia-build` declares it
+- [x] Step 4: hard gate in `Endpoint.chat` over prompt + reply; `anchor work` trims retry history → context files → plan outside the step; failed-budget is distinct
+- [x] Step 5: plan over 24,000 chars (or over the limit) sent as header, headings, Goal and the step's row
+- [x] Step 6: `stream: true` quirk; `nvidia-build` streams. Done on the 2026-12-06 measured timeout above (large reply budget, not streamed), not on a step 2 replay
+- [x] Step 7: CHANGELOG, blog post, docs (`scripts.md`, `cli.md`/`plan-verbs.md`, `ANCHOR.md`)
+- [x] Done when holds (pytest 2071 passed; `Endpoint.chat` is the only chat sender)
+
+## Handoff
+handed to /review 2026-12-06
