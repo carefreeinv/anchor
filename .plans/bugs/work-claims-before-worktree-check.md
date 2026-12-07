@@ -40,3 +40,11 @@ Scope note: `scripts/work_once.py` was not in the Steps' Touches but files the s
 
 ## Handoff
 handed to /review 2026-12-06
+
+## Review notes
+Needs Work — /review 2026-12-06 (fresh-context critic: REVISE; operator chose Needs Work).
+
+- **Required:** `op_work_claim` now skips the claim's lane commit when `params.run` is set, but the `if ctx.run_orchestrate is None:` early return (no orchestrate hook — MCP/API transports) returns before the deferred `_record_lane_commit`, so the move to `in-progress/` is never committed. Commit before that return (or defer only when a hook exists), and add a test.
+- Minor: any non-`WorktreeError` raised by the worktree step now leaves the claim moved and uncommitted; a try/finally (or hand-back) closes it.
+- Minor: the incident skip keys on the message text `refusing to check out`; key on `res.data["worktree_dirty"]` instead.
+- Nit: the lease assertion in `test_work_run_dirty_agent_worktree_leaves_the_plan_ready` is vacuous when `.leases/` is absent; assert the lease is released explicitly.
