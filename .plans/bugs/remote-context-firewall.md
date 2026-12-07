@@ -153,3 +153,14 @@ changes:
 
 ## Handoff
 handed to /review 2026-12-06
+
+## Review notes
+/review 2026-12-06 — **Needs Work** (fresh-context critic: REVISE; branch `feature/remote-context-firewall` @ `1994916`, not merged). Fix on the same branch:
+- [ ] **M1 (major):** context-file trims are never logged. `assemble_executor_prompt`'s `fitted_files()` drops files via `fit_files_block_to_budget` without adding to `trimmed`, so the `[budget] trimmed …` stderr line and the transcript `trimmed:` note miss the second rung of the trim order. Have `fit_files_block_to_budget` report the files it dropped and add `context files: a, b` to `trimmed`. The blog post (`docs/blog/2026-12-06-remote-request-limit.md`, "names what was trimmed") and the CHANGELOG ("any trims") must be true afterwards.
+- [ ] **m1:** `CHARS_PER_TOKEN = 4` is commented "runs deliberately high" — it under-estimates code/JSON (~3–3.5 chars/token), so a declared real `max_context` can still be exceeded server-side. Fix the comment, or estimate with 3 chars/token.
+- [ ] **m2:** the empty-reply retry in `Endpoint.chat` can resend an identical request once the reply was cut to the room left, and the cut can go below `min_completion_tokens`. Skip the retry when `bump` would be cut back to the current `max_tokens`; decide whether a cut below the floor should refuse instead.
+- [ ] **m3:** one log line per `chat()`, not per HTTP call (think-400 re-POST and `_post_with_retry` retries share a record); a 200 with a malformed body (`body["choices"][0]` KeyError) is never logged.
+- [ ] **m4:** an unsent (`RequestOverBudget`) request still counts against the step's chats (`chats[ep.name]` incremented before `chat()`).
+- [ ] **m5:** at the 32,768 default with an 8,192 reserve the handoff directive (80%) can never fire on undeclared remote endpoints; `condense_plan` keeps `### Step N` headings but drops their bodies (2 plans use that shape).
+- [ ] Nits (optional): request `stream_options.include_usage`; surface an SSE `data: {"error": …}` chunk instead of ending `empty`; close the first response after a think-400 on a stream; the stream deadline is only checked when a line arrives.
+- Step 2 (measurement) stays open as a follow-up; it does not block Done when.
