@@ -359,14 +359,17 @@ def test_sampling_quirk_merged_but_temperature_wins(mock_post):
 
 
 @patch("anchor_client.requests.post")
-def test_max_context_caps_completion_tokens(mock_post):
+def test_max_context_caps_prompt_plus_completion_tokens(mock_post):
+    from anchor_client import messages_tokens
+
     mock_post.return_value = make_response()
     ep = Endpoint(name="n", tier="swarm", base_url="http://x/v1", model="m",
                   quirks={"max_context": 8192})
+    msgs = [{"role": "user", "content": "hi"}]
 
-    ep.chat([{"role": "user", "content": "hi"}], max_tokens=16384)
+    ep.chat(msgs, max_tokens=16384)
 
-    assert mock_post.call_args.kwargs["json"]["max_tokens"] == 8192
+    assert mock_post.call_args.kwargs["json"]["max_tokens"] == 8192 - messages_tokens(msgs)
 
 
 def test_resolve_doctrine_path_prefers_given_then_dot_anchor(tmp_path):

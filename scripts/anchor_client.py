@@ -16,10 +16,18 @@ model-agnostic. Supported quirk keys (set per endpoint in endpoints.yaml):
                                 (e.g. Mistral 0.15; Nemotron thinking-off 0)
   sampling / sampling_thinking: {...}     extra sampling params merged into the
                                 request (top_p, top_k, ...); temperature wins
-  max_context: <n>              serving context ceiling; completion tokens are
-                                capped to it
+  max_context: <n>              serving context ceiling. Prompt (estimated) plus
+                                completion must fit it: the completion is cut to
+                                the room left, and a request with less than
+                                MIN_REPLY_TOKENS of room is not sent
+                                (RequestOverBudget). A remote endpoint that
+                                declares none gets DEFAULT_REMOTE_MAX_CONTEXT
   min_completion_tokens: <n>    floor for max_tokens (thinking locals often burn
                                 a small budget on reasoning and leave content="")
+  stream: true                  stream the reply (server-sent events), so a long
+                                generation keeps the connection busy instead of
+                                sitting silent until the read timeout; the
+                                call's timeout still bounds the whole reply
   openai_think: true|false      Ollama opt-in only — when the key is present,
                                 send OpenAI-body `think` matching thinking=.
                                 On HTTP 400, drop the field and cache on the
@@ -37,6 +45,7 @@ never silently block them.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -62,6 +71,14 @@ class EmptyAssistantText(RuntimeError):
     Thinking locals (Qwen3 via Ollama) sometimes put tokens only in
     ``message.reasoning`` / burn ``max_tokens`` on thinking. Callers must not
     treat that as a successful empty reply — raise instead of returning "".
+    """
+
+
+class RequestOverBudget(RuntimeError):
+    """The request does not fit the endpoint's limit, so it was never sent.
+
+    Status ``failed-budget``: a sizing error on Anchor's side, never a model
+    failure or a timeout.
     """
 
 
@@ -109,6 +126,129 @@ _reasoning_log_warned = False
 
 def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+# Size accounting for the request limit. Chars per token runs deliberately high:
+# over-estimating costs an early trim, under-estimating a request the server
+# rejects or sits on.
+CHARS_PER_TOKEN = 4
+# A remote endpoint that declares no max_context is held to this, not left
+# unlimited. Conservative on purpose: no model card was checked for it.
+DEFAULT_REMOTE_MAX_CONTEXT = 32_768
+# Less room than this for the reply and the request is refused, not sent.
+MIN_REPLY_TOKENS = 1024
+# Per-message framing (role, separators) the chars do not show.
+MESSAGE_OVERHEAD_TOKENS = 4
+
+
+def estimate_tokens(text: str) -> int:
+    """Conservative token estimate for *text* (chars / CHARS_PER_TOKEN, rounded up)."""
+    return len(text) // CHARS_PER_TOKEN + 1
+
+
+def messages_tokens(messages: list[dict]) -> int:
+    """Estimated prompt tokens for a chat request's *messages*."""
+    return sum(estimate_tokens(str(m.get("content") or "")) + MESSAGE_OVERHEAD_TOKENS
+               for m in messages)
+
+
+def request_limit(ep) -> int | None:
+    """Tokens one request to *ep* may use, prompt and completion together.
+
+    The endpoint's ``max_context`` quirk when it is a positive integer; else
+    ``DEFAULT_REMOTE_MAX_CONTEXT`` for a remote endpoint. ``None`` only for a
+    local endpoint that declares none: the operator runs it and knows its size.
+    """
+    raw = (getattr(ep, "quirks", None) or {}).get("max_context")
+    try:
+        declared = int(raw) if raw not in (None, "") else 0
+    except (TypeError, ValueError):
+        declared = 0
+    if declared > 0:
+        return declared
+    if getattr(ep, "is_local", False):
+        return None
+    return DEFAULT_REMOTE_MAX_CONTEXT
+
+
+def reply_tokens(ep, max_tokens: int) -> int:
+    """Completion budget a call to *ep* asking for *max_tokens* would request.
+
+    Raised to ``min_completion_tokens`` (thinking locals burn a small budget on
+    reasoning and leave content empty), then capped at ``max_context``. The
+    prompt's share of the limit is taken off later, in ``Endpoint.chat``.
+    """
+    quirks = getattr(ep, "quirks", None) or {}
+    floor = quirks.get("min_completion_tokens")
+    if floor:
+        max_tokens = max(max_tokens, int(floor))
+    ceiling = quirks.get("max_context")
+    if ceiling:
+        max_tokens = min(max_tokens, int(ceiling))
+    return max_tokens
+
+
+def reply_reserve(ep, max_tokens: int) -> int:
+    """Reply tokens to hold back when sizing a prompt for *ep*.
+
+    The full reply budget, but never more than half the request limit, so a
+    small-context endpoint still takes a prompt; ``Endpoint.chat`` then gives
+    the reply whatever room the prompt left.
+    """
+    reply = reply_tokens(ep, max_tokens)
+    limit = request_limit(ep)
+    return reply if limit is None else min(reply, limit // 2)
+
+
+_request_log_warned = False
+
+
+def request_log_path() -> Path | None:
+    """JSONL file that gets one line per chat request, or None when off.
+
+    Default: ``<cwd>/var/fleet-metrics/requests.jsonl``, beside the outcomes
+    ledger. ``ANCHOR_REQUEST_LOG`` overrides the path; an empty value disables.
+    ``ANCHOR_NO_REQUEST_LOG`` also disables.
+    """
+    if _env_flag("ANCHOR_NO_REQUEST_LOG"):
+        return None
+    raw = os.environ.get("ANCHOR_REQUEST_LOG")
+    if raw is not None:
+        return Path(raw.strip()) if raw.strip() else None
+    return Path.cwd() / "var" / "fleet-metrics" / "requests.jsonl"
+
+
+def append_request_log(record: dict, *, path: Path | None = None) -> Path | None:
+    """Append one request's size/duration/outcome record. Fail-open, warns once."""
+    global _request_log_warned
+    dest = path if path is not None else request_log_path()
+    if dest is None:
+        return None
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with dest.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, sort_keys=True) + "\n")
+        return dest
+    except OSError as exc:
+        if not _request_log_warned:
+            print(f"anchor: request log write failed ({dest}): {exc}", file=sys.stderr)
+            _request_log_warned = True
+        return None
+
+
+def format_call(call: dict | None) -> str:
+    """One-line summary of a request record, for transcripts and stderr."""
+    if not call:
+        return ""
+    parts = [f"prompt_chars={call.get('prompt_chars')}",
+             f"prompt_tokens~{call.get('prompt_tokens')}",
+             f"max_tokens={call.get('max_tokens')}",
+             f"limit={call.get('limit')}",
+             f"elapsed={call.get('elapsed_s')}s",
+             f"outcome={call.get('outcome')}"]
+    if call.get("stream"):
+        parts.append("stream")
+    return " ".join(parts)
 
 
 def reasoning_log_dir() -> Path | None:
@@ -305,18 +445,21 @@ MAX_RETRIES = 2  # matches the Anchor stop condition elsewhere: retry twice, the
 RETRY_BACKOFF_SECONDS = 1.0
 
 
-def _post_with_retry(url: str, *, json: dict, headers: dict, timeout: int) -> requests.Response:
+def _post_with_retry(url: str, *, json: dict, headers: dict, timeout: int,
+                     stream: bool = False) -> requests.Response:
     """POST with a couple of short retries for transient connection errors / 5xx.
 
     The swarm tier in particular is CPU-bound and flaky under load, so a bare
     single-shot request is too brittle to trust. A read timeout is not retried:
     the endpoint accepted the request and then sat on it for the whole timeout,
     and asking it again only repeats that wait. The caller moves on instead.
+    *stream* leaves the body unread for :func:`_read_stream`.
     """
+    extra = {"stream": True} if stream else {}
     last_exc: Exception | None = None
     for attempt in range(MAX_RETRIES + 1):
         try:
-            resp = requests.post(url, json=json, headers=headers, timeout=timeout)
+            resp = requests.post(url, json=json, headers=headers, timeout=timeout, **extra)
         except requests.exceptions.ReadTimeout:
             raise
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
@@ -328,6 +471,47 @@ def _post_with_retry(url: str, *, json: dict, headers: dict, timeout: int) -> re
         if attempt < MAX_RETRIES:
             time.sleep(RETRY_BACKOFF_SECONDS * (attempt + 1))
     raise last_exc
+
+
+def _read_stream(resp, *, deadline: float) -> dict:
+    """Collect an OpenAI-style server-sent-event reply into a non-streamed body.
+
+    Each read waits at most the request timeout, and *deadline* (monotonic)
+    bounds the whole reply: past it the stream is closed and ``ReadTimeout``
+    raised, as a non-streamed call would have.
+    """
+    content: list[str] = []
+    reasoning: list[str] = []
+    finish = None
+    usage = None
+    try:
+        for raw in resp.iter_lines():
+            if time.monotonic() > deadline:
+                raise requests.exceptions.ReadTimeout("streamed reply exceeded the call timeout")
+            line = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw or "")
+            if not line.startswith("data:"):
+                continue
+            data = line[len("data:"):].strip()
+            if data == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data)
+            except ValueError:
+                continue
+            if isinstance(chunk.get("usage"), dict):
+                usage = chunk["usage"]
+            for choice in chunk.get("choices") or []:
+                delta = choice.get("delta") or {}
+                content.append(delta.get("content") or "")
+                reasoning.append(delta.get("reasoning_content") or delta.get("reasoning") or "")
+                if choice.get("finish_reason"):
+                    finish = choice["finish_reason"]
+    finally:
+        resp.close()
+    return {"choices": [{"message": {"content": "".join(content),
+                                     "reasoning": "".join(reasoning)},
+                         "finish_reason": finish}],
+            "usage": usage}
 
 
 class RegistryConflict(ValueError):
@@ -542,6 +726,8 @@ class Endpoint:
     aliases: list[str] = field(default_factory=list)
     machine: str | None = None
     effort: str | None = None
+    # The latest request's size/duration/outcome record (see append_request_log).
+    last_call: dict | None = field(default=None, init=False, repr=False)
 
     @property
     def is_local(self) -> bool:
@@ -605,17 +791,33 @@ class Endpoint:
         if thinking and temperature <= 0:
             temperature = 0.6
 
-        # Thinking locals often burn a small max_tokens on reasoning and leave
-        # content empty — floor before the context ceiling clamp.
         floor = self.quirks.get("min_completion_tokens")
-        if floor:
-            max_tokens = max(max_tokens, int(floor))
-
-        # An endpoint's max_context is a hard serving ceiling; never request a
-        # completion larger than the context that has to hold it.
         ceiling = self.quirks.get("max_context")
-        if ceiling:
-            max_tokens = min(max_tokens, int(ceiling))
+        max_tokens = reply_tokens(self, max_tokens)
+
+        # Context firewall: prompt plus completion must fit the request limit,
+        # checked here so no caller can send past it. The completion gives way
+        # first; a prompt that leaves under MIN_REPLY_TOKENS is not sent.
+        prompt_chars = sum(len(str(m.get("content") or "")) for m in msgs)
+        prompt_tokens = messages_tokens(msgs)
+        limit = request_limit(self)
+        stream = bool(self.quirks.get("stream"))
+        call = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "endpoint": self.name, "model": self.model,
+                "prompt_chars": prompt_chars, "prompt_tokens": prompt_tokens,
+                "max_tokens": max_tokens, "limit": limit, "stream": stream,
+                "elapsed_s": 0.0, "outcome": None}
+        if limit is not None and prompt_tokens + max_tokens > limit:
+            room = limit - prompt_tokens
+            if room < min(MIN_REPLY_TOKENS, max_tokens):
+                call["outcome"] = "failed-budget"
+                self._record(call)
+                raise RequestOverBudget(
+                    f"failed-budget: {self.name}: prompt ~{prompt_tokens} tokens leaves "
+                    f"{max(room, 0)} of the {limit}-token limit for the reply; not sent")
+            max_tokens = room
+            call["max_tokens"] = max_tokens
+            call["reply_cut"] = True
 
         headers = {}
         api_key, _src = request_api_key()
@@ -640,16 +842,45 @@ class Endpoint:
         if send_think:
             payload["think"] = bool(thinking)
 
+        if stream:
+            payload["stream"] = True
+
         url = f"{self.base_url.rstrip('/')}/chat/completions"
-        resp = _post_with_retry(url, json=payload, headers=headers, timeout=timeout)
-        # Feature-detect: non-Ollama servers may 400 on unknown `think`.
-        if send_think and resp.status_code == 400 and "think" in payload:
-            self._think_unsupported = True
-            payload = {k: v for k, v in payload.items() if k != "think"}
-            resp = _post_with_retry(url, json=payload, headers=headers, timeout=timeout)
-        resp.raise_for_status()
-        body = resp.json()
+        stream_kw = {"stream": True} if stream else {}
+        started = time.monotonic()
+        try:
+            resp = _post_with_retry(url, json=payload, headers=headers, timeout=timeout,
+                                    **stream_kw)
+            # Feature-detect: non-Ollama servers may 400 on unknown `think`.
+            if send_think and resp.status_code == 400 and "think" in payload:
+                self._think_unsupported = True
+                payload = {k: v for k, v in payload.items() if k != "think"}
+                resp = _post_with_retry(url, json=payload, headers=headers, timeout=timeout,
+                                        **stream_kw)
+            resp.raise_for_status()
+            body = (_read_stream(resp, deadline=started + timeout) if stream
+                    else resp.json())
+        except requests.exceptions.Timeout:
+            call["outcome"] = "timeout"
+            raise
+        except requests.exceptions.HTTPError as exc:
+            status = getattr(exc.response, "status_code", None)
+            call["outcome"] = f"http-{status}" if status else "http-error"
+            raise
+        except requests.exceptions.RequestException:
+            call["outcome"] = "transport"
+            raise
+        except Exception:
+            call["outcome"] = "error"
+            raise
+        finally:
+            call["elapsed_s"] = round(time.monotonic() - started, 3)
+            if call["outcome"] is not None:
+                self._record(call)
         choice = body["choices"][0]
+        call["finish_reason"] = choice.get("finish_reason")
+        if isinstance(body.get("usage"), dict):
+            call["usage"] = body["usage"]
         message = choice.get("message") or {}
         raw_text = message.get("content") or ""
         reasoning_field = (
@@ -673,6 +904,8 @@ class Endpoint:
         if self.quirks.get("strip_think") or toggle:
             text = THINK_RE.sub("", text)
         text = text.strip()
+        call["outcome"] = "ok" if text else "empty"
+        self._record(call)
         if text:
             return text
 
@@ -700,6 +933,10 @@ class Endpoint:
             f"{self.name}: empty assistant content after HTTP 200 ({detail}); "
             "refusing silent empty string (raise max_tokens / check think-off)"
         )
+
+    def _record(self, call: dict) -> None:
+        self.last_call = dict(call)
+        append_request_log(call)
 
 
 HEALTH_TIMEOUT_S = 3.0
@@ -975,7 +1212,12 @@ class Fleet:
             tier=tier,
             base_url=nbp.BUILD_BASE_URL,
             model=model,
-            quirks={"think_toggle": "nemotron", "temperature": 0},
+            # max_context: the conservative remote default, declared so the
+            # limit is visible; no model card was checked for this model.
+            # stream: hosted Nemotron can sit silent past the read timeout on
+            # a long non-streamed generation.
+            quirks={"think_toggle": "nemotron", "temperature": 0,
+                    "max_context": DEFAULT_REMOTE_MAX_CONTEXT, "stream": True},
             local=False,
         )
         note = (

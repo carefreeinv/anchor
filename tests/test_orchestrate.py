@@ -940,12 +940,17 @@ def test_handoff_events_are_logged_for_the_run_record():
 # --- budget accounting drives the handoff, the model does not ----------------
 
 
-def test_budget_pressure_is_none_without_a_declared_ceiling():
-    from anchor_client import Endpoint
+def test_budget_pressure_is_none_only_for_an_undeclared_local_endpoint():
+    from anchor_client import DEFAULT_REMOTE_MAX_CONTEXT, Endpoint, estimate_tokens
     from orchestrate import budget_pressure
 
-    ep = Endpoint(name="unspecified-ep", tier="executor", base_url="http://x", model="m")
-    assert budget_pressure("x" * 1000, ep) is None
+    local = Endpoint(name="lan", tier="executor", base_url="http://127.0.0.1:8000/v1",
+                     model="m")
+    remote = Endpoint(name="hosted", tier="executor", base_url="https://api.example.com/v1",
+                      model="m")
+    assert budget_pressure("x" * 1000, local) is None
+    assert budget_pressure("x" * 1000, remote) == pytest.approx(
+        estimate_tokens("x" * 1000) / DEFAULT_REMOTE_MAX_CONTEXT)
 
 
 def test_budget_pressure_is_the_fraction_of_the_declared_ceiling():
@@ -1032,9 +1037,12 @@ def test_budget_pressure_is_total_on_odd_ceilings():
     from orchestrate import budget_pressure
 
     for ceiling in ("0", "abc", -5, 0):
-        ep = Endpoint(name="odd", tier="executor", base_url="http://x", model="m",
-                      quirks={"max_context": ceiling})
-        assert budget_pressure("x" * 100, ep) is None
+        local = Endpoint(name="odd", tier="executor", base_url="http://127.0.0.1/v1",
+                         model="m", quirks={"max_context": ceiling})
+        remote = Endpoint(name="odd", tier="executor", base_url="https://api.example.com/v1",
+                          model="m", quirks={"max_context": ceiling})
+        assert budget_pressure("x" * 100, local) is None  # no number to divide by
+        assert budget_pressure("x" * 100, remote) is not None  # the remote default
 
 
 def test_zero_max_respawns_escalates_without_hitting_the_unreachable_assert():

@@ -370,6 +370,9 @@ def delegate(
             text = ep.chat(msgs, thinking=thinking, max_tokens=8192)
     except NotDelegated:
         raise
+    except anchor_client.RequestOverBudget as exc:
+        # Never sent: the prompt is too big for this endpoint, not a model failure.
+        raise NotDelegated(str(exc)) from exc
     except Exception as exc:
         empty = isinstance(exc, anchor_client.EmptyAssistantText)
         raise NotDelegated(f"{ep.name}: {exc}", empty=empty) from exc

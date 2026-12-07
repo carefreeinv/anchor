@@ -17,8 +17,9 @@ def _git(cwd: Path, *args: str) -> None:
 
 @pytest.fixture(autouse=True)
 def _disable_reasoning_logs_by_default(monkeypatch):
-    """Keep unit tests from writing ``<cwd>/var/log`` unless they opt in."""
+    """Keep unit tests from writing ``<cwd>/var/log`` or the request log unless they opt in."""
     monkeypatch.setenv("ANCHOR_NO_REASONING_LOG", "1")
+    monkeypatch.setenv("ANCHOR_NO_REQUEST_LOG", "1")
 
 
 def pytest_configure(config):
