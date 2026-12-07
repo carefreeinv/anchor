@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ fc47e8eff66869458ce9fb502d31e04340bb823b -->
+<!-- synced-from: anchor/cli.md @ e100c81184fac81feff42adf0dddd525169d5ddd -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -109,9 +109,19 @@ Model calls through `Endpoint.chat` (including `--delegate` and `--run`)
 append reasoning to the project `var/log/reasoning-YYYY-MM-DD.log`
 (gitignored with the rest of `var/`). Set `ANCHOR_LOG_DIR` to relocate,
 `ANCHOR_NO_REASONING_LOG=1` to disable, `ANCHOR_LOG_PROMPTS=1` to include
-prompt bodies (local debug only). Task transcripts remain
+prompt bodies (local debug only). Each call also appends one JSON line to
+`var/fleet-metrics/requests.jsonl` — endpoint, prompt characters and estimated
+tokens, reply budget, request limit, elapsed seconds, each HTTP attempt's
+status, outcome (`ok`, `empty`, `timeout`, `http-<code>`, `transport`, `error`,
+`failed-budget`) — relocate with
+`ANCHOR_REQUEST_LOG`, disable with `ANCHOR_NO_REQUEST_LOG=1`. A request whose
+estimated prompt plus reply exceeds the endpoint's `max_context` (32,768 tokens
+for a remote endpoint that declares none) gets a shorter reply budget, or is
+not sent when less than 1,024 tokens (or the endpoint's
+`min_completion_tokens`) would be left. Prompt size is estimated at 3
+characters per token. Task transcripts remain
 `var/task-transcripts/` — full executor replies, not the per-HTTP reasoning
-field. A refused reply changes no file. The built-in applier runs first, then
+field; each attempt's header carries that request's size, time and outcome. A refused reply changes no file. The built-in applier runs first, then
 `git apply` on a scratch copy, used only when each hunk's old lines occur
 exactly once. A reply whose edit cannot be applied is also kept, with the error,
 as

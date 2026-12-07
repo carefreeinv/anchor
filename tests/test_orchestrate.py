@@ -640,14 +640,25 @@ def test_enforce_role_phase_ignores_preexisting_changes(git_repo):
     assert events == []
 
 
-def test_check_budget_ok_when_endpoint_has_no_max_context():
+def test_check_budget_ok_when_a_local_endpoint_has_no_max_context():
     from anchor_client import Endpoint
     from orchestrate import check_budget
 
-    ep = Endpoint(name="unspecified-ep", tier="executor", base_url="http://x", model="m")
-    ok, msg = check_budget("x" * 100_000, ep)
+    ep = Endpoint(name="unspecified-ep", tier="executor", base_url="http://127.0.0.1/v1",
+                  model="m")
+    ok, msg = check_budget("x" * 1_000_000, ep)
     assert ok
     assert msg == ""
+
+
+def test_check_budget_holds_an_undeclared_remote_endpoint_to_the_default():
+    from anchor_client import CHARS_PER_TOKEN, DEFAULT_REMOTE_MAX_CONTEXT, Endpoint
+    from orchestrate import check_budget
+
+    ep = Endpoint(name="hosted", tier="executor", base_url="https://api.example.com/v1",
+                  model="m")
+    ok, msg = check_budget("x" * (DEFAULT_REMOTE_MAX_CONTEXT * CHARS_PER_TOKEN), ep)
+    assert not ok and "request limit" in msg
 
 
 def test_check_budget_rejects_text_over_max_context():
@@ -940,21 +951,26 @@ def test_handoff_events_are_logged_for_the_run_record():
 # --- budget accounting drives the handoff, the model does not ----------------
 
 
-def test_budget_pressure_is_none_without_a_declared_ceiling():
-    from anchor_client import Endpoint
+def test_budget_pressure_is_none_only_for_an_undeclared_local_endpoint():
+    from anchor_client import DEFAULT_REMOTE_MAX_CONTEXT, Endpoint, estimate_tokens
     from orchestrate import budget_pressure
 
-    ep = Endpoint(name="unspecified-ep", tier="executor", base_url="http://x", model="m")
-    assert budget_pressure("x" * 1000, ep) is None
+    local = Endpoint(name="lan", tier="executor", base_url="http://127.0.0.1:8000/v1",
+                     model="m")
+    remote = Endpoint(name="hosted", tier="executor", base_url="https://api.example.com/v1",
+                      model="m")
+    assert budget_pressure("x" * 1000, local) is None
+    assert budget_pressure("x" * 1000, remote) == pytest.approx(
+        estimate_tokens("x" * 1000) / DEFAULT_REMOTE_MAX_CONTEXT)
 
 
 def test_budget_pressure_is_the_fraction_of_the_declared_ceiling():
-    from anchor_client import Endpoint
+    from anchor_client import Endpoint, estimate_tokens
     from orchestrate import budget_pressure
 
     ep = Endpoint(name="ep", tier="executor", base_url="http://x", model="m",
                   quirks={"max_context": 100})
-    assert budget_pressure("x" * 320, ep) == pytest.approx(0.81, abs=0.02)
+    assert budget_pressure("x" * 320, ep) == pytest.approx(estimate_tokens("x" * 320) / 100)
 
 
 def test_dispatch_near_the_ceiling_attaches_the_handoff_directive(monkeypatch):
@@ -1032,9 +1048,12 @@ def test_budget_pressure_is_total_on_odd_ceilings():
     from orchestrate import budget_pressure
 
     for ceiling in ("0", "abc", -5, 0):
-        ep = Endpoint(name="odd", tier="executor", base_url="http://x", model="m",
-                      quirks={"max_context": ceiling})
-        assert budget_pressure("x" * 100, ep) is None
+        local = Endpoint(name="odd", tier="executor", base_url="http://127.0.0.1/v1",
+                         model="m", quirks={"max_context": ceiling})
+        remote = Endpoint(name="odd", tier="executor", base_url="https://api.example.com/v1",
+                          model="m", quirks={"max_context": ceiling})
+        assert budget_pressure("x" * 100, local) is None  # no number to divide by
+        assert budget_pressure("x" * 100, remote) is not None  # the remote default
 
 
 def test_zero_max_respawns_escalates_without_hitting_the_unreachable_assert():
@@ -2856,12 +2875,19 @@ def test_a_human_report_moves_the_step_to_the_next_endpoint(git_repo, tmp_path, 
     assert [r["status"] for r in run["results"]] == ["unverified", "ok"]
 
 
-def test_a_failing_critic_call_keeps_the_run_report(git_repo, tmp_path, monkeypatch):
+def _call_failures():
     import requests
+    from anchor_client import RequestOverBudget
 
+    return [requests.exceptions.ReadTimeout("timed out"),
+            RequestOverBudget("prompt over the request limit")]
+
+
+@pytest.mark.parametrize("failure", _call_failures(), ids=["timeout", "over-budget"])
+def test_a_failing_critic_call_keeps_the_run_report(git_repo, tmp_path, monkeypatch, failure):
     class SlowCritic(NamedEndpoint):
         def chat(self, messages, **kwargs):
-            raise requests.exceptions.ReadTimeout("critic timed out")
+            raise failure
 
     a = NamedEndpoint("ep-a", [
         _writes(git_repo, "a.txt", "a\n"), _writes(git_repo, "b.txt", "good\n"),
@@ -2907,13 +2933,13 @@ def test_fresh_steps_gives_every_endpoint_new_attempts(git_repo, tmp_path, monke
     assert not run["results"][0].get("resumed")
 
 
-def test_a_failing_planner_call_exits_with_a_message(git_repo, monkeypatch):
+@pytest.mark.parametrize("failure", _call_failures(), ids=["timeout", "over-budget"])
+def test_a_failing_planner_call_exits_with_a_message(git_repo, monkeypatch, failure):
     import orchestrate
-    import requests
 
     class Down(NamedEndpoint):
         def chat(self, messages, **kwargs):
-            raise requests.exceptions.ReadTimeout("planner timed out")
+            raise failure
 
     fleet = RosterFleet(planner=Down("planner", []), executors=[], critic=Down("c", []))
     _run_main(monkeypatch, git_repo, fleet)

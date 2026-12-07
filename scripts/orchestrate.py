@@ -46,9 +46,14 @@ from anchor_client import (
     EmptyAssistantText,
     Endpoint,
     Fleet,
+    RequestOverBudget,
     endpoint_timeout,
+    estimate_tokens,
+    format_call,
     has_required_footer,
     load_prompt,
+    reply_reserve,
+    request_limit,
 )
 from apply_executor_diff import (
     EDIT_FORMAT,
@@ -112,14 +117,17 @@ HARD_STOP_STATUSES = frozenset({"failed-scope", "failed-role"})
 # The step's edit landed, whether or not its check could be run.
 APPLIED_STATUSES = frozenset({"ok", "unverified"})
 
-BUDGET_CHARS_PER_TOKEN = 4  # matches prompt_tuner's conservative estimate
-
 # Fraction of an endpoint's declared ceiling at which the executor is told to hand
 # off rather than start work it cannot finish. Below 100% because a handoff must
 # itself fit in the window that writes it.
 HANDOFF_THRESHOLD = 0.8
 # A task needing a fourth window is decomposed wrong, not merely large.
 MAX_RESPAWNS = 2
+
+# Reply budget an executor chat asks for (Endpoint.chat may raise or cut it).
+EXECUTOR_MAX_TOKENS = 8192
+# A plan longer than this is sent condensed (headings, Goal, this step's row).
+PLAN_CONTEXT_MAX_CHARS = 24_000
 
 # Fit-gate tokens (mythos-core rule 11). A rule-13 preflight block may precede them.
 FIT_GATE_SCAN_LINES = 12
@@ -147,36 +155,21 @@ def fit_gate_line(out: str) -> str | None:
     return None
 
 
-def estimate_tokens(text: str) -> int:
-    """Conservative token estimate for budget accounting.
+def budget_pressure(text: str, target: Endpoint, *, reserve: int = 0) -> float | None:
+    """Fraction of the prompt's room on ``target`` that ``text`` already consumes.
 
-    Provider-reported usage is preferable and is what the orchestrator would use
-    where an endpoint exposes it, but ``Endpoint.chat`` returns completion text
-    only — so accounting falls back to the same chars-per-token estimate the
-    prompt tuner uses. It runs deliberately high rather than low: the cost of
-    over-estimating is an early handoff, the cost of under-estimating is a
-    truncated task.
+    The room is ``anchor_client.request_limit`` (the declared ``max_context``,
+    else a conservative default for a remote endpoint) less the *reserve* held
+    back for the reply, so a prompt can reach the handoff threshold before the
+    gate refuses it. ``None`` only for a local endpoint that declares no limit —
+    pressure against an unknown ceiling is not a number, and inventing one would
+    trigger handoffs it never needed.
     """
-    return len(text) // BUDGET_CHARS_PER_TOKEN + 1
-
-
-def budget_pressure(text: str, target: Endpoint) -> float | None:
-    """Fraction of ``target``'s declared ceiling that ``text`` already consumes.
-
-    ``None`` when the endpoint declares no ``max_context`` — pressure against an
-    unknown ceiling is not a number, and inventing one would trigger handoffs on
-    endpoints that never needed them.
-    """
-    ceiling = target.quirks.get("max_context")
-    if not ceiling:
+    limit = request_limit(target)
+    if limit is None:
         return None
-    try:
-        ceiling = int(ceiling)
-    except (TypeError, ValueError):
-        return None  # an unparseable ceiling is not a number to divide by
-    if ceiling <= 0:
-        return None
-    return estimate_tokens(text) / ceiling
+    room = limit - reserve if limit > reserve else limit
+    return estimate_tokens(text) / room
 
 
 def handoff_directive(pressure: float) -> str:
@@ -197,23 +190,69 @@ def handoff_directive(pressure: float) -> str:
     )
 
 
-def check_budget(text: str, target: Endpoint) -> tuple[bool, str]:
-    """Refuse dispatch when `text` already exceeds `target`'s serving ceiling.
+def check_budget(text: str, target: Endpoint, *, reserve: int = 0) -> tuple[bool, str]:
+    """Refuse dispatch when `text` plus *reserve* reply tokens exceed `target`'s limit.
 
-    Budget is advisory when the endpoint's max_context is unset (nothing to check
-    against) — never invented. A violation is a decomposition error, not a retryable
-    failure: the caller must reject, never silently truncate the prompt.
+    The limit is ``anchor_client.request_limit`` (a remote endpoint always has
+    one); only a local endpoint that declares no ``max_context`` passes
+    unchecked. A violation left after the caller's trims is a decomposition
+    error, not a retryable failure: reject, never silently truncate.
     """
-    ceiling = target.quirks.get("max_context")
-    if not ceiling:
+    limit = request_limit(target)
+    if limit is None:
         return True, ""
     tokens = estimate_tokens(text)
-    if tokens > int(ceiling):
+    if tokens + reserve > limit:
+        reply = f" + {reserve} reply" if reserve else ""
         return False, (
-            f"BUDGET: task text (~{tokens} tokens) exceeds {target.name}'s max_context "
-            f"({ceiling} tokens) — decomposed wrong, send back to the planner rather than truncate."
+            f"BUDGET: task text (~{tokens} tokens{reply}) exceeds {target.name}'s request "
+            f"limit ({limit} tokens) — decomposed wrong, send back to the planner rather "
+            "than truncate."
         )
     return True, ""
+
+
+def prompt_fits(system: str, prompt: str, ep: Endpoint, *, reserve: int = 0) -> bool:
+    """Would *prompt* pass the dispatch gate, handoff directive included?"""
+    pressure = budget_pressure(system + prompt, ep, reserve=reserve)
+    directive = (handoff_directive(pressure)
+                 if pressure is not None and pressure >= HANDOFF_THRESHOLD else "")
+    ok, _ = check_budget(system + prompt + directive, ep, reserve=reserve)
+    return ok
+
+
+def condense_plan(plan: str, step: int) -> str:
+    """The plan cut to its header, headings, Goal and step *step*'s row or item.
+
+    Sent instead of the whole plan when it is long or the request is over its
+    limit; the task text itself always travels separately.
+    """
+    keep: list[str] = []
+    section: str | None = None  # None: the header above the first ``##``
+    in_step = False  # inside this step's ``### Step N`` subsection
+    step_row = re.compile(rf"^\|\s*{step}\s*\|")
+    step_item = re.compile(rf"^{step}[.)]\s")
+    step_heading = re.compile(rf"^###\s+(?:step\s+)?{step}\b", re.IGNORECASE)
+    for line in plan.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            keep.append(line)
+            if stripped.startswith("## "):
+                section = stripped[3:].strip().lower()
+                in_step = False
+            elif stripped.startswith("### "):
+                in_step = section == "steps" and bool(step_heading.match(stripped))
+            continue
+        if section is None or section == "goal" or in_step:
+            keep.append(line)
+        elif section == "steps" and (
+            step_row.match(stripped) or step_item.match(stripped)
+            or (stripped.startswith("|") and not re.match(r"^\|\s*\d", stripped))
+        ):
+            keep.append(line)
+    keep.append(f"(plan condensed to fit the request: other sections and steps "
+                f"omitted; this is step {step})")
+    return "\n".join(keep)
 
 # Never execute drafts/completed/ambiguous/blocked via --plan-file.
 _BLOCKED_PLAN_LANES = frozenset({"drafts", "completed", "ambiguous", "blocked"})
@@ -420,18 +459,22 @@ TRANSCRIPT_DIR_REL = Path("var") / "task-transcripts"
 
 
 def archive_transcript(root: Path, *, task_id: str, attempt: int, ep_name: str,
-                       out: str) -> Path:
+                       out: str, call: str = "", note: str = "") -> Path:
     """Append this attempt's raw output to the task's transcript log.
 
     One file per task (by hash), appended across attempts/respawns so a
-    post-mortem sees the full history rather than only the last try.
+    post-mortem sees the full history rather than only the last try. *call* is
+    the request's size/duration/outcome line (``anchor_client.format_call``),
+    *note* what was trimmed to fit; both go in the attempt header, so a timeout
+    can be tied to the size of the request that hit it.
     """
     out_dir = Path(root) / TRANSCRIPT_DIR_REL
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{task_id.split(':')[-1]}.log"
+    extra = "".join(f" | {part}" for part in (call, note) if part)
     header = (
         f"--- attempt {attempt} | endpoint={ep_name} | "
-        f"{time.strftime('%Y-%m-%dT%H:%M:%S')} ---\n"
+        f"{time.strftime('%Y-%m-%dT%H:%M:%S')}{extra} ---\n"
     )
     # A model reply can hold an unpaired surrogate, which strict UTF-8 refuses.
     with path.open("a", encoding="utf-8", errors="backslashreplace") as fh:
@@ -1195,12 +1238,15 @@ def fit_files_block_to_budget(
     omitted: list[str],
     ep: Endpoint,
     header: str = FILES_INJECT_HEADER,
+    reserve: int = 0,
+    dropped: list[str] | None = None,
 ) -> str:
-    """Shrink the FILES block until ``check_budget`` passes.
+    """Shrink the FILES block until ``check_budget`` passes with *reserve* reply tokens.
 
     Drops the largest remaining file first. If the task + EDIT_FORMAT alone
     still fit, dispatch with every file listed as omitted rather than
-    ``failed-budget``. Returns the block to append (possibly empty).
+    ``failed-budget``. Returns the block to append (possibly empty); each file
+    dropped to fit is appended to *dropped* when given.
     """
     remaining = list(bodies)
     extra_omit = list(omitted)
@@ -1208,31 +1254,100 @@ def fit_files_block_to_budget(
     def block_for(files: list[tuple[str, str]], omit: list[str]) -> str:
         return format_files_block(files, omit, header=header)
 
-    def prompt_fits(prompt: str) -> bool:
-        pressure = budget_pressure(system + prompt, ep)
-        directive = (
-            handoff_directive(pressure)
-            if pressure is not None and pressure >= HANDOFF_THRESHOLD
-            else ""
-        )
-        ok, _ = check_budget(system + prompt + directive, ep)
-        return ok
+    def fits(prompt: str) -> bool:
+        return prompt_fits(system, prompt, ep, reserve=reserve)
 
-    if prompt_fits(base_prompt):
+    if fits(base_prompt):
         # Base fits: never refuse the task because Touches files are large.
         while remaining:
             block = block_for(remaining, extra_omit)
-            if prompt_fits(base_prompt + "\n\n" + block):
+            if fits(base_prompt + "\n\n" + block):
                 return "\n\n" + block
             largest_i = max(range(len(remaining)), key=lambda i: len(remaining[i][1]))
             rel, _ = remaining.pop(largest_i)
             extra_omit.append(f"{rel} (over budget)")
+            if dropped is not None:
+                dropped.append(rel)
         block = block_for([], extra_omit)
         return ("\n\n" + block) if block else ""
 
     # Base already over ceiling — caller will failed-budget as today.
     block = block_for(remaining, extra_omit)
     return ("\n\n" + block) if block else ""
+
+
+FileSet = tuple[list[tuple[str, str]], list[str]]  # (bodies, omitted)
+
+
+def assemble_executor_prompt(
+    *,
+    system: str,
+    plan: str,
+    task: str,
+    step: int,
+    ep: Endpoint,
+    reserve: int,
+    edit_format: bool = False,
+    retry: str = "",
+    escalation: str = "",
+    touches: FileSet | None = None,
+    context: FileSet | None = None,
+) -> tuple[str, list[str]]:
+    """The executor's user prompt, trimmed to fit *ep*'s request limit.
+
+    Trim order, each step only when the request is still over: retry history,
+    then files (largest first: the task's own files, then context files), then
+    the plan outside step *step*. The task is never trimmed; what is still over
+    is the dispatch gate's to refuse.
+    A plan over ``PLAN_CONTEXT_MAX_CHARS`` is condensed up front. Returns
+    ``(prompt, trimmed)``, *trimmed* naming each trim made, in order.
+    """
+    plan_text = plan
+    trimmed: list[str] = []
+    if len(plan) > PLAN_CONTEXT_MAX_CHARS:
+        plan_text = condense_plan(plan, step)
+        trimmed.append(f"plan text outside step {step} (plan over "
+                       f"{PLAN_CONTEXT_MAX_CHARS} chars)")
+
+    def base(with_retry: bool) -> str:
+        text = f"PLAN (context only):\n{plan_text}\n\nYOUR SINGLE TASK:\n{task}"
+        if edit_format:
+            text += f"\n\n{EDIT_FORMAT}"
+        if with_retry:
+            text += retry
+        return text + escalation
+
+    def all_files(text: str) -> str:
+        for files, header in ((touches, FILES_INJECT_HEADER), (context, CONTEXT_INJECT_HEADER)):
+            block = format_files_block(*files, header=header) if files else ""
+            if block:
+                text += "\n\n" + block
+        return text
+
+    def fitted_files(text: str) -> str:
+        for files, header, label in ((touches, FILES_INJECT_HEADER, "task files"),
+                                     (context, CONTEXT_INJECT_HEADER, "context files")):
+            if files is not None:
+                dropped: list[str] = []
+                text += fit_files_block_to_budget(
+                    system=system, base_prompt=text, bodies=files[0], omitted=files[1],
+                    ep=ep, header=header, reserve=reserve, dropped=dropped,
+                )
+                if dropped:
+                    trimmed.append(f"{label}: {', '.join(dropped)}")
+        return text
+
+    if retry:
+        text = base(True)
+        if prompt_fits(system, all_files(text), ep, reserve=reserve):
+            return all_files(text), trimmed
+        trimmed.append("retry history")
+    text = base(False)
+    if plan_text == plan and not prompt_fits(system, text, ep, reserve=reserve):
+        plan_text = condense_plan(plan, step)
+        trimmed.append(f"plan text outside step {step}")
+        text = base(False)
+    return fitted_files(text), trimmed
 
 
 def _ledger_outcome(
@@ -1487,15 +1602,11 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
         print(f"[exec {attempt}/{max_attempts}] {ep.name}: {task[:70]}", file=sys.stderr)
         tree = worktree if worktree is not None else (scope.root if scope is not None else None)
         before_fp = worktree_fingerprint(tree) if tree is not None else None
-        prompt = f"PLAN (context only):\n{plan}\n\nYOUR SINGLE TASK:\n{task}"
-        if tree is not None:
-            prompt += f"\n\n{EDIT_FORMAT}"
-        if retry_note:
-            prompt += f"\n\n{retry_note}"
-        if history:
-            prompt += f"\n\nPREVIOUS ATTEMPT FAILED. Verbatim failure output:\n{history[-1]}"
-        if escalation_suffix:
-            prompt += escalation_suffix
+        retry = (f"\n\n{retry_note}" if retry_note else "") + (
+            f"\n\nPREVIOUS ATTEMPT FAILED. Verbatim failure output:\n{history[-1]}"
+            if history else "")
+        touches: FileSet | None = None
+        context: FileSet | None = None
         if tree is not None:
             touched = parse_task_touches(task)
             bodies, omitted = read_touches_files(
@@ -1514,13 +1625,7 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                 ))
                 for rel, text in bodies
             ]
-            prompt += fit_files_block_to_budget(
-                system=system,
-                base_prompt=prompt,
-                bodies=bodies,
-                omitted=omitted,
-                ep=ep,
-            )
+            touches = (bodies, omitted)
             skip = {_norm_rel(t) for t in touched}
             ctx_paths = parse_plan_context_paths(plan, exclude=touched) + [
                 _norm_rel(c.path) for c in changes
@@ -1537,24 +1642,25 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                 ), PER_FILE_INJECT_CHARS))
                 for rel, text in ctx_bodies
             ]
-            prompt += fit_files_block_to_budget(
-                system=system,
-                base_prompt=prompt,
-                bodies=ctx_bodies,
-                omitted=ctx_omitted,
-                ep=ep,
-                header=CONTEXT_INJECT_HEADER,
-            )
+            context = (ctx_bodies, ctx_omitted)
+        reply = reply_reserve(ep, EXECUTOR_MAX_TOKENS)
+        prompt, trimmed = assemble_executor_prompt(
+            system=system, plan=plan, task=task, step=step, ep=ep, reserve=reply,
+            edit_format=tree is not None, retry=retry, escalation=escalation_suffix,
+            touches=touches, context=context,
+        )
+        if trimmed:
+            print(f"[budget] {ep.name}: trimmed {'; '.join(trimmed)}", file=sys.stderr)
 
         # Budget gate: refuse dispatch rather than truncate when the prompt already
         # exceeds this endpoint's serving ceiling — a decomposition error, not
         # something a retry fixes. The handoff directive is measured here too: it is
         # appended below, and sizing the check without it let a prompt that "fits"
         # dispatch over the ceiling this module promises never to exceed.
-        pressure = budget_pressure(system + prompt, ep)
+        pressure = budget_pressure(system + prompt, ep, reserve=reply)
         directive = (handoff_directive(pressure)
                      if pressure is not None and pressure >= HANDOFF_THRESHOLD else "")
-        ok, budget_msg = check_budget(system + prompt + directive, ep)
+        ok, budget_msg = check_budget(system + prompt + directive, ep, reserve=reply)
         if not ok:
             print(f"[budget] rejected: {budget_msg}", file=sys.stderr)
             return {"task": task, "status": "failed-budget", "attempts": attempt,
@@ -1572,10 +1678,22 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
             chat_kw["timeout"] = call_timeout(ep, deadline)
         if chats is not None:
             chats[ep.name] = chats.get(ep.name, 0) + 1
+        meta = ("trimmed: " + ", ".join(trimmed)) if trimmed else ""
         try:
             out = ep.chat([{"role": "system", "content": system},
-                           {"role": "user", "content": prompt}], max_tokens=8192, **chat_kw)
+                           {"role": "user", "content": prompt}],
+                          max_tokens=EXECUTOR_MAX_TOKENS, **chat_kw)
+        except RequestOverBudget as exc:
+            if chats is not None:
+                chats[ep.name] -= 1  # never sent: not an attempt on this endpoint
+            print(f"[budget] rejected: {exc}", file=sys.stderr)
+            return {"task": task, "status": "failed-budget", "attempts": attempt,
+                    "message": str(exc)}
         except requests.exceptions.RequestException as exc:
+            if transcript_root is not None:
+                archive_transcript(transcript_root, task_id=tid, attempt=attempt,
+                                   ep_name=ep.name, out="",
+                                   call=format_call(getattr(ep, "last_call", None)), note=meta)
             print(f"[exec] {ep.name}: request failed, moving on: {exc}", file=sys.stderr)
             history.append(f"TRANSPORT: {ep.name}: {str(exc)[:300]}")
             end_status = "failed-transport"
@@ -1595,7 +1713,8 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
         # relay_text(out) (the extracted footer, or a capped fallback) below.
         if transcript_root is not None:
             archive_transcript(transcript_root, task_id=tid, attempt=attempt,
-                               ep_name=ep.name, out=out)
+                               ep_name=ep.name, out=out,
+                               call=format_call(getattr(ep, "last_call", None)), note=meta)
 
         # A handoff is a planned outcome, not a malformed result — check for it
         # before the footer gate, which a handoff deliberately does not satisfy.
@@ -2231,7 +2350,8 @@ def main() -> None:
         before = snapshot_changes(root)
         try:
             plan = make_plan(args.goal, context, fleet)
-        except (requests.exceptions.RequestException, EmptyAssistantText) as exc:
+        except (requests.exceptions.RequestException, EmptyAssistantText,
+                RequestOverBudget) as exc:
             sys.exit(f"planner call failed: {exc}")
         guard(PLANNER, before)
     log_event(events, "role-transition", role_from="planner", role_to="executor",
@@ -2432,7 +2552,8 @@ def main() -> None:
         try:
             verdict = review(args.goal or "(plan file)", plan, results, fleet,
                             root=root, base=run_base)
-        except (requests.exceptions.RequestException, EmptyAssistantText) as exc:
+        except (requests.exceptions.RequestException, EmptyAssistantText,
+                RequestOverBudget) as exc:
             # The executor work is done and must still be reported: a slow or
             # failing critic is not a reason to lose the run payload.
             verdict = f"critic skipped: the critic call failed ({str(exc)[:200]})"
