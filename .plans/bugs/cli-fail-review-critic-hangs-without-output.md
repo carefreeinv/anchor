@@ -53,3 +53,12 @@ and keeps the verdicts already received.
 
 ## Handoff
 handed to /review 2026-12-06
+
+## Review notes
+Needs Work — /review 2026-12-06 (fresh-context critic: REVISE; operator chose Needs Work).
+
+- **Required:** the default critic budget (`ANCHOR_CRITIC_BUDGET_SECONDS`, 600 s) is longer than the 580 s harness kill in the 2026-11-27 incident, so that run would still die with no `critic_stopped` result. Set the default well under it (e.g. 420 s), or show by test that the stop lands before a 580 s outer timeout.
+- **Required:** after a stop, the kept pass-1 verdict (e.g. ACCEPT) becomes the final verdict even when the stopped pass's `partial_notes` flagged a defect. Cap a stopped review at the more cautious verdict, or mark it unconfirmed so `anchor review` treats it like REVISE for `--force-approve`.
+- Minor: a truncation retry (`CRITIC_TRUNC_RETRIES`) after the slice loop is not reflected in `critic_stopped` (reported as the last slice).
+- Minor: add a test where the budget expires *between* slices (the cross-call arithmetic), and one where `deadline <= 0` before a call.
+- Branch: `feature/critic-wait-bounded`; it also delivers `cli-fail-review-linear-plans-backend` (left in review-needed/), so re-review both together.
