@@ -5,7 +5,7 @@ sidebar_label: Fleet workers
 
 # Multi-agent fleet workers
 
-Configure several agents—with **different model capabilities**—to watch a project’s **`.plans/`** tree and pull only the plans they are fit to complete (and whose **Depends on** are met). This is the headless companion to interactive [**`/work`**](/skills/work): same selection rules — lane, then **`Priority`** (`P1`>`P2`>`P3`, default `P2`) then `Value`, then model-fit and dependencies; no central assigner; no daemon baked into `/work` itself.
+Configure several agents—with **different model capabilities**—to watch a project’s **`.plans/`** tree and pull only the plans they are fit to complete (and whose **Depends on** are met). This is the headless companion to interactive [**`/work`**](/skills/work): same selection rules — lane, then **`Priority`** (`P1` … `P100`, lower number first, default `P2`) then `Value`, then model-fit and dependencies; no central assigner; no daemon baked into `/work` itself.
 
 **Operator shortcut:** `anchor fleet-watch --project <root> --status` inspects the tree; `--emit systemd --worker …` prints units; `--install-user` writes them after a TTY confirm. In a coding agent, [**`/fleet-watch`**](/skills/fleet-watch) is the same flow.
 
@@ -41,7 +41,7 @@ flowchart TB
 
    ```markdown
    - **Value:** medium
-   - **Priority:** P2            # P1 > P2 > P3; default P2; orders within a lane
+   - **Priority:** P2            # P1 … P100, lower first; default P2; orders within a lane
    - **Preferred models:** mid, Grok 4.5, Qwen3 32B
    - **Depends on:** other-slug   # or `none` after checking existing plans
    ```

@@ -11,7 +11,7 @@
      · completed/ = done. -->
 
 - **Value:** high | medium | low          <!-- features only; omit for bugs -->
-- **Priority:** P1 | P2 | P3               <!-- P1 > P2 > P3; default P2 if omitted; orders within a lane -->
+- **Priority:** P1 | P2 | P3 … P100        <!-- lower number first; default P2 if omitted; orders within a lane -->
 - **Slug:** <filename without .md and without .local>
 - **Preferred models:** <names and/or tiers and optional specialty profile tags (`coding-agent`, `terminal-agent`, `critic`, `planner`, `general-chat`, `multimodal`, `swarm-local`) — who should execute this plan; e.g. `mid, coding-agent` or `coding-agent, Claude Sonnet 5`>
 - **Assignee:** ai                          <!-- optional; default ai. A person's name/username/email (or `human`) marks a plan agents must NOT auto-claim — a human completes it; agents may still edit its body for status/comments and commit that -->

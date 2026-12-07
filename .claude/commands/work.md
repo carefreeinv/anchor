@@ -153,8 +153,8 @@ Bare `/work` picks from **ready lanes only** (`bugs/`, `features/`). It never
 scans `in-progress/` to resume or reclaim — resume is an explicit named target.
 
 1. All of `.plans/bugs/*.md` before any feature.
-2. Within each lane, order by header `Priority: P1 | P2 | P3` (default **P2** if
-   absent): P1 → P2 → P3; then `Value: high | medium | low` (default **medium**):
+2. Within each lane, order by header `Priority: P1` … `P100` (default **P2** if
+   absent), lower number first (P5 before P16); then `Value: high | medium | low` (default **medium**):
    high → medium → low; then oldest first (mtime), ties by filename.
 3. Among ready plans, keep only **model-fit** plans (next section) — unless
    `--no-fit-check` is set.

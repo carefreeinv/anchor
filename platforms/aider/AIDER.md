@@ -34,7 +34,7 @@ starting with `/`) as an instruction to follow this procedure yourself, using
 your shell/file tools:
 
 1. **Pick a plan.** No slug given → look under `.plans/bugs/` first, then
-   `.plans/features/`; pick the first by `Priority` (P1 → P2 → P3, default P2),
+   `.plans/features/`; pick the first by `Priority` (P1 … P100, lower number first, default P2),
    then `Value` (high → medium → low, default medium), then oldest file. A slug
    given → find `<slug>.md` or `<slug>.local.md` under those two lanes.
 2. **Check dependencies.** Skip (report why) if the plan's `Depends on:` names a
