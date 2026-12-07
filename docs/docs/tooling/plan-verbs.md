@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ e100c81184fac81feff42adf0dddd525169d5ddd -->
+<!-- synced-from: anchor/cli.md @ cea04ee82deb7c3edcf76bb050c4c30af18fbebd -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -163,6 +163,7 @@ that answer, so the CLI has none that tries.
 | Part | Kind | Why |
 |------|------|-----|
 | `--list`: ready plans with your fit and deps | deterministic | `plan_select.inventory` |
+| `--next`: the plan a bare `anchor work` with the same flags would claim (same executor probe and picker; claims nothing), its `next.command`, and `next.cannot_delegate` when no model can run it | deterministic | `work_once.bare_candidates` |
 | claim (bare pick or named slug) | deterministic | `work_once.pick_claim_one`: the same pick, skip and lease rules as `work_once.py` |
 | `--heartbeat`, `--finish` (→ `review-needed/`), `--return` | deterministic | `plan_lease`; only the lease holder may move its plan |
 | carry out the plan's Steps | **model** | bare `anchor work` (or named slug) hands the plan to `orchestrate.py`; `--no-run` claims only |
@@ -349,8 +350,8 @@ options:
 
 ```text
 usage: anchor work [-h] [--root ROOT] [--json] [--non-interactive] [--list]
-                   [--agent-id AGENT_ID] [--tier TIER] [--model MODEL]
-                   [--effort EFFORT] [--endpoint ENDPOINT]
+                   [--next] [--agent-id AGENT_ID] [--tier TIER]
+                   [--model MODEL] [--effort EFFORT] [--endpoint ENDPOINT]
                    [--registry REGISTRY] [--no-fit-check] [--run] [--no-run]
                    [--no-finish] [--no-commit] [--no-resume] [--fresh-steps]
                    [--heartbeat SLUG] [--finish SLUG] [--return SLUG]
@@ -366,6 +367,9 @@ options:
   --non-interactive    never prompt; JSON output; stop with exit 3 where an
                        answer is needed
   --list               ready plans with your fit; claim nothing
+  --next               the plan a bare `anchor work` with these flags would
+                       claim, and the command; claims nothing (probes the
+                       fleet like a run)
   --agent-id AGENT_ID  lease identity (default: anchor-$USER)
   --tier TIER          your fit tier: small|mid|reasoner|frontier
   --model MODEL        your model name, for Preferred-models matching

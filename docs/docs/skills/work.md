@@ -124,6 +124,18 @@ Plan headers SHOULD include **Preferred models** (tiers `small | mid | reasoner 
 
 A plan may end with a [`## Change map`](/tooling/scripts) block naming the files and symbols to change. The CLI uses it when present and works a plan without it as usual. When you are in a Claude Code or Grok Build session, `/work` first offers to add a missing block, once, before working the plan. It edits the plan only on a clear yes, lists the files and symbols it has read and the new files the steps create, and checks the block with `plan_changes.py` (in a project scaffolded without fleet tooling it says the block was not checked). If the block cannot be made to pass, it leaves it out and works the plan. Unattended runs, `--list` and `--batch` never ask.
 
+## Before a run
+
+`/work` takes the plan from the CLI, never from its own pick. `anchor work --next --json` reports `result.next`: the plan a bare `anchor work` with the same flags would claim, chosen by the same executor probe and picker as the claim. With no `--tier`, fit is judged at the tier of the best executor the machine can reach. Before it runs anything, the session says in one line which plan that is and the exact command (`next.command`, for example `anchor work fix-login`), then runs that command. When nothing fits, `next.slug` is `null` and the session stops. When no model can run the plan, `next.cannot_delegate` says why and `next.command` is the `--no-run` claim.
+
+**Stale-plan check.** Before claiming, an interactive session checks for three signs, and only these:
+
+- the plan's `feature/<slug>` branch is already on `dev`;
+- its change map names a file or symbol that no longer exists;
+- a path in its Steps `Touches` column is gone and no step creates it.
+
+With no sign it runs the plan without comment. With one, it names the sign and asks once whether to work the plan anyway, park it in `ambiguous/` with that note, or leave it where it is. It never moves the plan to `completed/` and never edits its Goal or Steps.
+
 ## Lifecycle
 
 ```mermaid

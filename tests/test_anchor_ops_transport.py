@@ -30,6 +30,7 @@ def _params(name: str, root: Path):
         "plans.list": ops.PlansListParams(root=r),
         "plans.board": ops.PlansBoardParams(root=r, as_json=True),
         "work.list": ops.WorkListParams(root=r, tier="mid"),
+        "work.next": ops.WorkListParams(root=r, tier="mid"),
         "work.claim": ops.WorkClaimParams(root=r, slug="f1", no_fit_check=True),
         "work.heartbeat": ops.WorkSlugParams(root=r, slug="missing"),
         "work.finish": ops.WorkSlugParams(root=r, slug="missing"),

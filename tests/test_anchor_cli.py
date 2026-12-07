@@ -540,6 +540,68 @@ def test_no_fit_check_or_explicit_tier_still_claims_a_mid_plan(project, monkeypa
     assert "worker_tier" not in doc["result"]
 
 
+def _list_next(project, argv=()):
+    code, doc = cli(["work", "--next", "--root", str(project), "--agent-id", "a1", *argv])
+    assert code == (1 if doc["result"]["next"]["slug"] is None else 0), doc
+    return doc["result"]["next"]
+
+
+def test_work_next_names_what_a_small_fleet_run_claims(project, monkeypatch):
+    _plan_with_preferred(project, "bugs", "needs-mid", "mid", priority="P1")
+    _plan_with_preferred(project, "features", "tiny", "small", priority="P3")
+    monkeypatch.setattr(anchor_cli, "executor_blocker",
+                        lambda **_kw: anchor_cli.ExecutorCheck(fit_tier="small"))
+    nxt = _list_next(project)
+    assert nxt["slug"] == "tiny" and nxt["worker_tier"] == "small"
+    assert nxt["command"] == "anchor work tiny"
+    assert (project / ".plans" / "features" / "tiny.md").is_file()  # nothing claimed
+    code, doc = _small_fleet_run(project, monkeypatch)
+    assert doc["result"]["plan"] == "review-needed/tiny.md"
+
+
+def test_work_next_keeps_the_callers_flags(project, monkeypatch):
+    _plan_with_preferred(project, "bugs", "needs-mid", "mid")
+    monkeypatch.setattr(anchor_cli, "executor_blocker",
+                        lambda **_kw: anchor_cli.ExecutorCheck(fit_tier="small"))
+    nxt = _list_next(project, ["--tier", "mid", "--model", "Some Model"])
+    assert nxt["slug"] == "needs-mid" and nxt["worker_tier"] == "mid"
+    assert nxt["command"] == "anchor work needs-mid --tier mid --model 'Some Model'"
+    assert _list_next(project, ["--no-fit-check"])["command"] == (
+        "anchor work needs-mid --no-fit-check")
+
+
+def test_work_next_without_an_executor_names_the_no_run_claim(project, monkeypatch):
+    write(project, "bugs", "b1")
+    monkeypatch.setattr(anchor_cli, "executor_blocker",
+                        lambda **_kw: anchor_cli.ExecutorCheck(blocker="no reachable executor"))
+    nxt = _list_next(project, ["--tier", "mid"])
+    assert nxt["cannot_delegate"] == "no reachable executor"
+    assert nxt["command"] == "anchor work --no-run b1 --tier mid"
+
+
+def test_work_next_is_empty_when_nothing_fits(project, monkeypatch):
+    _plan_with_preferred(project, "bugs", "needs-mid", "mid")
+    monkeypatch.setattr(anchor_cli, "executor_blocker",
+                        lambda **_kw: anchor_cli.ExecutorCheck(fit_tier="small"))
+    nxt = _list_next(project)
+    assert nxt["slug"] is None and nxt["command"] is None
+
+
+def test_work_next_text_line(project):
+    write(project, "bugs", "b1")
+    code, text = cli(["work", "--next", "--root", str(project), "--tier", "mid"],
+                     interactive=True)
+    assert "next: anchor work b1 --tier mid" in text
+
+
+def test_list_does_not_probe_the_fleet(project, monkeypatch):
+    write(project, "bugs", "b1")
+    monkeypatch.setattr(anchor_cli, "executor_blocker",
+                        lambda **kw: pytest.fail("--list must stay off the network"))
+    code, doc = cli(["work", "--list", "--root", str(project)])
+    assert code == 0 and "next" not in doc["result"]
+
+
 def test_work_run_forwards_endpoint_interactive(project, monkeypatch, tmp_path):
     import work_once
 

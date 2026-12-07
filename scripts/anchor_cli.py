@@ -180,6 +180,13 @@ def _render_text(res: Result, out: TextIO) -> None:
     for key, value in res.data.items():
         if key in skip:
             continue
+        if key == "next" and isinstance(value, dict):
+            # `anchor work --next`: the one plan a bare run would claim.
+            line = value.get("command") or "nothing a bare run would claim"
+            if value.get("cannot_delegate"):
+                line += f" (cannot delegate: {value['cannot_delegate']})"
+            print(f"next: {line}", file=out)
+            continue
         if isinstance(value, list):
             print(f"{key}:", file=out)
             for item in value:
@@ -424,6 +431,9 @@ def build_parser() -> argparse.ArgumentParser:
     _common(p)
     p.add_argument("slug", nargs="?", help="claim this plan (default: highest-priority fit)")
     p.add_argument("--list", action="store_true", help="ready plans with your fit; claim nothing")
+    p.add_argument("--next", action="store_true", dest="preview_next",
+                   help="the plan a bare `anchor work` with these flags would claim, and the "
+                        "command; claims nothing (probes the fleet like a run)")
     p.add_argument("--agent-id", help="lease identity (default: anchor-$USER)")
     p.add_argument("--tier", help="your fit tier: small|mid|reasoner|frontier")
     p.add_argument("--model", help="your model name, for Preferred-models matching")
@@ -605,6 +615,8 @@ def _cli_action(args: argparse.Namespace) -> str:
     if verb == "work":
         if getattr(args, "list", False):
             return "list"
+        if getattr(args, "preview_next", False):
+            return "next"
         if getattr(args, "heartbeat", None):
             return "heartbeat"
         if getattr(args, "finish", None):
@@ -694,6 +706,9 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
                       endpoint=args.endpoint, registry=args.registry)
         if args.list:
             return run("work.list", WorkListParams(root=args.root, **worker), answers, ctx)
+        if args.preview_next:
+            return run("work.next", WorkListParams(
+                root=args.root, no_fit_check=args.no_fit_check, **worker), answers, ctx)
         if args.heartbeat:
             return run("work.heartbeat", WorkSlugParams(root=args.root, slug=args.heartbeat), answers, ctx)
         if args.finish:
