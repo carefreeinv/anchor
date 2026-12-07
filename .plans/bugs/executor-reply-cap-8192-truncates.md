@@ -52,3 +52,11 @@ Consumer run, 2026-12-06, `anchor work roof-target-generator --endpoint nemotron
 
 ## Handoff
 handed to /review 2026-12-06
+
+## Review notes
+Needs Work — /review 2026-12-06 (fresh-context critic: REVISE; operator chose Needs Work).
+
+- **Required:** when the first budget already equals the endpoint's `max_context` ceiling, `more_room(ep, n) == n` and the retry resends the identical request, breaking the Constraint "do not resend the same request". When there is no more room, fail the step as `failed-truncated` at once; add a test for an endpoint with `max_context: 16384`.
+- Consider: `executor_max_tokens` / `more_room` cap at the whole `max_context`, not `max_context` minus prompt tokens (mirrors the existing clamp in `Endpoint.chat`), so a small-context local endpoint can be asked for no room for the prompt.
+- Minor: truncation of an empty reply is detected by matching `'length'` in the `EmptyAssistantText` message; carry `finish_reason` on the exception (or set `last_finish_reason` before raising) instead.
+- Nit: three blank lines before `git_head` in `scripts/orchestrate.py`.
