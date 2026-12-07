@@ -23,7 +23,9 @@ model-agnostic. Supported quirk keys (set per endpoint in endpoints.yaml):
                                 (RequestOverBudget). A remote endpoint that
                                 declares none gets DEFAULT_REMOTE_MAX_CONTEXT
   min_completion_tokens: <n>    floor for max_tokens (thinking locals often burn
-                                a small budget on reasoning and leave content="")
+                                a small budget on reasoning and leave content="");
+                                keep it well below max_context, or every request
+                                that needs the floor is refused
   stream: true                  stream the reply (server-sent events), so a long
                                 generation keeps the connection busy instead of
                                 sitting silent until the read timeout; the
@@ -829,9 +831,15 @@ class Endpoint:
             if room < min(max_tokens, max(MIN_REPLY_TOKENS, int(floor or 0))):
                 call["outcome"] = "failed-budget"
                 self._record(call)
+                cause = ""
+                if floor and int(floor) >= limit:
+                    # No prompt can fit: name the row's misconfiguration, not the prompt.
+                    cause = (f"; min_completion_tokens ({int(floor)}) is not below the "
+                             f"request limit ({limit}) — lower it or declare max_context")
                 raise RequestOverBudget(
                     f"failed-budget: {self.name}: prompt ~{prompt_tokens} tokens leaves "
-                    f"{max(room, 0)} of the {limit}-token limit for the reply; not sent")
+                    f"{max(room, 0)} of the {limit}-token limit for the reply; not sent"
+                    f"{cause}")
             max_tokens = room
             call["max_tokens"] = max_tokens
             call["reply_cut"] = True

@@ -174,6 +174,14 @@ def test_an_oversize_request_is_refused_and_never_sent(mock_post, request_log):
 
 
 @patch("anchor_client.requests.post")
+def test_a_floor_at_the_limit_names_the_misconfiguration(mock_post):
+    ep = remote(min_completion_tokens=DEFAULT_REMOTE_MAX_CONTEXT)
+    with pytest.raises(RequestOverBudget, match="min_completion_tokens .* is not below"):
+        ep.chat([{"role": "user", "content": "hi"}])
+    mock_post.assert_not_called()
+
+
+@patch("anchor_client.requests.post")
 def test_the_reply_is_cut_to_the_room_the_prompt_leaves(mock_post):
     mock_post.return_value = ok_response()
     msgs = [{"role": "user", "content": "x" * 4000}]

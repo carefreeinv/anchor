@@ -2350,7 +2350,8 @@ def main() -> None:
         before = snapshot_changes(root)
         try:
             plan = make_plan(args.goal, context, fleet)
-        except (requests.exceptions.RequestException, EmptyAssistantText) as exc:
+        except (requests.exceptions.RequestException, EmptyAssistantText,
+                RequestOverBudget) as exc:
             sys.exit(f"planner call failed: {exc}")
         guard(PLANNER, before)
     log_event(events, "role-transition", role_from="planner", role_to="executor",
@@ -2551,7 +2552,8 @@ def main() -> None:
         try:
             verdict = review(args.goal or "(plan file)", plan, results, fleet,
                             root=root, base=run_base)
-        except (requests.exceptions.RequestException, EmptyAssistantText) as exc:
+        except (requests.exceptions.RequestException, EmptyAssistantText,
+                RequestOverBudget) as exc:
             # The executor work is done and must still be reported: a slow or
             # failing critic is not a reason to lose the run payload.
             verdict = f"critic skipped: the critic call failed ({str(exc)[:200]})"

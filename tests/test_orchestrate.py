@@ -2875,12 +2875,19 @@ def test_a_human_report_moves_the_step_to_the_next_endpoint(git_repo, tmp_path, 
     assert [r["status"] for r in run["results"]] == ["unverified", "ok"]
 
 
-def test_a_failing_critic_call_keeps_the_run_report(git_repo, tmp_path, monkeypatch):
+def _call_failures():
     import requests
+    from anchor_client import RequestOverBudget
 
+    return [requests.exceptions.ReadTimeout("timed out"),
+            RequestOverBudget("prompt over the request limit")]
+
+
+@pytest.mark.parametrize("failure", _call_failures(), ids=["timeout", "over-budget"])
+def test_a_failing_critic_call_keeps_the_run_report(git_repo, tmp_path, monkeypatch, failure):
     class SlowCritic(NamedEndpoint):
         def chat(self, messages, **kwargs):
-            raise requests.exceptions.ReadTimeout("critic timed out")
+            raise failure
 
     a = NamedEndpoint("ep-a", [
         _writes(git_repo, "a.txt", "a\n"), _writes(git_repo, "b.txt", "good\n"),
@@ -2926,13 +2933,13 @@ def test_fresh_steps_gives_every_endpoint_new_attempts(git_repo, tmp_path, monke
     assert not run["results"][0].get("resumed")
 
 
-def test_a_failing_planner_call_exits_with_a_message(git_repo, monkeypatch):
+@pytest.mark.parametrize("failure", _call_failures(), ids=["timeout", "over-budget"])
+def test_a_failing_planner_call_exits_with_a_message(git_repo, monkeypatch, failure):
     import orchestrate
-    import requests
 
     class Down(NamedEndpoint):
         def chat(self, messages, **kwargs):
-            raise requests.exceptions.ReadTimeout("planner timed out")
+            raise failure
 
     fleet = RosterFleet(planner=Down("planner", []), executors=[], critic=Down("c", []))
     _run_main(monkeypatch, git_repo, fleet)

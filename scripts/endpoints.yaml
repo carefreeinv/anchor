@@ -28,6 +28,8 @@
 #   stream: true                     stream replies, so a long generation is not
 #                                    silent until the read timeout
 #   min_completion_tokens: <n>       floor for max_tokens (thinking locals / Ollama)
+#                                    keep it well below max_context (or the 32,768
+#                                    remote default), or every request is refused
 #   openai_think: true|false         Ollama opt-in only; 400 → drop + cache skip
 #   timeout: <seconds>               default HTTP timeout for chat POST when the
 #                                    caller omits timeout= (otherwise 600). Health
