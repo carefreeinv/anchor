@@ -35,6 +35,7 @@ from anchor_ops import (
     DraftCreateParams,
     DraftListParams,
     DraftPromoteParams,
+    ExecutorCheck,
     FleetWatchParams,
     Mode,
     ModelsListParams,
@@ -250,6 +251,49 @@ def _chat_bounded(ep, msgs, *, wall: float, **kw) -> str:
 
 # Reasoning effort asked of the fleet for judgment steps (per-effort priority lists).
 JUDGMENT_EFFORT = {"critic": "high", "planner": "high"}
+
+
+def executor_blocker(
+    *,
+    registry: str | None,
+    endpoint: str | None,
+    effort: str | None,
+    overlay_root: str | Path | None,
+) -> ExecutorCheck:
+    """What ``anchor work --run`` can reach right now, checked before any claim.
+
+    Loads the fleet as ``orchestrate.py`` does and asks for healthy executors
+    (connect probes of a few seconds each, NVIDIA Build fallback included). No
+    executor → ``blocker`` says why; else ``fit_tier`` is the best of them, so a
+    fleet of small models is never handed a mid plan.
+    """
+    try:
+        import anchor_client
+    except ImportError as exc:
+        return ExecutorCheck(blocker=f"running a model needs the {exc.name!r} package")
+    from plan_select import FIT_RANK, REGISTRY_TIER_TO_FIT
+
+    reg = Path(registry) if registry else anchor_client.DEFAULT_REGISTRY
+    if not reg.is_file():
+        return ExecutorCheck(blocker=f"no endpoint registry at {reg}")
+    bound = Path(overlay_root) if overlay_root is not None else (
+        plan_store.discover_project_root(Path.cwd()) or Path.cwd())
+    try:
+        fleet = anchor_client.Fleet(reg, overlay_root=bound)
+    except Exception as exc:
+        return ExecutorCheck(blocker=f"cannot load {reg}: {exc}")
+    if endpoint:
+        try:
+            fleet.lookup(endpoint)
+        except LookupError:
+            return ExecutorCheck(blocker=f"no endpoint named {endpoint!r} in {reg}")
+    found = fleet.executor_candidates(effort)
+    if not found:
+        return ExecutorCheck(
+            blocker=f"no reachable executor endpoint in {reg}, and no NVIDIA Build fallback")
+    tiers = [REGISTRY_TIER_TO_FIT.get(ep.tier) for ep in found]
+    best = max((t for t in tiers if t), key=FIT_RANK.__getitem__, default=None)
+    return ExecutorCheck(fit_tier=best)
 
 
 def delegate(
@@ -799,10 +843,13 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
     if args.promote:
         return run("draft.promote", DraftPromoteParams(root=args.root, slug=args.promote, to=args.to), answers, ctx)
     words = _brief_after_delegate(args, tuple(getattr(args, "words", ()) or ()))
-    if args.list or (not words and not getattr(args, "slug", None)):
+    # With no brief, --title (else --goal) names the draft: the skeleton form
+    # `anchor draft --no-delegate --title … --goal …` creates, it does not list.
+    named = args.title or args.goal
+    if args.list or (not words and not named and not getattr(args, "slug", None)):
         return run("draft.list", DraftListParams(root=args.root), answers, ctx)
     brief = " ".join(words)
-    slug = kebab_slug(brief)
+    slug = kebab_slug(brief or named)
     goal = args.goal or (brief if " " in brief or len(words) > 1 else args.goal)
     no_delegate = bool(getattr(args, "no_delegate", False))
     delegate = None if no_delegate else (args.delegate or "auto")
@@ -887,6 +934,10 @@ def main(
     ctx = Ctx(mode=mode, agent_id=agent_id)
     ctx.delegate = lambda endpoint, role, registry, user: delegate(
         mode, endpoint=endpoint, role=role, registry=registry, user=user,
+        overlay_root=getattr(args, "root", None),
+    )
+    ctx.check_executor = lambda p: executor_blocker(
+        registry=p.registry, endpoint=p.endpoint, effort=p.effort,
         overlay_root=getattr(args, "root", None),
     )
     from work_once import run_orchestrate

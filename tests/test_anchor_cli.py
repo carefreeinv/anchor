@@ -11,6 +11,7 @@ import argparse
 import dataclasses
 import io
 import json
+import re
 import subprocess
 import sys
 import time
@@ -382,11 +383,161 @@ def test_work_run_missing_registry_errors(project, tmp_path, monkeypatch):
             "--no-fit-check",
         ],
     )
-    assert code == 2
+    assert code == 4
     assert "registry not found" in (doc.get("error") or "")
+    assert doc["result"]["cannot_delegate"].startswith("registry not found")
     assert not ran
     assert (project / ".plans" / "features" / "f1.md").is_file()
     assert not (project / ".plans" / "in-progress" / "f1.md").exists()
+
+
+def test_work_run_cannot_delegate_before_claiming(project, monkeypatch):
+    """No usable model: a distinct exit 4, said before any claim or lane commit."""
+    import anchor_cli
+    import work_once
+
+    ran: list = []
+    seen: list = []
+    monkeypatch.setattr(work_once, "run_orchestrate", lambda *a, **k: ran.append(True) or 0)
+
+    def blocker(**kw):
+        seen.append(kw)
+        return anchor_cli.ExecutorCheck(
+            blocker="no reachable executor endpoint in r.yaml, and no NVIDIA Build fallback")
+
+    monkeypatch.setattr(anchor_cli, "executor_blocker", blocker)
+    write(project, "bugs", "b1")
+    code, doc = cli(["work", "--root", str(project), "--agent-id", "a1", "--run",
+                     "--endpoint", "e1", "--effort", "low"])
+    assert code == 4
+    assert doc["ok"] is False
+    assert doc["error"].startswith("cannot delegate: no reachable executor")
+    assert "no plan was claimed" in doc["error"]
+    assert doc["pending"] == [{
+        "step": "execute", "needs": "harness",
+        "detail": "no model can run the plan: the calling agent works it itself, "
+                  "or fix the fleet and run `anchor work` again",
+    }]
+    assert seen and seen[0]["endpoint"] == "e1" and seen[0]["effort"] == "low"
+    assert not ran
+    assert (project / ".plans" / "bugs" / "b1.md").is_file()
+    assert not list((project / ".plans" / "in-progress").glob("*.md"))
+    assert not (project / ".plans" / ".leases").exists() or not any(
+        (project / ".plans" / ".leases").iterdir())
+
+
+def test_work_no_run_claims_without_checking_executors(project, monkeypatch):
+    import anchor_cli
+
+    monkeypatch.setattr(anchor_cli, "executor_blocker",
+                        lambda **kw: pytest.fail("--no-run must not probe the fleet"))
+    write(project, "bugs", "b1")
+    code, doc = cli(["work", "--root", str(project), "--agent-id", "a1", "--no-run"])
+    assert code == 0
+    assert doc["result"]["plan"] == "in-progress/b1.md"
+
+
+@pytest.mark.real_executor_check
+def test_executor_blocker_reasons(tmp_path, monkeypatch):
+    import anchor_cli
+
+    monkeypatch.setenv("ANCHOR_PREFER_LOCAL", "1")  # no NVIDIA Build fallback
+    kw = dict(endpoint=None, effort=None, overlay_root=tmp_path)
+    missing = tmp_path / "missing.yaml"
+    assert anchor_cli.executor_blocker(registry=str(missing), **kw).blocker == (
+        f"no endpoint registry at {missing}")
+    reg = tmp_path / "r.yaml"
+    reg.write_text(
+        "endpoints:\n"
+        "  - name: dead\n"
+        "    tier: executor\n"
+        "    base_url: http://127.0.0.1:9/v1\n"
+        "    model: m\n"
+        "roles:\n"
+        "  executor: [executor]\n",
+        encoding="utf-8",
+    )
+    why = anchor_cli.executor_blocker(registry=str(reg), **kw).blocker
+    assert why == f"no reachable executor endpoint in {reg}, and no NVIDIA Build fallback"
+    named = anchor_cli.executor_blocker(registry=str(reg), **{**kw, "endpoint": "nope"}).blocker
+    assert named == f"no endpoint named 'nope' in {reg}"
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("endpoints: [", encoding="utf-8")
+    assert anchor_cli.executor_blocker(registry=str(bad), **kw).blocker.startswith(
+        f"cannot load {bad}")
+
+
+@pytest.mark.real_executor_check
+def test_executor_check_reports_the_best_reachable_fit_tier(tmp_path, monkeypatch):
+    import anchor_client
+
+    class Ep:
+        def __init__(self, tier):
+            self.tier = tier
+
+    class StubFleet:
+        def __init__(self, *_a, **_kw):
+            self.endpoints = []
+
+        def executor_candidates(self, _effort=None):
+            return [Ep("swarm"), Ep("swarm")]
+
+    reg = tmp_path / "r.yaml"
+    reg.write_text("endpoints: []\n", encoding="utf-8")
+    monkeypatch.setattr(anchor_client, "Fleet", StubFleet)
+    check = anchor_cli.executor_blocker(registry=str(reg), endpoint=None, effort=None,
+                                        overlay_root=tmp_path)
+    assert check == anchor_cli.ExecutorCheck(fit_tier="small")
+
+    StubFleet.executor_candidates = lambda self, _e=None: [Ep("swarm"), Ep("reasoner")]
+    check = anchor_cli.executor_blocker(registry=str(reg), endpoint=None, effort=None,
+                                        overlay_root=tmp_path)
+    assert check.fit_tier == "reasoner"
+
+
+def _small_fleet_run(project, monkeypatch, argv=()):
+    import work_once
+
+    monkeypatch.setattr(anchor_cli, "executor_blocker",
+                        lambda **_kw: anchor_cli.ExecutorCheck(fit_tier="small"))
+    monkeypatch.setattr(work_once, "run_orchestrate", lambda *a, **k: 0)
+    monkeypatch.setattr(work_once, "orchestrate_worktree_args", lambda *a, **k: [])
+    return cli(["work", "--root", str(project), "--agent-id", "a1", "--run", *argv])
+
+
+def _plan_with_preferred(project, lane, slug, preferred, priority="P2"):
+    path = write(project, lane, slug, priority=priority)
+    text = path.read_text(encoding="utf-8")
+    path.write_text(re.sub(r"(?m)^- \*\*Preferred models:\*\*.*$",
+                           f"- **Preferred models:** {preferred}", text)
+                    if "Preferred models" in text
+                    else text.replace("\n\n", f"\n- **Preferred models:** {preferred}\n\n", 1),
+                    encoding="utf-8")
+
+
+def test_small_executors_only_never_claim_a_mid_plan(project, monkeypatch):
+    _plan_with_preferred(project, "bugs", "needs-mid", "mid", priority="P1")
+    _plan_with_preferred(project, "features", "tiny", "small", priority="P3")
+    code, doc = _small_fleet_run(project, monkeypatch)
+    assert code == 0, doc
+    assert doc["result"]["worker_tier"] == "small"
+    assert doc["result"]["plan"] == "review-needed/tiny.md"
+    assert (project / ".plans" / "bugs" / "needs-mid.md").is_file()
+
+
+def test_small_executors_only_and_only_mid_plans_say_why(project, monkeypatch):
+    _plan_with_preferred(project, "bugs", "needs-mid", "mid")
+    code, doc = _small_fleet_run(project, monkeypatch)
+    assert code == 1
+    assert any("best executor this machine can reach is small" in n for n in doc["notes"])
+    assert (project / ".plans" / "bugs" / "needs-mid.md").is_file()
+
+
+def test_no_fit_check_or_explicit_tier_still_claims_a_mid_plan(project, monkeypatch):
+    _plan_with_preferred(project, "bugs", "needs-mid", "mid")
+    code, doc = _small_fleet_run(project, monkeypatch, ["--no-fit-check"])
+    assert code == 0 and doc["result"]["plan"] == "review-needed/needs-mid.md"
+    assert "worker_tier" not in doc["result"]
 
 
 def test_work_run_forwards_endpoint_interactive(project, monkeypatch, tmp_path):
@@ -864,6 +1015,55 @@ def test_review_defer_moves_to_blocked(project):
     assert code == 0 and doc["result"]["moved_to"] == "blocked/r1.md"
 
 
+def _bytes(project, rel):
+    return (project / ".plans" / rel).read_bytes()
+
+
+def test_review_needs_work_into_an_occupied_lane_changes_nothing(project):
+    write(project, "review-needed", "r1")
+    write(project, "features", "r1")
+    src, dest = _bytes(project, "review-needed/r1.md"), _bytes(project, "features/r1.md")
+
+    code, doc = cli(["review", "r1", "--no-delegate", "--needs-work", "--to", "features",
+                     "--notes", "fix it", "--root", str(project), "--json"])
+
+    assert code == 2
+    assert "features/r1.md" in doc["error"] and "review-needed/r1.md" in doc["error"]
+    assert _bytes(project, "review-needed/r1.md") == src
+    assert _bytes(project, "features/r1.md") == dest
+
+
+def test_review_defer_into_an_occupied_blocked_changes_nothing(project):
+    write(project, "review-needed", "r1")
+    write(project, "blocked", "r1")
+    src, dest = _bytes(project, "review-needed/r1.md"), _bytes(project, "blocked/r1.md")
+
+    code, doc = cli(["review", "r1", "--no-delegate", "--defer", "--notes", "waiting",
+                     "--root", str(project), "--json"])
+
+    assert code == 2
+    assert "blocked/r1.md" in doc["error"] and "review-needed/r1.md" in doc["error"]
+    assert _bytes(project, "review-needed/r1.md") == src
+    assert _bytes(project, "blocked/r1.md") == dest
+
+
+def test_review_needs_work_move_failure_restores_the_plan(project, monkeypatch):
+    import plan_store
+
+    write(project, "review-needed", "r1")
+    src = _bytes(project, "review-needed/r1.md")
+
+    def boom(*_a, **_k):
+        raise plan_store.PlanMoveError("could not move: disk on fire")
+
+    monkeypatch.setattr(plan_store, "move", boom)
+    code, doc = cli(["review", "r1", "--no-delegate", "--needs-work", "--to", "bugs",
+                     "--notes", "fix it", "--root", str(project), "--json"])
+
+    assert code == 2 and "disk on fire" in doc["error"]
+    assert _bytes(project, "review-needed/r1.md") == src
+
+
 def test_review_approve_without_branch_archives(project):
     write(project, "review-needed", "r1")
     code, doc = cli(["review", "r1", "--no-delegate", "--root", str(project), "--json"],
@@ -979,6 +1179,27 @@ def test_draft_scaffolds_and_hands_prose_back(project):
         p["detail"] == "Run `anchor draft --promote new-thing` to promote new-thing."
         for p in doc["pending"]
     )
+
+
+def test_draft_title_and_goal_without_a_brief_creates_the_skeleton(project):
+    """The skeleton form /draft documents: --title and --goal, no positional brief."""
+    code, doc = cli([
+        "draft", "--no-delegate", "--root", str(project),
+        "--title", "Bare anchor offers init", "--goal", "Say whether the folder is set up.",
+    ])
+    assert code == 0 and doc["action"] == "create", doc
+    assert doc["result"]["plan"] == "drafts/bare-anchor-offers-init.local.md"
+    text = (project / ".plans" / "drafts" / "bare-anchor-offers-init.local.md").read_text(
+        encoding="utf-8")
+    assert "Bare anchor offers init" in text
+    assert "## Goal\nSay whether the folder is set up." in text
+
+
+def test_draft_goal_alone_creates_and_bare_draft_still_lists(project):
+    code, doc = cli(["draft", "--no-delegate", "--root", str(project), "--goal", "Fix the thing"])
+    assert code == 0 and doc["result"]["plan"] == "drafts/fix-the-thing.local.md"
+    code, doc = cli(["draft", "--root", str(project)])
+    assert code == 0 and doc["action"] == "list"
 
 
 def test_draft_local_and_duplicate(project):
@@ -4025,6 +4246,144 @@ def test_work_run_with_no_worktree_and_nothing_applied_stays_in_progress(project
     assert (project / ".plans" / "in-progress" / "f1.md").is_file()
     assert doc["result"]["work_produced"] is False
     assert "## Run report" not in (project / ".plans" / "in-progress" / "f1.md").read_text()
+
+
+_ZERO_OK_PAYLOAD = {**_SPENT_PAYLOAD, "results": [
+    {**_SPENT_PAYLOAD["results"][1], "task": "write gen | `gen.py` | `python gen.py` | mid"},
+    {**_SPENT_PAYLOAD["results"][2], "task": "write readme | `README.md` | x | mid"},
+    {**_SPENT_PAYLOAD["results"][2], "task": "write tests | `t.py` | x | mid"},
+]}
+
+
+def _repo(path: Path) -> Path:
+    import subprocess
+
+    path.mkdir()
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    (path / "kept.txt").write_text("base\n")
+    subprocess.run(["git", "-C", str(path), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(path), "-c", "user.email=t@t", "-c", "user.name=t",
+         "commit", "-q", "-m", "base"], check=True,
+    )
+    return path
+
+
+def _editing_run(wt: Path, code: int, payload: dict):
+    """A run that edits the worktree (as failed attempts do) and reports *payload*."""
+    def fake(dest, extra, **kw):
+        (wt / "gen.py").write_text("raise SystemExit(1)\n")
+        (wt / "kept.txt").write_text("broken\n")
+        return _spent_run(code, payload)(dest, extra, **kw)
+    return fake
+
+
+def test_a_run_with_no_passing_step_commits_nothing_and_stays_in_progress(
+    project, monkeypatch, tmp_path,
+):
+    """The 2026-12-06 consumer run: step 1 failed its check, steps 2-3 never ran."""
+    import work_once
+
+    wt = _repo(tmp_path / "wt")
+    head = _git(wt, "rev-parse", "HEAD")
+    monkeypatch.setattr(work_once, "run_orchestrate", _editing_run(wt, 5, _ZERO_OK_PAYLOAD))
+    monkeypatch.setattr(
+        work_once, "orchestrate_worktree_args", lambda *a, **k: ["--worktree", str(wt)],
+    )
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 2
+    assert doc["ok"] is False
+    assert doc["error"].startswith("no step passed its check (3 failed or not run)")
+    plan = project / ".plans" / "in-progress" / "f1.md"
+    assert plan.is_file()
+    assert not (project / ".plans" / "review-needed" / "f1.md").exists()
+    assert "## Run report" not in plan.read_text(encoding="utf-8")
+    assert doc["result"].get("flagged") is False
+    # Nothing committed, the worktree is clean, and the edits are kept as a patch.
+    assert _git(wt, "rev-parse", "HEAD") == head
+    assert _git(wt, "status", "--porcelain", "--untracked-files=no") == ""
+    assert not (wt / "gen.py").exists()
+    assert (wt / "kept.txt").read_text() == "base\n"
+    patch = Path(doc["result"]["set_aside"])
+    assert patch == wt / "var" / "work-runs" / "f1.patch"
+    body = patch.read_text(encoding="utf-8")
+    assert "gen.py" in body and "+broken" in body and "work-runs" not in body
+    assert doc["result"]["work_produced"] is True
+    assert "anchor work f1 --fresh-steps" in doc["pending"][0]["detail"]
+    assert (project / ".plans" / "bugs" / "work-incomplete-f1.local.md").is_file()
+    assert not (project / ".plans" / "bugs" / "cli-fail-work-f1.local.md").exists()
+
+
+def test_a_failed_run_on_a_dirty_worktree_leaves_the_edits_alone(
+    project, monkeypatch, tmp_path,
+):
+    import work_once
+
+    wt = _repo(tmp_path / "wt")
+    (wt / "mine.txt").write_text("operator's own file\n")
+    monkeypatch.setattr(work_once, "run_orchestrate", _editing_run(wt, 5, _ZERO_OK_PAYLOAD))
+    monkeypatch.setattr(
+        work_once, "orchestrate_worktree_args", lambda *a, **k: ["--worktree", str(wt)],
+    )
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json"],
+        interactive=True,
+    )
+    assert code == 2
+    assert (wt / "mine.txt").is_file() and (wt / "gen.py").is_file()
+    assert "set_aside" not in doc["result"]
+    assert any("had changes before the run" in n for n in doc["notes"])
+    assert (project / ".plans" / "in-progress" / "f1.md").is_file()
+
+
+def test_one_passing_step_still_parks_flagged(project, monkeypatch, tmp_path):
+    import subprocess
+
+    import commit_prep
+    import work_once
+
+    wt = _repo(tmp_path / "wt")
+
+    def commit_partial(worktree, slug, plan_path, *, no_commit=False):
+        subprocess.run(["git", "-C", str(worktree), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(worktree), "-c", "user.email=t@t", "-c",
+                        "user.name=t", "commit", "-q", "-m", "Partial run: f1"], check=True)
+        return "partial work committed"
+
+    monkeypatch.setattr(commit_prep, "after_partial_run", commit_partial)
+    monkeypatch.setattr(work_once, "run_orchestrate", _editing_run(wt, 5, _SPENT_PAYLOAD))
+    monkeypatch.setattr(
+        work_once, "orchestrate_worktree_args", lambda *a, **k: ["--worktree", str(wt)],
+    )
+    write(project, "features", "f1")
+    code, doc = cli(
+        ["work", "--root", str(project), "--agent-id", "a1", "--run", "--json", "--no-finish"],
+        interactive=True,
+    )
+    assert code == 0, (doc["error"], doc["notes"])
+    assert _git(wt, "log", "-1", "--format=%s") == "Partial run: f1"
+    assert doc["result"]["flagged"] is True
+    assert "set_aside" not in doc["result"]
+
+
+def test_worth_keeping_counts_passing_steps_not_tree_changes():
+    import work_report
+
+    def run(*statuses):
+        return {"results": [{"status": s} for s in statuses]}
+
+    assert work_report.worth_keeping(run("ok", "failed-verify", "not-run"))
+    assert work_report.worth_keeping(run("unverified", "unverified"))
+    assert work_report.worth_keeping(run({"status": "ok"}["status"]))
+    assert not work_report.worth_keeping(run("failed-verify", "not-run", "not-run"))
+    assert not work_report.worth_keeping(run("unverified", "failed-verify"))
+    assert not work_report.worth_keeping(run())
+    assert [i for i, _ in work_report.verified(run("failed", "ok", "unverified"))] == [2]
 
 
 def test_a_clean_run_drops_a_stale_run_report(project, monkeypatch):

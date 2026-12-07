@@ -53,6 +53,25 @@ def applied(payload: dict) -> bool:
                for r in payload.get("results") or [])
 
 
+def verified(payload: dict) -> list[tuple[int, dict]]:
+    """Steps whose check passed (``ok``), in this run or an earlier one."""
+    return [
+        (i, r) for i, r in enumerate(payload.get("results") or [], 1)
+        if r.get("status") == "ok"
+    ]
+
+
+def worth_keeping(payload: dict) -> bool:
+    """True when a spent run's work may be committed and parked for review.
+
+    At least one step passed its check, or every step applied and only its check
+    could not be run. A run with no passing step and a failed or unrun step has
+    nothing to sign off on.
+    """
+    results = payload.get("results") or []
+    return bool(verified(payload)) or (bool(results) and not not_done(payload))
+
+
 def is_flagged(plan_text: str) -> bool:
     """True when ``anchor work`` parked this plan with steps not done."""
     return "\n## Run report\n" in "\n" + plan_text

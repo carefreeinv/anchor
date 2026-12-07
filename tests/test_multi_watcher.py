@@ -84,6 +84,8 @@ WATCHER = textwrap.dedent('''
 
     work_once.run_orchestrate = orchestrate
     anchor_ops._critic = critic
+    # Fake executors: never probe the machine's real fleet (its best tier varies).
+    anchor_cli.executor_blocker = lambda *a, **k: anchor_cli.ExecutorCheck()
     sys.exit(anchor_cli.main(sys.argv[1:]))
 ''')
 

@@ -140,9 +140,9 @@ one writer per clone/worktree.
 Ready lanes only — bare `/work` never scans `in-progress/`.
 
 1. All `bugs/*.md` before any feature
-2. Within each lane by header `Priority: P1 | P2 | P3` (default **P2**), then
+2. Within each lane by header `Priority: P1` … `P100` (default **P2**), then
    `Value: high | medium | low` (default medium), then oldest first (mtime):
-   P1 → P2 → P3, then high → medium → low
+   lower number first (P5 before P16), then high → medium → low
 3. Keep only **model-fit** plans unless `--no-fit-check` or user names a plan
 4. Never `drafts/`, `completed/`, `ambiguous/`, `blocked/`, `review-needed/`,
    **any** `in-progress/`, or this README
@@ -194,7 +194,7 @@ blocker is cleared.
 # Plan: <title>
 
 - **Value:** high | medium | low    # features only; omit for bugs
-- **Priority:** P1 | P2 | P3         # P1 > P2 > P3; default P2; orders within a lane
+- **Priority:** P1 | P2 | P3 … P100  # lower number first; default P2; orders within a lane
 - **Slug:** <filename-without-md>
 - **Preferred models:** <names and/or tiers>
 - **Assignee:** ai                   # optional; default ai. A name/username/email (or `human`) = a person completes it, agents auto-skip claiming

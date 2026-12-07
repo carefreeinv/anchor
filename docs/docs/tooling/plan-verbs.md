@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ d591294c85e8afd6404f33e8ba51b6ad9fc95676 -->
+<!-- synced-from: anchor/cli.md @ fc47e8eff66869458ce9fb502d31e04340bb823b -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -254,7 +254,7 @@ Default argv is pull + work + critic. `--land` / `--promote` / `--release` / `--
 | Prompts | yes, through one prompter | **never**: the prompter raises instead of reading |
 | Output | text (or `--json`) | always JSON |
 | A step that needs an operator | asks it | exit **3**, naming the answer in `pending` |
-| A step that needs a model | `--run` starts orchestrate; `--delegate` runs critic/planner; `--no-run` / `--no-delegate` lists it in `pending` | same: `--run` and `--delegate` start a model; missing registry on `--run` is exit 2 |
+| A step that needs a model | `--run` starts orchestrate; `--delegate` runs critic/planner; `--no-run` / `--no-delegate` lists it in `pending` | same: `--run` and `--delegate` start a model; when `--run` finds no model (no registry, no reachable executor, unknown `--endpoint`) it exits **4** `cannot delegate: …` before claiming, with a `harness` step in `pending` |
 | Merge | only after Approve, through the gate | **never** unless `--approve` (or sibling flags); no decision flag is exit 3 |
 
 Any doubt about the environment resolves to non-interactive. That direction cannot

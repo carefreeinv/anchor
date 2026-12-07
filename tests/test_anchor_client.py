@@ -1111,3 +1111,12 @@ def test_a_connection_error_is_still_retried(mock_post):
     with pytest.raises(requests.exceptions.ConnectionError):
         ac._post_with_retry("http://x/v1/chat/completions", json={}, headers={}, timeout=5)
     assert mock_post.call_count == ac.MAX_RETRIES + 1
+
+
+def test_build_models_are_rated_by_id_and_unknown_ids_are_small_and_unrated():
+    import nvidia_build_probe as nbp
+
+    assert nbp.build_model_tier("nvidia/nemotron-3.5-lightning-30b-a3b") == ("swarm", True)
+    assert nbp.build_model_tier("nvidia/nemotron-3.5-super-vl-120b-a12b") == ("swarm", True)
+    assert nbp.build_model_tier("nvidia/some-future-model") == ("swarm", False)
+    assert nbp.build_model_tier(nbp.DEFAULT_BUILD_MODEL)[1] is True

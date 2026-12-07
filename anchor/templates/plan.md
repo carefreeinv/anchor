@@ -11,7 +11,7 @@
      · completed/ = done. -->
 
 - **Value:** high | medium | low          <!-- features only; omit for bugs -->
-- **Priority:** P1 | P2 | P3               <!-- P1 > P2 > P3; default P2 if omitted; orders within a lane -->
+- **Priority:** P1 | P2 | P3 … P100        <!-- lower number first; default P2 if omitted; orders within a lane -->
 - **Slug:** <filename without .md and without .local>
 - **Preferred models:** <names and/or tiers and optional specialty profile tags (`coding-agent`, `terminal-agent`, `critic`, `planner`, `general-chat`, `multimodal`, `swarm-local`) — who should execute this plan; e.g. `mid, coding-agent` or `coding-agent, Claude Sonnet 5`>
 - **Assignee:** ai                          <!-- optional; default ai. A person's name/username/email (or `human`) marks a plan agents must NOT auto-claim — a human completes it; agents may still edit its body for status/comments and commit that -->
@@ -145,9 +145,9 @@ Use **model names** and/or **tiers** (see `.anchor/ANCHOR.md` routing + `.anchor
 
 | Tier | Typical models | Good for |
 |------|----------------|----------|
-| `small` | Haiku, Qwen3 4–8B, Gemma 3 12B | Boilerplate, renames, formatting, thin docs |
+| `small` | Haiku, Qwen3 4–8B, Gemma 3 12B, Nemotron on NVIDIA Build (rated 2026-12-06) | Boilerplate, renames, formatting, thin docs |
 | `mid` | Sonnet-class, **Grok 4.5** (prefer cheaper), Grok 4.6 @ low/unknown, Qwen3 32B, GPT Terra | Scoped multi-file features, refactors, routine reviews |
-| `reasoner` | Opus-class, Nemotron thinking-on, R1 distill | Architecture, deep single-bug, security-adjacent |
+| `reasoner` | Opus-class, R1 distill | Architecture, deep single-bug, security-adjacent |
 | `frontier` | Fable-class | Multi-hour autonomy, large migrations, multi-service debug |
 
 Examples:

@@ -30,6 +30,28 @@ or `anchor work --list --json`. Success → list/claim/execute/finish/return are
 the CLI** for the rest of the session. Do not re-probe every turn.
 Last-known-good this session wins over re-implementing lane moves in chat.
 
+**Delegate by default.** Once the probe succeeds, a work request runs through
+`anchor work` (`anchor work <slug>` when named): the CLI claims, executes, commits
+and parks. Do not implement the plan in this session, do not judge it first (out
+of date, too hard, poor fit — the CLI applies fit and dependency rules), and do not
+stop to ask between the probe and the run; the one question allowed first is the
+change-map offer in §3, and every answer to it still ends in `anchor work`. Work
+the plan in this session **only** when:
+
+- `anchor work` exits **4** — `cannot delegate: <reason>; no plan was claimed`
+  (no registry, no endpoint, none reachable, unknown `--endpoint`). It answers
+  within seconds, before any claim. Give the reason in one line, claim with
+  `anchor work --no-run <slug>`, then follow §4–§6 here;
+- `anchor` is missing, or the verb fails at runtime (next paragraph);
+- the operator asks for it in this session ("do it here", "don't use the CLI"); or
+- the project is the Anchor checkout itself (`bin/anchor` and
+  `anchor/ANCHOR.md` at its root): Anchor is maintained in-session, and its CLI
+  executor must not read Anchor's own code.
+
+When `anchor work` returns, report its result (lane, a flagged `## Run report`,
+`pending`) and stop. Do not redo or extend the run's work in this session; a
+parked or flagged plan goes to `/review` like any other.
+
 **Runtime failure** of that verb (crash, traceback, unexpected exit 2, empty
 `--run`, hang the operator kills) is **not** idle/usage (empty queue, missing
 slug, holder mismatch — those stay as reported). On a runtime failure: (1) file
@@ -131,8 +153,8 @@ Bare `/work` picks from **ready lanes only** (`bugs/`, `features/`). It never
 scans `in-progress/` to resume or reclaim — resume is an explicit named target.
 
 1. All of `.plans/bugs/*.md` before any feature.
-2. Within each lane, order by header `Priority: P1 | P2 | P3` (default **P2** if
-   absent): P1 → P2 → P3; then `Value: high | medium | low` (default **medium**):
+2. Within each lane, order by header `Priority: P1` … `P100` (default **P2** if
+   absent), lower number first (P5 before P16); then `Value: high | medium | low` (default **medium**):
    high → medium → low; then oldest first (mtime), ties by filename.
 3. Among ready plans, keep only **model-fit** plans (next section) — unless
    `--no-fit-check` is set.
@@ -599,6 +621,10 @@ Ask it **once**, and only when **all** of these hold:
 Unattended / cloud runs skip this question and use the autonomous critic loop
 above. Red gates and no-op plans still do not ask — they stop with a one-line
 note; they do **not** park in `review-needed/` as a fake finish.
+The same holds for an `anchor work` run in which no step passed its check: it
+exits 2, commits nothing, saves its edits as `var/work-runs/<slug>.patch` in
+the worktree and leaves the plan in `in-progress/`. Report it as a failed run
+and offer the `pending` command; do not finish or park the plan by hand.
 
 ```text
 Plan '<slug>' is done and committed on feature/<slug>. What now?
