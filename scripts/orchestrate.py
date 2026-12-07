@@ -1963,19 +1963,81 @@ def executor_try_order(
     return order
 
 
-def review(goal: str, plan: str, results: list[dict], fleet: Fleet) -> str:
+# The diff the critic sees is cut to this many characters (file list kept whole).
+REVIEW_DIFF_CHARS = 24000
+# Anchor's own run bookkeeping (ledgers, transcripts, patches) is not the run's work.
+_REVIEW_EXCLUDE = ":(exclude)var"
+
+
+def _git_out(root: Path | str, *args: str) -> str | None:
+    try:
+        p = subprocess.run(["git", "-C", str(root), *args], capture_output=True,
+                           text=True, errors="replace", timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # `diff --no-index` exits 1 when the files differ; that is its normal answer.
+    return p.stdout if p.returncode in (0, 1) else None
+
+
+def run_changes(root: Path | str, base: str | None) -> tuple[list[str], str]:
+    """Files this run changed since *base*, and their diff (bounded).
+
+    Tracked changes are diffed from the run's starting commit, so work a step
+    committed still counts; untracked new files are diffed as additions.
+    ``([], "")`` outside git or without a base.
+    """
+    if not base:
+        return [], ""
+    names = _git_out(root, "diff", "--name-only", base, "--", ".", _REVIEW_EXCLUDE)
+    untracked = _git_out(root, "ls-files", "--others", "--exclude-standard",
+                         "--", ".", _REVIEW_EXCLUDE)
+    if names is None or untracked is None:
+        return [], ""
+    new = [u.strip() for u in untracked.splitlines() if u.strip()]
+    files = sorted({n.strip() for n in names.splitlines() if n.strip()} | set(new))
+    parts = [_git_out(root, "diff", base, "--", ".", _REVIEW_EXCLUDE) or ""]
+    for rel in new:
+        parts.append(_git_out(root, "diff", "--no-index", "--", "/dev/null", rel) or "")
+    diff = "".join(parts)
+    if len(diff) > REVIEW_DIFF_CHARS:
+        diff = (diff[:REVIEW_DIFF_CHARS]
+                + f"\n[diff truncated: {len(diff) - REVIEW_DIFF_CHARS} more characters; "
+                  "the file list above is complete]\n")
+    return files, diff
+
+
+def review_evidence(root: Path | str | None, base: str | None) -> str:
+    """The CHANGED FILES and DIFF sections of the critic's prompt."""
+    files, diff = run_changes(root, base) if root is not None else ([], "")
+    if not files:
+        return ("CHANGED FILES: none (the run left no file changes in the worktree; "
+                "judge the results on that basis)")
+    listing = "\n".join(f"- {f}" for f in files)
+    return f"CHANGED FILES:\n{listing}\n\nDIFF:\n```diff\n{diff.rstrip()}\n```"
+
+
+def _result_summary(r: dict) -> str:
+    text = f"### {r['task']}\nstatus={r['status']}\n{r.get('output', '')[:2000]}"
+    verify = r.get("verify")
+    if verify:
+        cell = f" by `{verify['cell']}`" if verify.get("cell") else ""
+        text += (f"\nVERIFY ({verify['status']}){cell}:\n"
+                 f"{(verify.get('log') or '')[-VERIFY_OUTPUT_CHARS:]}")
+    return text
+
+
+def review(goal: str, plan: str, results: list[dict], fleet: Fleet, *,
+           root: Path | str | None = None, base: str | None = None) -> str:
     ep = fleet.pick("critic")
     print(f"[review] {ep.name}", file=sys.stderr)
-    summary = "\n\n".join(
-        f"### {r['task']}\nstatus={r['status']}\n{r.get('output', '')[:2000]}"
-        + (f"\nVERIFY ({r['verify']['status']}):\n{r['verify']['log'][-VERIFY_OUTPUT_CHARS:]}"
-           if r.get("verify") else "")
-        for r in results)
+    summary = "\n\n".join(_result_summary(r) for r in results)
+    evidence = review_evidence(root, base)
     return ep.chat(
         [{"role": "system", "content": load_prompt("anchor/system-prompts/mythos-core.md")
           + "\nYou are the critic. Review only; do not fix. Use the review template."},
          {"role": "user", "content": f"TEMPLATE:\n{load_prompt('anchor/templates/review.md')}\n\n"
-                                      f"GOAL: {goal}\n\nPLAN:\n{plan}\n\nRESULTS:\n{summary}"}],
+                                      f"GOAL: {goal}\n\nPLAN:\n{plan}\n\nRESULTS:\n{summary}"
+                                      f"\n\n{evidence}"}],
         thinking=True, max_tokens=8192)
 
 
@@ -2322,6 +2384,7 @@ def main() -> None:
         path, head = ledger_path(root, task_slug), git_head(root)
         ledger = StepLedger(path, head=head) if args.fresh_steps else StepLedger.load(
             path, head=head)
+    run_base = git_head(root)
     results: list[dict] = []
     stopped_at: int | None = None
     stop_reason = ""
@@ -2367,7 +2430,8 @@ def main() -> None:
                   note="execution finished; review starts")
         before = snapshot_changes(root)
         try:
-            verdict = review(args.goal or "(plan file)", plan, results, fleet)
+            verdict = review(args.goal or "(plan file)", plan, results, fleet,
+                            root=root, base=run_base)
         except (requests.exceptions.RequestException, EmptyAssistantText) as exc:
             # The executor work is done and must still be reported: a slow or
             # failing critic is not a reason to lose the run payload.
