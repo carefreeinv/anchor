@@ -329,6 +329,9 @@ def claim_and_move(
     src = plan_store.get(plans_root, plan_rel)
     if src is None:
         raise ClaimError(f"plan file missing: {plan_rel}")
+    dupes = plan_store.duplicate_slugs(plans_root).get(src.slug.lower())
+    if dupes:
+        raise ClaimError(f"claim refused: {plan_store.duplicate_message(dupes)}")
 
     dest_rel = f"{IN_PROGRESS}/{src.name}"
     if plan_store.destination_taken(plans_root, plan_rel, IN_PROGRESS):

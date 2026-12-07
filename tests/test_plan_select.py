@@ -617,3 +617,41 @@ def test_depends_detail_ignores_prose_labels():
     assert ps.parse_depends_on(text) == [
         "alpha", "beta", "gamma", "delta", "epsilon", "zeta-one", "eta-two", "theta-three",
     ]
+
+
+def test_next_skips_a_slug_held_in_two_lanes(tmp_path):
+    plans = _tree(tmp_path)
+    _plan(plans / "bugs" / "dup.md", priority="P1")
+    _plan(plans / "drafts" / "dup.md")
+    _plan(plans / "bugs" / "other.md", priority="P2")
+
+    rec = select_one(plans, Worker("mid", "mid"), no_fit_check=True)
+
+    assert rec is not None and rec.rel == "bugs/other.md"
+
+
+def test_next_claim_cli_skips_the_duplicated_slug(tmp_path, capsys):
+    plans = _tree(tmp_path)
+    _plan(plans / "bugs" / "dup.md", priority="P1")
+    _plan(plans / "review-needed" / "dup.md")
+    _plan(plans / "bugs" / "other.md", priority="P2")
+
+    code = ps._next_main(["--next", "--claim", "--no-fit-check", "--root", str(tmp_path),
+                          "--agent-id", "t1"])
+
+    assert code == 0
+    assert (plans / "in-progress" / "other.md").exists()
+    assert (plans / "bugs" / "dup.md").exists()
+
+
+def test_claim_and_move_refuses_a_duplicated_slug(tmp_path):
+    import pytest
+    from plan_lease import ClaimError
+
+    plans = _tree(tmp_path)
+    _plan(plans / "bugs" / "dup.md")
+    _plan(plans / "completed" / "dup.md")
+
+    with pytest.raises(ClaimError, match="completed/"):
+        claim_and_move(plans, "bugs/dup.md", "t1")
+    assert (plans / "bugs" / "dup.md").exists()
