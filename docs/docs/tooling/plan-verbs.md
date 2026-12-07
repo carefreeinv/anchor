@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ 7f1ad71aa4b60e051418dc59273e641d35950817 -->
+<!-- synced-from: anchor/cli.md @ effff4267a9af87ff78f6bd66ed44464d9beb308 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 

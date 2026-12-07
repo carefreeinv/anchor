@@ -1725,6 +1725,12 @@ def main(argv: list[str] | None = None) -> None:
     import anchor_cli
 
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in _HELP_WORDS:
+        _print_help()
+        return
+    if argv and argv[0] in _VERSION_WORDS:
+        print(f"anchor {anchor_version()}")
+        return
     if argv and argv[0] == "init":
         # Scaffolder selector, not an ops verb — init creates `.plans/`.
         scaffold_main(argv[1:])
@@ -1741,8 +1747,67 @@ def main(argv: list[str] | None = None) -> None:
     if not argv:
         _bare_anchor()
         return
+    _refuse_near_verb(argv)
     _refuse_bare_scaffold_inside_plans_tree(argv)
     scaffold_main(argv)
+
+
+_HELP_WORDS = ("help", "-h", "--help")
+_VERSION_WORDS = ("version", "--version", "-V")
+_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.M)
+_CHANGELOG_RELEASE_RE = re.compile(r"^## \[(\d[^\]]*)\]", re.M)
+
+
+def anchor_version() -> str:
+    """This checkout's version: ``pyproject.toml``, else the newest CHANGELOG release."""
+    for rel, pattern in (("pyproject.toml", _VERSION_RE), ("CHANGELOG.md", _CHANGELOG_RELEASE_RE)):
+        try:
+            m = pattern.search((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if m:
+            return m.group(1)
+    return "unknown"
+
+
+def _print_help() -> None:
+    import anchor_cli
+
+    anchor_cli.build_parser().print_help()
+    print("\nScaffold a project: anchor <project-dir> [flags]   (anchor init --help for flags)")
+
+
+def _edit_distance(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _near_verb(word: str) -> str | None:
+    """The verb a bare, missing word is a likely typo of (edit distance ≤ 2)."""
+    import anchor_ops
+
+    if not word or word.startswith((".", "-", "~")) or "/" in word or os.sep in word:
+        return None
+    if Path(word).exists():
+        return None
+    best = min((*anchor_ops.VERBS, "init", "help", "version"),
+               key=lambda v: _edit_distance(word.lower(), v))
+    return best if _edit_distance(word.lower(), best) <= 2 else None
+
+
+def _refuse_near_verb(argv: list[str]) -> None:
+    """``anchor plan`` / ``anchor reveiw`` is a typo, not a project to scaffold."""
+    verb = _near_verb(argv[0])
+    if verb is None:
+        return
+    print(f"did you mean `anchor {verb}`? To scaffold a new directory named "
+          f"{argv[0]!r}, run `anchor ./{argv[0]}`.", file=sys.stderr)
+    raise SystemExit(2)
 
 
 def _git_toplevel(path: Path) -> Path | None:
@@ -1954,13 +2019,11 @@ def scaffold_main(argv: list[str] | None = None) -> None:
         )
         return
 
-    if not project_dir.exists():
-        if sys.stdin.isatty():
-            create = input(f"'{project_dir}' does not exist. Create it? [y/N]: ").strip().lower()
-            if create not in {"y", "yes"}:
-                raise SystemExit("Aborted.")
-        print(f"Creating '{project_dir}'.")
-        project_dir.mkdir(parents=True)
+    # A missing directory is created with the files, under the same confirmation:
+    # a dry run or an unconfirmed run leaves nothing on disk.
+    create_dir = not project_dir.exists()
+    if create_dir:
+        print(f"'{project_dir}' does not exist; it will be created with the files below.")
     elif not project_dir.is_dir():
         raise SystemExit(f"'{project_dir}' is not a directory.")
 
@@ -2020,12 +2083,15 @@ def scaffold_main(argv: list[str] | None = None) -> None:
     ), end="")
 
     if args.dry_run:
-        print("(dry run — nothing written)")
+        print(f"(dry run — nothing written{'; would create ' + str(project_dir) if create_dir else ''})")
         return
 
     if not confirm_scaffold_write(yes=args.yes):
         raise SystemExit("Aborted — nothing written.")
 
+    if create_dir:
+        print(f"Creating '{project_dir}'.")
+        project_dir.mkdir(parents=True, exist_ok=True)
     print(f"\nWriting into '{project_dir}':")
     apply_copy(plan)
     for _, dest in plan:
