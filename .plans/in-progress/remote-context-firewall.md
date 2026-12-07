@@ -23,6 +23,13 @@ Run evidence (consumer project, `roof-target-generator`, 2026-12-03): no timeout
 
 External reports (unverified, forum anecdotes): hosted `integrate.api.nvidia.com` Nemotron and other models return READ TIMEOUT / 504 under load, and long non-streamed generations can sit silent for ~300 s before the stream closes. NVIDIA's NIM docs advise sizing client timeouts to expected generation time.
 
+## Measured timeouts
+| Date (UTC) | Endpoint / model | Request | Result |
+|---|---|---|---|
+| 2026-12-06 | `nemotron-build` / `nvidia/nemotron-3.5-super-vl-120b-a12b`, thinking on, not streamed | Consumer `roof-target-generator` step 1 (write a ~600-line Python file); operator config `min_completion_tokens: 32768`, `max_context: 131072` | `Read timed out. (read timeout=600)` from `integrate.api.nvidia.com` on attempt 1; the run fell back to `nvidia-build` |
+
+Same endpoint and step with the default 8,192-token cap (earlier run, same day): two empty replies, `finish_reason='length'` (see `executor-reply-cap-8192-truncates`). So on this endpoint a small reply budget gives empty answers and a large one times out without streaming. Prompt size was not logged (step 1 of this plan), so size cannot yet be ruled in or out. This supports doing step 6 (streaming) early.
+
 ## Constraints
 - Enforcement is local and fail-closed: an over-limit request is trimmed by rule, or not sent, with a distinct status (e.g. `failed-budget`) that is never counted as a model failure or a timeout.
 - Endpoints without a declared `max_context` get a conservative default limit, not "unlimited". The built-in `nvidia-build` and `nemotron-build` endpoints declare theirs explicitly; take the number from the model card at implementation time and cite it, or use the conservative default and say so.
@@ -53,3 +60,83 @@ External reports (unverified, forum anecdotes): hosted `integrate.api.nvidia.com
 - No code path sends a remote request without a size check against a non-null limit.
 - Each request's size and duration are in the transcript.
 - `pytest` passes.
+
+## Change map
+```yaml
+version: 1
+changes:
+  - id: C1
+    path: scripts/anchor_client.py
+    symbol: Endpoint.chat
+    action: modify
+    why: "log size, duration and outcome of every call; refuse or shrink an over-limit request before sending; stream when the endpoint asks"
+    steps: [1, 4, 6]
+  - id: C2
+    path: scripts/anchor_client.py
+    symbol: _post_with_retry
+    action: modify
+    why: "pass stream=True through for streamed requests"
+    steps: [6]
+  - id: C3
+    path: scripts/anchor_client.py
+    symbol: Fleet._nvidia_build_fallback
+    action: modify
+    why: "declare max_context and streaming for the built-in nvidia-build endpoint"
+    steps: [3, 6]
+  - id: C4
+    path: scripts/anchor_client.py
+    action: modify
+    why: "new request-limit helper: the declared max_context, else a conservative default for remote endpoints"
+    steps: [3]
+  - id: C5
+    path: scripts/orchestrate.py
+    symbol: check_budget
+    action: modify
+    why: "check against a non-null limit and reserve the completion"
+    steps: [3, 4]
+  - id: C6
+    path: scripts/orchestrate.py
+    symbol: budget_pressure
+    action: modify
+    why: "use the same limit as check_budget instead of returning None"
+    steps: [3, 4]
+  - id: C7
+    path: scripts/orchestrate.py
+    symbol: execute_task
+    action: modify
+    why: "trim retry history, then context files, then plan text before refusing; record call stats in the transcript"
+    steps: [1, 4, 5]
+  - id: C8
+    path: scripts/orchestrate.py
+    symbol: archive_transcript
+    action: modify
+    why: "write prompt size, elapsed time and outcome into each attempt's header"
+    steps: [1]
+  - id: C9
+    path: scripts/orchestrate.py
+    symbol: fit_files_block_to_budget
+    action: modify
+    why: "reserve the completion when fitting the files block"
+    steps: [4]
+  - id: C10
+    path: scripts/anchor_cli.py
+    symbol: delegate
+    action: modify
+    why: "report an over-limit critic or planner request as failed-budget, not a model failure"
+    steps: [4]
+  - id: C11
+    path: tests/conftest.py
+    action: modify
+    why: "keep the request log out of the repo during tests"
+    steps: [1]
+  - id: C12
+    path: tests/test_remote_context_firewall.py
+    action: add
+    why: "tests for logging, default limit, hard gate, trim order, condensed plan and streaming"
+    steps: [1, 3, 4, 5, 6]
+  - id: C13
+    path: CHANGELOG.md
+    action: modify
+    why: "record the firewall"
+    steps: [7]
+```
