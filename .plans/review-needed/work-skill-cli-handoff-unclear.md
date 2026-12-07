@@ -101,3 +101,7 @@ changes:
     why: "Unreleased entry"
     steps: [1, 2, 3]
 ```
+
+## Handoff
+
+review — /work culmination: operator chose Review it now — feature/work-skill-cli-handoff-unclear at 99158f5, full gate green — 2026-12-07
