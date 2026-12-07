@@ -412,7 +412,7 @@ def test_endpoint_chat_uses_quirks_timeout_when_caller_omits(monkeypatch):
         def json(self):
             return {"choices": [{"message": {"content": "ok"}}]}
 
-    def fake_post(url, *, json, headers, timeout):
+    def fake_post(url, *, json, headers, timeout, **_kw):
         captured["timeout"] = timeout
         return FakeResp()
 
@@ -443,7 +443,7 @@ def test_endpoint_chat_default_timeout_is_600(monkeypatch):
         def json(self):
             return {"choices": [{"message": {"content": "ok"}}]}
 
-    def fake_post(url, *, json, headers, timeout):
+    def fake_post(url, *, json, headers, timeout, **_kw):
         captured["timeout"] = timeout
         return FakeResp()
 
@@ -499,7 +499,7 @@ def test_endpoint_sends_reasoning_effort_quirk(monkeypatch):
         def json(self):
             return {"choices": [{"message": {"content": "ok\n## Result\nx\n## How to verify\ny"}}]}
 
-    def fake_post(url, *, json, headers, timeout):
+    def fake_post(url, *, json, headers, timeout, **_kw):
         captured["json"] = json
         return FakeResp()
 
@@ -528,7 +528,7 @@ def test_endpoint_overlay_effort_fills_chat_when_quirk_absent(monkeypatch):
         def json(self):
             return {"choices": [{"message": {"content": "ok"}}]}
 
-    def fake_post(url, *, json, headers, timeout):
+    def fake_post(url, *, json, headers, timeout, **_kw):
         captured["json"] = json
         return FakeResp()
 

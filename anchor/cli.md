@@ -111,12 +111,15 @@ append reasoning to the project `var/log/reasoning-YYYY-MM-DD.log`
 `ANCHOR_NO_REASONING_LOG=1` to disable, `ANCHOR_LOG_PROMPTS=1` to include
 prompt bodies (local debug only). Each call also appends one JSON line to
 `var/fleet-metrics/requests.jsonl` — endpoint, prompt characters and estimated
-tokens, reply budget, request limit, elapsed seconds, outcome (`ok`, `empty`,
-`timeout`, `http-<code>`, `transport`, `failed-budget`) — relocate with
+tokens, reply budget, request limit, elapsed seconds, each HTTP attempt's
+status, outcome (`ok`, `empty`, `timeout`, `http-<code>`, `transport`, `error`,
+`failed-budget`) — relocate with
 `ANCHOR_REQUEST_LOG`, disable with `ANCHOR_NO_REQUEST_LOG=1`. A request whose
 estimated prompt plus reply exceeds the endpoint's `max_context` (32,768 tokens
 for a remote endpoint that declares none) gets a shorter reply budget, or is
-not sent when under 1,024 tokens would be left. Task transcripts remain
+not sent when less than 1,024 tokens (or the endpoint's
+`min_completion_tokens`) would be left. Prompt size is estimated at 3
+characters per token. Task transcripts remain
 `var/task-transcripts/` — full executor replies, not the per-HTTP reasoning
 field; each attempt's header carries that request's size, time and outcome. A refused reply changes no file. The built-in applier runs first, then
 `git apply` on a scratch copy, used only when each hunk's old lines occur

@@ -155,18 +155,21 @@ def fit_gate_line(out: str) -> str | None:
     return None
 
 
-def budget_pressure(text: str, target: Endpoint) -> float | None:
-    """Fraction of ``target``'s request limit that ``text`` already consumes.
+def budget_pressure(text: str, target: Endpoint, *, reserve: int = 0) -> float | None:
+    """Fraction of the prompt's room on ``target`` that ``text`` already consumes.
 
-    The limit is ``anchor_client.request_limit``: the declared ``max_context``,
-    else a conservative default for a remote endpoint. ``None`` only for a local
-    endpoint that declares none — pressure against an unknown ceiling is not a
-    number, and inventing one would trigger handoffs it never needed.
+    The room is ``anchor_client.request_limit`` (the declared ``max_context``,
+    else a conservative default for a remote endpoint) less the *reserve* held
+    back for the reply, so a prompt can reach the handoff threshold before the
+    gate refuses it. ``None`` only for a local endpoint that declares no limit —
+    pressure against an unknown ceiling is not a number, and inventing one would
+    trigger handoffs it never needed.
     """
     limit = request_limit(target)
     if limit is None:
         return None
-    return estimate_tokens(text) / limit
+    room = limit - reserve if limit > reserve else limit
+    return estimate_tokens(text) / room
 
 
 def handoff_directive(pressure: float) -> str:
@@ -211,7 +214,7 @@ def check_budget(text: str, target: Endpoint, *, reserve: int = 0) -> tuple[bool
 
 def prompt_fits(system: str, prompt: str, ep: Endpoint, *, reserve: int = 0) -> bool:
     """Would *prompt* pass the dispatch gate, handoff directive included?"""
-    pressure = budget_pressure(system + prompt, ep)
+    pressure = budget_pressure(system + prompt, ep, reserve=reserve)
     directive = (handoff_directive(pressure)
                  if pressure is not None and pressure >= HANDOFF_THRESHOLD else "")
     ok, _ = check_budget(system + prompt + directive, ep, reserve=reserve)
@@ -226,16 +229,21 @@ def condense_plan(plan: str, step: int) -> str:
     """
     keep: list[str] = []
     section: str | None = None  # None: the header above the first ``##``
+    in_step = False  # inside this step's ``### Step N`` subsection
     step_row = re.compile(rf"^\|\s*{step}\s*\|")
     step_item = re.compile(rf"^{step}[.)]\s")
+    step_heading = re.compile(rf"^###\s+(?:step\s+)?{step}\b", re.IGNORECASE)
     for line in plan.splitlines():
         stripped = line.strip()
         if stripped.startswith("#"):
             keep.append(line)
             if stripped.startswith("## "):
                 section = stripped[3:].strip().lower()
+                in_step = False
+            elif stripped.startswith("### "):
+                in_step = section == "steps" and bool(step_heading.match(stripped))
             continue
-        if section is None or section == "goal":
+        if section is None or section == "goal" or in_step:
             keep.append(line)
         elif section == "steps" and (
             step_row.match(stripped) or step_item.match(stripped)
@@ -1231,12 +1239,14 @@ def fit_files_block_to_budget(
     ep: Endpoint,
     header: str = FILES_INJECT_HEADER,
     reserve: int = 0,
+    dropped: list[str] | None = None,
 ) -> str:
     """Shrink the FILES block until ``check_budget`` passes with *reserve* reply tokens.
 
     Drops the largest remaining file first. If the task + EDIT_FORMAT alone
     still fit, dispatch with every file listed as omitted rather than
-    ``failed-budget``. Returns the block to append (possibly empty).
+    ``failed-budget``. Returns the block to append (possibly empty); each file
+    dropped to fit is appended to *dropped* when given.
     """
     remaining = list(bodies)
     extra_omit = list(omitted)
@@ -1256,6 +1266,8 @@ def fit_files_block_to_budget(
             largest_i = max(range(len(remaining)), key=lambda i: len(remaining[i][1]))
             rel, _ = remaining.pop(largest_i)
             extra_omit.append(f"{rel} (over budget)")
+            if dropped is not None:
+                dropped.append(rel)
         block = block_for([], extra_omit)
         return ("\n\n" + block) if block else ""
 
@@ -1284,8 +1296,9 @@ def assemble_executor_prompt(
     """The executor's user prompt, trimmed to fit *ep*'s request limit.
 
     Trim order, each step only when the request is still over: retry history,
-    then context files (largest first), then the plan outside step *step*. The
-    task is never trimmed; what is still over is the dispatch gate's to refuse.
+    then files (largest first: the task's own files, then context files), then
+    the plan outside step *step*. The task is never trimmed; what is still over
+    is the dispatch gate's to refuse.
     A plan over ``PLAN_CONTEXT_MAX_CHARS`` is condensed up front. Returns
     ``(prompt, trimmed)``, *trimmed* naming each trim made, in order.
     """
@@ -1312,12 +1325,16 @@ def assemble_executor_prompt(
         return text
 
     def fitted_files(text: str) -> str:
-        for files, header in ((touches, FILES_INJECT_HEADER), (context, CONTEXT_INJECT_HEADER)):
+        for files, header, label in ((touches, FILES_INJECT_HEADER, "task files"),
+                                     (context, CONTEXT_INJECT_HEADER, "context files")):
             if files is not None:
+                dropped: list[str] = []
                 text += fit_files_block_to_budget(
                     system=system, base_prompt=text, bodies=files[0], omitted=files[1],
-                    ep=ep, header=header, reserve=reserve,
+                    ep=ep, header=header, reserve=reserve, dropped=dropped,
                 )
+                if dropped:
+                    trimmed.append(f"{label}: {', '.join(dropped)}")
         return text
 
     if retry:
@@ -1640,7 +1657,7 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
         # something a retry fixes. The handoff directive is measured here too: it is
         # appended below, and sizing the check without it let a prompt that "fits"
         # dispatch over the ceiling this module promises never to exceed.
-        pressure = budget_pressure(system + prompt, ep)
+        pressure = budget_pressure(system + prompt, ep, reserve=reply)
         directive = (handoff_directive(pressure)
                      if pressure is not None and pressure >= HANDOFF_THRESHOLD else "")
         ok, budget_msg = check_budget(system + prompt + directive, ep, reserve=reply)
@@ -1667,6 +1684,8 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                            {"role": "user", "content": prompt}],
                           max_tokens=EXECUTOR_MAX_TOKENS, **chat_kw)
         except RequestOverBudget as exc:
+            if chats is not None:
+                chats[ep.name] -= 1  # never sent: not an attempt on this endpoint
             print(f"[budget] rejected: {exc}", file=sys.stderr)
             return {"task": task, "status": "failed-budget", "attempts": attempt,
                     "message": str(exc)}

@@ -640,14 +640,25 @@ def test_enforce_role_phase_ignores_preexisting_changes(git_repo):
     assert events == []
 
 
-def test_check_budget_ok_when_endpoint_has_no_max_context():
+def test_check_budget_ok_when_a_local_endpoint_has_no_max_context():
     from anchor_client import Endpoint
     from orchestrate import check_budget
 
-    ep = Endpoint(name="unspecified-ep", tier="executor", base_url="http://x", model="m")
-    ok, msg = check_budget("x" * 100_000, ep)
+    ep = Endpoint(name="unspecified-ep", tier="executor", base_url="http://127.0.0.1/v1",
+                  model="m")
+    ok, msg = check_budget("x" * 1_000_000, ep)
     assert ok
     assert msg == ""
+
+
+def test_check_budget_holds_an_undeclared_remote_endpoint_to_the_default():
+    from anchor_client import CHARS_PER_TOKEN, DEFAULT_REMOTE_MAX_CONTEXT, Endpoint
+    from orchestrate import check_budget
+
+    ep = Endpoint(name="hosted", tier="executor", base_url="https://api.example.com/v1",
+                  model="m")
+    ok, msg = check_budget("x" * (DEFAULT_REMOTE_MAX_CONTEXT * CHARS_PER_TOKEN), ep)
+    assert not ok and "request limit" in msg
 
 
 def test_check_budget_rejects_text_over_max_context():
@@ -954,12 +965,12 @@ def test_budget_pressure_is_none_only_for_an_undeclared_local_endpoint():
 
 
 def test_budget_pressure_is_the_fraction_of_the_declared_ceiling():
-    from anchor_client import Endpoint
+    from anchor_client import Endpoint, estimate_tokens
     from orchestrate import budget_pressure
 
     ep = Endpoint(name="ep", tier="executor", base_url="http://x", model="m",
                   quirks={"max_context": 100})
-    assert budget_pressure("x" * 320, ep) == pytest.approx(0.81, abs=0.02)
+    assert budget_pressure("x" * 320, ep) == pytest.approx(estimate_tokens("x" * 320) / 100)
 
 
 def test_dispatch_near_the_ceiling_attaches_the_handoff_directive(monkeypatch):

@@ -128,14 +128,16 @@ def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
-# Size accounting for the request limit. Chars per token runs deliberately high:
-# over-estimating costs an early trim, under-estimating a request the server
-# rejects or sits on.
-CHARS_PER_TOKEN = 4
+# Size accounting for the request limit. Fewer chars per token means more
+# estimated tokens: prose runs ~4 chars/token, code and JSON ~3-3.5, so 3 keeps
+# the estimate at or above the real count for what Anchor sends. Over-estimating
+# costs an early trim; under-estimating, a request the server rejects or sits on.
+CHARS_PER_TOKEN = 3
 # A remote endpoint that declares no max_context is held to this, not left
 # unlimited. Conservative on purpose: no model card was checked for it.
 DEFAULT_REMOTE_MAX_CONTEXT = 32_768
-# Less room than this for the reply and the request is refused, not sent.
+# Less room than this (or than the endpoint's min_completion_tokens) for the
+# reply and the request is refused, not sent.
 MIN_REPLY_TOKENS = 1024
 # Per-message framing (role, separators) the chars do not show.
 MESSAGE_OVERHEAD_TOKENS = 4
@@ -246,6 +248,8 @@ def format_call(call: dict | None) -> str:
              f"limit={call.get('limit')}",
              f"elapsed={call.get('elapsed_s')}s",
              f"outcome={call.get('outcome')}"]
+    if len(call.get("http_attempts") or []) > 1:
+        parts.append("attempts=" + ",".join(call["http_attempts"]))
     if call.get("stream"):
         parts.append("stream")
     return " ".join(parts)
@@ -446,14 +450,17 @@ RETRY_BACKOFF_SECONDS = 1.0
 
 
 def _post_with_retry(url: str, *, json: dict, headers: dict, timeout: int,
-                     stream: bool = False) -> requests.Response:
+                     stream: bool = False,
+                     attempts: list[str] | None = None) -> requests.Response:
     """POST with a couple of short retries for transient connection errors / 5xx.
 
     The swarm tier in particular is CPU-bound and flaky under load, so a bare
     single-shot request is too brittle to trust. A read timeout is not retried:
     the endpoint accepted the request and then sat on it for the whole timeout,
     and asking it again only repeats that wait. The caller moves on instead.
-    *stream* leaves the body unread for :func:`_read_stream`.
+    *stream* leaves the body unread for :func:`_read_stream`. Each HTTP
+    attempt's outcome (``http-<code>``, ``timeout``, ``transport``) is appended
+    to *attempts* when given, so retries show in the request log.
     """
     extra = {"stream": True} if stream else {}
     last_exc: Exception | None = None
@@ -461,10 +468,16 @@ def _post_with_retry(url: str, *, json: dict, headers: dict, timeout: int,
         try:
             resp = requests.post(url, json=json, headers=headers, timeout=timeout, **extra)
         except requests.exceptions.ReadTimeout:
+            if attempts is not None:
+                attempts.append("timeout")
             raise
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+            if attempts is not None:
+                attempts.append("transport")
             last_exc = exc
         else:
+            if attempts is not None:
+                attempts.append(f"http-{resp.status_code}")
             if resp.status_code < 500:
                 return resp
             last_exc = requests.exceptions.HTTPError(f"{resp.status_code} from {url}", response=resp)
@@ -498,6 +511,8 @@ def _read_stream(resp, *, deadline: float) -> dict:
                 chunk = json.loads(data)
             except ValueError:
                 continue
+            if chunk.get("error"):
+                raise requests.exceptions.HTTPError(f"error in stream: {chunk['error']}")
             if isinstance(chunk.get("usage"), dict):
                 usage = chunk["usage"]
             for choice in chunk.get("choices") or []:
@@ -809,7 +824,9 @@ class Endpoint:
                 "elapsed_s": 0.0, "outcome": None}
         if limit is not None and prompt_tokens + max_tokens > limit:
             room = limit - prompt_tokens
-            if room < min(MIN_REPLY_TOKENS, max_tokens):
+            # A reply cut below min_completion_tokens is the empty reply that
+            # floor exists to prevent: refuse rather than spend the call.
+            if room < min(max_tokens, max(MIN_REPLY_TOKENS, int(floor or 0))):
                 call["outcome"] = "failed-budget"
                 self._record(call)
                 raise RequestOverBudget(
@@ -847,19 +864,23 @@ class Endpoint:
 
         url = f"{self.base_url.rstrip('/')}/chat/completions"
         stream_kw = {"stream": True} if stream else {}
+        attempts: list[str] = []
+        call["http_attempts"] = attempts
         started = time.monotonic()
         try:
             resp = _post_with_retry(url, json=payload, headers=headers, timeout=timeout,
-                                    **stream_kw)
+                                    attempts=attempts, **stream_kw)
             # Feature-detect: non-Ollama servers may 400 on unknown `think`.
             if send_think and resp.status_code == 400 and "think" in payload:
                 self._think_unsupported = True
+                resp.close()
                 payload = {k: v for k, v in payload.items() if k != "think"}
                 resp = _post_with_retry(url, json=payload, headers=headers, timeout=timeout,
-                                        **stream_kw)
+                                        attempts=attempts, **stream_kw)
             resp.raise_for_status()
             body = (_read_stream(resp, deadline=started + timeout) if stream
                     else resp.json())
+            choice = body["choices"][0]
         except requests.exceptions.Timeout:
             call["outcome"] = "timeout"
             raise
@@ -877,7 +898,6 @@ class Endpoint:
             call["elapsed_s"] = round(time.monotonic() - started, 3)
             if call["outcome"] is not None:
                 self._record(call)
-        choice = body["choices"][0]
         call["finish_reason"] = choice.get("finish_reason")
         if isinstance(body.get("usage"), dict):
             call["usage"] = body["usage"]
@@ -917,6 +937,9 @@ class Endpoint:
             bump = max(max_tokens * 2, int(floor or 0), 256)
             if ceiling:
                 bump = min(bump, int(ceiling))
+            if limit is not None:
+                bump = min(bump, limit - prompt_tokens)  # what the retry would really get
+            # Retry only if something changes: a bigger budget or thinking off.
             if bump > max_tokens or thinking:
                 return self.chat(
                     messages,

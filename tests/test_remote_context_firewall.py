@@ -204,10 +204,10 @@ def test_retry_history_is_trimmed_before_context_files():
     assert "--- ctx.py ---" in prompt
 
 
-def test_context_files_are_trimmed_before_the_plan():
+def test_context_files_are_trimmed_before_the_plan_and_named():
     prompt, trimmed = _assemble(remote(max_context=2000),
                                 context=([("big.py", "c" * 8000)], []))
-    assert trimmed == []
+    assert trimmed == ["context files: big.py"]
     assert "P" * 400 in prompt
     assert CONTEXT_INJECT_HEADER in prompt and "[omitted: big.py (over budget)]" in prompt
 
@@ -237,7 +237,7 @@ def test_the_plan_outside_the_step_goes_last_and_the_task_never():
     plan = STEPS_PLAN.format(filler="F" * 10_000)
     prompt, trimmed = _assemble(remote(max_context=2000), plan=plan, step=2,
                                 context=([("big.py", "c" * 8000)], []))
-    assert trimmed == ["plan text outside step 2"]
+    assert trimmed == ["plan text outside step 2", "context files: big.py"]
     assert "| 2 | Second step |" in prompt and "| 1 | First step |" not in prompt
     assert "FFFF" not in prompt
     assert "T" * 50 in prompt
@@ -371,3 +371,101 @@ def test_a_non_streaming_endpoint_does_not_ask_for_a_stream(mock_post):
     remote().chat([{"role": "user", "content": "hi"}])
     assert "stream" not in mock_post.call_args.kwargs
     assert "stream" not in mock_post.call_args.kwargs["json"]
+
+
+# --- review fixes (2026-12-06 /review Needs Work) ---------------------------------
+
+
+def test_the_estimate_never_counts_fewer_tokens_than_three_chars_each():
+    text = '{"key": [1, 2, 3]}' * 100
+    assert anchor_client.estimate_tokens(text) >= len(text) / 3
+
+
+@patch("anchor_client.requests.post")
+def test_a_reply_cut_below_min_completion_tokens_is_refused(mock_post):
+    ep = remote(max_context=10_000, min_completion_tokens=4096)
+    msgs = [{"role": "user", "content": "x" * 3 * 8000}]  # ~8000 tokens: 2000 left
+    with pytest.raises(RequestOverBudget):
+        ep.chat(msgs, max_tokens=4096)
+    mock_post.assert_not_called()
+
+
+@patch("anchor_client.requests.post")
+def test_an_empty_reply_is_not_retried_when_the_retry_would_be_identical(mock_post):
+    mock_post.return_value = ok_response(content="")
+    ep = remote(max_context=4000)
+    msgs = [{"role": "user", "content": "x" * 3 * 2500}]  # reply cut to the room left
+    with pytest.raises(anchor_client.EmptyAssistantText):
+        ep.chat(msgs, max_tokens=8192, thinking=False)
+    assert mock_post.call_count == 1
+
+
+@patch("anchor_client.requests.post")
+def test_each_http_attempt_is_in_the_one_record(mock_post, request_log):
+    rejected = MagicMock(status_code=400)
+    mock_post.side_effect = [rejected, ok_response()]
+    ep = Endpoint(name="ollama", tier="executor", base_url=REMOTE, model="m",
+                  quirks={"openai_think": True})
+
+    ep.chat([{"role": "user", "content": "hi"}])
+
+    (rec,) = records(request_log)
+    assert rec["http_attempts"] == ["http-400", "http-200"] and rec["outcome"] == "ok"
+    rejected.close.assert_called()
+
+
+@patch("anchor_client.requests.post")
+def test_a_malformed_body_is_logged_as_an_error(mock_post, request_log):
+    resp = ok_response()
+    resp.json.return_value = {"no": "choices"}
+    mock_post.return_value = resp
+    with pytest.raises(KeyError):
+        remote().chat([{"role": "user", "content": "hi"}])
+    assert records(request_log)[-1]["outcome"] == "error"
+
+
+def test_an_unsent_request_does_not_use_up_an_attempt():
+    class Refusing:
+        name = "hosted"
+        tier = "executor"
+        quirks: dict = {}
+
+        def chat(self, messages, **kw):
+            raise RequestOverBudget("failed-budget: hosted: not sent")
+
+    class Fleet:
+        def pick(self, role, effort=None):
+            return Refusing()
+
+    chats: dict[str, int] = {}
+    result = execute_task("do it", "plan", Fleet(), verify_cmd=None, hold_on_fail=False,
+                          chats=chats)
+    assert result["status"] == "failed-budget"
+    assert chats.get("hosted", 0) == 0
+
+
+def test_the_handoff_threshold_is_reachable_at_the_default_limit():
+    from orchestrate import EXECUTOR_MAX_TOKENS, HANDOFF_THRESHOLD, budget_pressure, check_budget
+
+    ep = remote()
+    reserve = anchor_client.reply_reserve(ep, EXECUTOR_MAX_TOKENS)
+    text = "x" * 3 * 20_000  # ~20,000 tokens: fits with the reply held back
+    assert check_budget(text, ep, reserve=reserve)[0]
+    assert budget_pressure(text, ep, reserve=reserve) >= HANDOFF_THRESHOLD
+
+
+def test_condense_plan_keeps_the_body_of_a_step_subsection():
+    plan = ("# Plan\n## Goal\ng\n## Steps\n### Step 1: one\nfirst body\n"
+            "### Step 2: two\nsecond body\n### Step 12: twelve\ntwelfth body\n## Done when\n- x\n")
+    out = condense_plan(plan, 2)
+    assert "second body" in out
+    assert "first body" not in out and "twelfth body" not in out
+    assert "### Step 1: one" in out  # headings stay
+
+
+def test_an_error_chunk_in_a_stream_is_raised_not_read_as_empty():
+    resp = MagicMock()
+    resp.iter_lines.return_value = sse({"error": {"message": "overloaded"}})
+    with pytest.raises(requests.exceptions.HTTPError, match="overloaded"):
+        anchor_client._read_stream(resp, deadline=float("inf"))
+    resp.close.assert_called()
