@@ -46,3 +46,11 @@ No change to endpoint order when a level has no usable list.
 
 ## Handoff
 handed to /review 2026-12-06
+
+## Review notes
+Needs Work — /review 2026-12-06 (fresh-context critic: REVISE; operator chose Needs Work).
+
+- **Required:** Context bullet "a lists-only save drops NUL bytes from other lines" is neither fixed nor recorded as an accepted limit (Done when needs one or the other). Fix it in `config.sh`'s lists-only save, or record it under Progress as an accepted limit with the reason.
+- Minor: `LOCAL_FAMILY_NAMES["deepseek-r1-distill"]` → `deepseek-r1` also matches the full 671B `deepseek-r1:671b`; record that in the docs sentence or narrow the match.
+- Minor: `anchor._read_defaults_file` prints its non-UTF-8 warning on every call (several per invocation); dedupe like `anchor_client._warn_once`.
+- Step 4 (a real bash 3.2 run) remains an accepted limit as recorded.
