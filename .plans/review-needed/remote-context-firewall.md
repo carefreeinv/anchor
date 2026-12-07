@@ -154,6 +154,7 @@ changes:
 ## Handoff
 handed to /review 2026-12-06
 handed to /review 2026-12-07 (after Needs Work fixes)
+handed to /review 2026-12-07 (round-2 fixes e86431c)
 
 ## Review notes
 /review 2026-12-06 — **Needs Work** (fresh-context critic: REVISE; branch `feature/remote-context-firewall` @ `1994916`, not merged). Fix on the same branch:
@@ -168,7 +169,7 @@ handed to /review 2026-12-07 (after Needs Work fixes)
 - Fixed on `feature/remote-context-firewall` @ `cca4a4b` (2026-12-06): file trims named in `trimmed`; 3 chars/token; reply cut below `min_completion_tokens` refused and identical empty-retry skipped; per-HTTP-attempt statuses in the log, malformed body logged as `error`; unsent request no longer uses an attempt; handoff pressure measured against the prompt's room; `### Step N` bodies kept; SSE error chunk raised; first response closed after a think-400. **Not done:** `stream_options.include_usage` (servers may reject the field) and a deadline check between reads (bounded by the per-read timeout instead). Full gate green: 2081 passed.
 
 /review 2026-12-07 (round 2) — **Needs Work** (fresh-context critic: REVISE; M1 and m1–m5 confirmed fixed; branch @ `cca4a4b`, not merged). Fix on the same branch:
-- [ ] **R2-1 (major):** `scripts/orchestrate.py` critic handler (~`:2554`) and planner handler (~`:2353`) catch only `(RequestException, EmptyAssistantText)`; `RequestOverBudget` (a `RuntimeError`) escapes as a traceback — after all executor work for the critic, so the run JSON is never written. Add it to both except tuples, and test that a run whose critic hits `RequestOverBudget` still writes its report (and the planner exits cleanly). Then the CHANGELOG's "critic, planner … `failed-budget`" claim is true for `anchor work` too.
-- [ ] **R2-2 (minor):** `Endpoint.chat` refuses every request when `min_completion_tokens` ≥ the request limit (e.g. `min_completion_tokens: 32768` and no `max_context` → the 32,768 default), with a message that doesn't name the cause. Name the misconfiguration in the error (or clamp the floor) and add one docs line.
-- [ ] **R2-3 (minor):** `docs/docs/tooling/scripts.md` (~`:215`) still says the budget notice fires at `HANDOFF_THRESHOLD` (80%) of `max_context`; it is now 80% of the prompt's room (limit minus the reply reserve), with the default limit when none is declared.
-- [ ] Nits (optional): close a streamed response before a 5xx retry in `_post_with_retry`; `prompt_tuner.py` still estimates at 4 chars/token.
+- [x] **R2-1 (major):** `scripts/orchestrate.py` critic handler (~`:2554`) and planner handler (~`:2353`) catch only `(RequestException, EmptyAssistantText)`; `RequestOverBudget` (a `RuntimeError`) escapes as a traceback — after all executor work for the critic, so the run JSON is never written. Add it to both except tuples, and test that a run whose critic hits `RequestOverBudget` still writes its report (and the planner exits cleanly). Then the CHANGELOG's "critic, planner … `failed-budget`" claim is true for `anchor work` too.
+- [x] **R2-2 (minor):** `Endpoint.chat` refuses every request when `min_completion_tokens` ≥ the request limit (e.g. `min_completion_tokens: 32768` and no `max_context` → the 32,768 default), with a message that doesn't name the cause. Name the misconfiguration in the error (or clamp the floor) and add one docs line.
+- [x] **R2-3 (minor):** `docs/docs/tooling/scripts.md` (~`:215`) still says the budget notice fires at `HANDOFF_THRESHOLD` (80%) of `max_context`; it is now 80% of the prompt's room (limit minus the reply reserve), with the default limit when none is declared.
+- [ ] Nits (optional, not done in round-2 fixes `e86431c`): close a streamed response before a 5xx retry in `_post_with_retry`; `prompt_tuner.py` still estimates at 4 chars/token.
