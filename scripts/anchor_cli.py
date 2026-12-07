@@ -843,10 +843,13 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
     if args.promote:
         return run("draft.promote", DraftPromoteParams(root=args.root, slug=args.promote, to=args.to), answers, ctx)
     words = _brief_after_delegate(args, tuple(getattr(args, "words", ()) or ()))
-    if args.list or (not words and not getattr(args, "slug", None)):
+    # With no brief, --title (else --goal) names the draft: the skeleton form
+    # `anchor draft --no-delegate --title … --goal …` creates, it does not list.
+    named = args.title or args.goal
+    if args.list or (not words and not named and not getattr(args, "slug", None)):
         return run("draft.list", DraftListParams(root=args.root), answers, ctx)
     brief = " ".join(words)
-    slug = kebab_slug(brief)
+    slug = kebab_slug(brief or named)
     goal = args.goal or (brief if " " in brief or len(words) > 1 else args.goal)
     no_delegate = bool(getattr(args, "no_delegate", False))
     delegate = None if no_delegate else (args.delegate or "auto")
