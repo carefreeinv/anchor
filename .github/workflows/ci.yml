@@ -55,6 +55,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check docs pages are reviewed after their source changes
         run: python3 scripts/check_docs_sync.py
+      - name: Check the generated CLI command reference matches --help
+        run: python3 scripts/gen_cli_reference.py --check
+      - name: Check the generated ops catalog table matches the registry
+        run: python3 scripts/gen_ops_tables.py --check
 
   # The blocking `python` job installs a PINNED SDK so a new release cannot turn a
   # push red with no commit of ours. That would also silence the detection this

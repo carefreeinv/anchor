@@ -41,6 +41,7 @@ from anchor_ops import (
     ModelsNickParams,
     NeedsOperator,
     NotDelegated,
+    OpsCatalogParams,
     Passthrough,
     PlansBoardParams,
     PlansListParams,
@@ -365,7 +366,8 @@ def build_parser() -> argparse.ArgumentParser:
                "3 an operator answer (or harness step) is required",
     )
     sub = ap.add_subparsers(
-        dest="verb", required=True, metavar="{plans,work,review,draft,fleet-watch,models,release,watch}",
+        dest="verb", required=True,
+        metavar="{plans,work,review,draft,fleet-watch,models,release,watch,ops}",
     )
 
     p = sub.add_parser("plans", help="list plans in every lane")
@@ -544,6 +546,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="critic endpoint (default: --endpoint or auto)")
     p.add_argument("--critic-passes", type=int, default=2, metavar="N",
                    help="independent critic chats (default 2)")
+
+    p = sub.add_parser(
+        "ops",
+        help="introspect the operations catalog (structure only; read-only, offline)",
+    )
+    _common(p)
     return ap
 
 
@@ -580,6 +588,8 @@ def _cli_action(args: argparse.Namespace) -> str:
         return "report"
     if verb == "watch":
         return "tick" if getattr(args, "once", False) else "loop"
+    if verb == "ops":
+        return "catalog"
     return verb
 
 
@@ -790,6 +800,8 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
         if args.once:
             return run("watch.tick", wp, answers, ctx)
         return run("watch.loop", wp, answers, ctx)
+    if verb == "ops":
+        return run("ops.catalog", OpsCatalogParams(root=getattr(args, "root", None)), answers, ctx)
     if args.promote:
         return run("draft.promote", DraftPromoteParams(root=args.root, slug=args.promote, to=args.to), answers, ctx)
     words = _brief_after_delegate(args, tuple(getattr(args, "words", ()) or ()))

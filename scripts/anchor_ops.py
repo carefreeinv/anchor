@@ -27,12 +27,19 @@ import plan_lease
 import plan_store
 
 SCHEMA_VERSION = 1
-VERBS = ("plans", "work", "review", "draft", "fleet-watch", "models", "release", "watch")
+VERBS = ("plans", "work", "review", "draft", "fleet-watch", "models", "release", "watch", "ops")
 
 EXIT_OK = 0
 EXIT_NOTHING = 1
 EXIT_ERROR = 2
 EXIT_NEEDS_OPERATOR = 3
+
+EXIT_CODE_MEANINGS = {
+    str(EXIT_OK): "done",
+    str(EXIT_NOTHING): "nothing to do",
+    str(EXIT_ERROR): "usage/hard error",
+    str(EXIT_NEEDS_OPERATOR): "an operator answer (or harness step) is required",
+}
 
 NEEDS_MODEL = "model"
 NEEDS_OPERATOR = "operator"
@@ -225,6 +232,112 @@ def run(name: str, params: Any, answers: Answers, ctx: Ctx) -> Result:
 
 def operations() -> list[Operation]:
     return list(REGISTRY.values())
+
+
+# Declared per-transport disposition for the project-orchestrator MCP server.
+# "Forgot" is a parity-test failure; "declined, because X" lives here.
+# disposition: exposed (tool name(s)) | prepare-only | not-exposed (reason).
+MCP_DISPOSITION: dict[str, tuple[str, str]] = {
+    "plans.list": ("exposed", "plans_list"),
+    "plans.board": ("not-exposed", "TTY/passthrough"),
+    "models.list": ("not-exposed", "fleet server, not this one"),
+    "models.nick": ("not-exposed", "mutates overlay"),
+    "work.list": ("exposed", "work_list"),
+    "work.claim": ("exposed", "work_claim, plans_claim"),
+    "work.heartbeat": ("exposed", "work_heartbeat, plans_heartbeat"),
+    "work.finish": ("exposed", "work_finish"),
+    "work.complete": ("exposed", "work_complete, plans_complete"),
+    "work.return": ("exposed", "work_return, plans_release"),
+    "review.list": ("exposed", "review_list"),
+    "review.review": ("prepare-only", "review_prepare"),
+    "review.promote": ("not-exposed", "lands mainline"),
+    "draft.list": ("exposed", "draft_list"),
+    "draft.create": ("exposed", "draft_create"),
+    "draft.promote": ("not-exposed", "operator"),
+    "fleet-watch.status": ("not-exposed", "host/systemd"),
+    "fleet-watch.list": ("not-exposed", "host/systemd"),
+    "fleet-watch.once": ("not-exposed", "host/systemd"),
+    "fleet-watch.emit": ("not-exposed", "host/systemd"),
+    "fleet-watch.write": ("not-exposed", "host/systemd"),
+    "fleet-watch.install": ("not-exposed", "host/systemd"),
+    "watch.tick": ("not-exposed", "land/promote/release standing flags"),
+    "watch.loop": ("not-exposed", "land/promote/release standing flags"),
+    "release.report": ("not-exposed", "operator"),
+    "release.ship": ("not-exposed", "tags; never merges"),
+    "ops.catalog": ("exposed", "anchor://operations resource"),
+}
+
+# MCP tool name -> operation name, for every ops-backed tool the server exposes.
+MCP_ALIASES: dict[str, str] = {
+    "plans_list": "plans.list",
+    "work_list": "work.list",
+    "work_claim": "work.claim",
+    "plans_claim": "work.claim",
+    "work_heartbeat": "work.heartbeat",
+    "plans_heartbeat": "work.heartbeat",
+    "work_finish": "work.finish",
+    "work_complete": "work.complete",
+    "plans_complete": "work.complete",
+    "work_return": "work.return",
+    "plans_release": "work.return",
+    "review_list": "review.list",
+    "review_prepare": "review.review",
+    "draft_list": "draft.list",
+    "draft_create": "draft.create",
+}
+
+# Operation name -> primary MCP tool name (first alias), for parity tests.
+MCP_ALIASES_INV: dict[str, str] = {
+    op: tool for tool, op in reversed(list(MCP_ALIASES.items()))
+}
+
+
+def _params_metadata(handler: Callable[..., Result]) -> list[dict[str, Any]]:
+    """Param metadata derived from the handler's params dataclass — never hand-written."""
+    import dataclasses
+    import inspect
+
+    sig = inspect.signature(handler)
+    first = next(iter(sig.parameters.values()), None)
+    ann = getattr(first, "annotation", None)
+    if ann is None or not dataclasses.is_dataclass(ann):
+        return []
+    out = []
+    for f in dataclasses.fields(ann):
+        required = f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING
+        out.append({
+            "name": f.name,
+            "type": getattr(f.type, "__name__", str(f.type)),
+            "required": required,
+        })
+    return out
+
+
+def operations_catalog() -> dict[str, Any]:
+    """Structure-only self-description of the harness, derived solely from REGISTRY.
+
+    No plan contents, no paths, no secrets. Works offline with no model configured.
+    """
+    ops = []
+    for op in operations():
+        disposition, detail = MCP_DISPOSITION.get(op.name, ("undeclared", "MISSING DISPOSITION"))
+        ops.append({
+            "name": op.name,
+            "verb": op.verb,
+            "action": op.action,
+            "mutates": op.mutates,
+            "requires": op.requires,
+            "params": _params_metadata(op.handler),
+            "mcp": {"disposition": disposition, "detail": detail},
+        })
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "generated_from": "anchor_ops.REGISTRY",
+        "verbs": list(VERBS),
+        "ready_lanes": list(READY_LANES),
+        "exit_codes": EXIT_CODE_MEANINGS,
+        "operations": ops,
+    }
 
 
 # --- params --------------------------------------------------------------------
@@ -555,6 +668,21 @@ def op_plans_board(params: PlansBoardParams, _answers: Answers, ctx: Ctx) -> Res
     raise Passthrough(plan_board.main(argv))
 
 
+@dataclass(frozen=True)
+class OpsCatalogParams:
+    """Read-only introspection; needs no project root, model, or network."""
+
+    root: str | None = None
+
+
+@_op("ops.catalog", mutates=False, requires=None)
+def op_ops_catalog(params: OpsCatalogParams, _answers: Answers, _ctx: Ctx) -> Result:
+    res = Result("ops", "catalog")
+    res.data["catalog"] = operations_catalog()
+    res.data["columns"] = ["name", "verb", "action", "mutates", "requires", "mcp"]
+    return res
+
+
 # --- models --------------------------------------------------------------------
 
 
@@ -752,6 +880,12 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
 
     plans = plans_root(params.root)
     res = Result("work", "claim")
+    if params.slug and any(c.isspace() for c in params.slug):
+        raise CliError(
+            f"{params.slug!r} is not a plan slug; unattended `anchor work` takes a slug only — "
+            "use `/work <description>` in an interactive harness, or "
+            "`anchor draft --goal <desc> --promote` to author and place a plan first"
+        )
     if params.recover and params.slug:
         rec = _one(plans, "in-progress", params.slug)
         lease, dest = plan_lease.claim_and_move(

@@ -153,6 +153,7 @@ FLEET_FILES: list[str] = [
     "scripts/work_once.py",
     "scripts/commit_prep.py",
     "scripts/plan_select.py",
+    "scripts/plan_new.py",
     "scripts/plan_parse.py",
     "scripts/plan_changes.py",
     "scripts/plan_store.py",
@@ -1734,9 +1735,32 @@ def main(argv: list[str] | None = None) -> None:
         except ImportError:
             pass
         raise SystemExit(anchor_cli.main(argv))
+    no_tui = "--no-tui" in argv
+    if no_tui:
+        argv = [a for a in argv if a != "--no-tui"]
+    if not argv and not no_tui and _tui_wanted():
+        import anchor_tui
+
+        raise SystemExit(anchor_tui.run_tui(scaffold=_scaffold_cwd))
     _refuse_bare_scaffold_inside_plans_tree(argv)
     _refuse_empty_argv(argv)
     scaffold_main(argv)
+
+
+def _tui_wanted() -> bool:
+    """Bare ``anchor`` on a TTY opens the plan shell (``ANCHOR_TUI=0`` / ``--no-tui`` opt out)."""
+    import anchor_tui
+
+    return anchor_tui.tui_enabled() and anchor_tui.streams_are_tty()
+
+
+def _scaffold_cwd() -> int:
+    """Scaffold callback for the TUI's init prompt; the operator already confirmed."""
+    try:
+        scaffold_main(["--yes"])
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 2
+    return 0
 
 
 _SCAFFOLD_OK_WITHOUT_PATH = (

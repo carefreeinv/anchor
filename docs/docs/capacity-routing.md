@@ -1,4 +1,5 @@
 ---
+audience: both
 sidebar_position: 5
 sidebar_label: Capacity Routing
 ---

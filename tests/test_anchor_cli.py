@@ -1472,6 +1472,23 @@ def test_docs_quote_help_verbatim(verb):
     )
 
 
+def test_gen_cli_reference_check_in_sync():
+    import gen_cli_reference
+
+    assert gen_cli_reference.stale_verbs() == []
+
+
+def test_gen_cli_reference_check_names_stale_verb(monkeypatch):
+    import gen_cli_reference
+
+    _orig_help = gen_cli_reference.verb_help
+    monkeypatch.setattr(
+        gen_cli_reference, "verb_help",
+        lambda verb: "usage: drifted\n" if verb == "work" else _orig_help(verb),
+    )
+    assert gen_cli_reference.stale_verbs() == ["work"]
+
+
 # --- review fixes: race, remote-only branch, critic confirmation ----------------
 
 
@@ -3844,3 +3861,125 @@ def test_delegate_asks_the_fleet_for_high_effort(tmp_path, monkeypatch, role):
         registry=str(registry), user="u", overlay_root=tmp_path,
     )
     assert asked == [(role, "high")]
+
+
+# --- bare `anchor` TUI (scripts/anchor_tui.py) ----------------------------------
+
+
+def _tui_main(monkeypatch, argv, *, answers, tty=True, env=None, cwd=None):
+    """Run scripts/anchor.py main() with faked stdio. Returns (exit_code, stdout, stderr)."""
+    import anchor
+
+    out = TTY() if tty else io.StringIO()
+    err = io.StringIO()
+    stdin = TTY() if tty else io.StringIO()
+    monkeypatch.setattr(sys, "stdin", stdin)
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    feed = iter(answers)
+
+    def read(_prompt: str = "") -> str:
+        out.write(_prompt)  # input() would show the prompt; keep it visible in tests
+        try:
+            return next(feed)
+        except StopIteration:
+            raise EOFError from None
+
+    monkeypatch.setattr("builtins.input", read)
+    if env:
+        for key, val in env.items():
+            monkeypatch.setenv(key, val)
+    if cwd is not None:
+        monkeypatch.chdir(cwd)
+    code = 0
+    try:
+        anchor.main(list(argv))
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 2
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_tui_bare_anchor_on_tty_opens_menu_instead_of_exit_2(monkeypatch, project):
+    code, out, _err = _tui_main(monkeypatch, [], answers=["q"], cwd=project)
+    assert code == 0
+    assert "q) quit" in out
+    assert "choose:" in out
+
+
+def test_tui_bare_anchor_headless_still_exit_2(monkeypatch, project):
+    code, _out, err = _tui_main(monkeypatch, [], answers=[], tty=False, cwd=project)
+    assert code == 2
+    assert "did you mean `anchor work`" in err
+
+
+def test_tui_no_plans_tree_prompts_init_and_no_exits_0_without_writes(monkeypatch, tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    code, out, _err = _tui_main(monkeypatch, [], answers=["no"], cwd=empty)
+    assert code == 0
+    assert "Scaffold this directory" in out
+    assert not (empty / ".plans").exists()
+
+
+def test_tui_no_plans_tree_yes_scaffolds_then_menu(monkeypatch, tmp_path):
+    import anchor
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    def fake_scaffold() -> int:
+        (empty / ".plans" / "features").mkdir(parents=True)
+        return 0
+
+    monkeypatch.setattr(anchor, "_scaffold_cwd", fake_scaffold)
+    code, out, _err = _tui_main(monkeypatch, [], answers=["yes", "q"], cwd=empty)
+    assert code == 0
+    assert "Scaffold this directory" in out
+    assert "q) quit" in out
+
+
+def test_tui_no_tui_flag_keeps_refuse_path(monkeypatch, project):
+    code, _out, err = _tui_main(monkeypatch, ["--no-tui"], answers=[], cwd=project)
+    assert code == 2
+    assert "did you mean `anchor work`" in err
+
+
+def test_tui_env_anchor_tui_0_disables(monkeypatch, project):
+    code, _out, _err = _tui_main(
+        monkeypatch, [], answers=[], env={"ANCHOR_TUI": "0"}, cwd=project)
+    assert code == 2
+
+
+def test_tui_menu_dispatches_verb_action(monkeypatch, project):
+    seen = []
+
+    def fake_main(argv, **_kw):
+        seen.append(list(argv))
+        return 0
+
+    monkeypatch.setattr(anchor_cli, "main", fake_main)
+    code, out, _err = _tui_main(monkeypatch, [], answers=["1", "q"], cwd=project)
+    assert code == 0
+    assert seen == [["plans"]]
+
+
+def test_tui_menu_work_action_defaults_to_no_run(monkeypatch, project):
+    seen = []
+
+    def fake_main(argv, **_kw):
+        seen.append(list(argv))
+        return 0
+
+    monkeypatch.setattr(anchor_cli, "main", fake_main)
+    code, _out, _err = _tui_main(monkeypatch, [], answers=["work", "q"], cwd=project)
+    assert code == 0
+    assert seen == [["work", "--no-run"]]
+
+
+def test_work_claim_refuses_free_text(project, capsys):
+    code, payload = cli(
+        ["work", "--no-run", "fix the login race", "--root", str(project), "--agent-id", "a1"],
+    )
+    assert code == 2
+    assert "not a plan slug" in payload["error"]
+    assert "/work <description>" in payload["error"]

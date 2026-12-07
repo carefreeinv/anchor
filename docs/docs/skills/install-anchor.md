@@ -1,4 +1,5 @@
 ---
+audience: basic
 sidebar_position: 5
 sidebar_label: /install-anchor · CLI on PATH
 ---

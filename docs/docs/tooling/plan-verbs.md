@@ -1,13 +1,14 @@
 ---
+audience: advanced
 sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ ab96eccc2f18c66c9d16a9568e1fc2fee016d7b3 -->
+<!-- synced-from: anchor/cli.md @ 5ec6ce4c26f68d7fce8ad670fdde96136bc59653 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
-`anchor plans | work | review | draft | fleet-watch | models | release | watch` runs the `.plans/` workflow from a
+`anchor plans | work | review | draft | fleet-watch | models | release | watch | ops` runs the `.plans/` workflow from a
 terminal, with no chat harness. It is a small, deterministic program: every
 decision it makes comes from a fixed set of outcomes with a rule you can name,
 and it runs no model on list/heartbeat/finish/return. **`anchor work`** picks
@@ -59,12 +60,23 @@ registry). `scripts/anchor_cli.py` is the terminal adapter — parser, prompts,
 text/JSON rendering — reached through `scripts/anchor.py` (`bin/anchor`) when
 the first argument is a verb. `anchor init` (and `anchor init <dir>`) is the
 scaffolder selector — not a plan verb, and not listed in `anchor_ops.VERBS`.
+**`anchor ops --json`** prints the operations catalog — every registered
+operation with params, mutates/requires, exit codes, lanes, and its declared
+MCP disposition — derived solely from the registry, structure only (no plan
+contents, no paths, no secrets), offline with no model configured. The
+project-orchestrator MCP server serves the identical JSON as the
+`anchor://operations` resource, and `tests/test_cli_mcp_parity.py` fails if the
+two transports ever disagree about what exists or what an operation returns.
 Every other non-verb invocation is the scaffolder, including `anchor <dir>`
 (compat). A project directory that happens to be named `plans`, `work`,
 `review`, `draft`, or `init` is scaffolded as `./work` / `./init`. `anchor --help`
 is the scaffolder; verb help is `anchor work --help` (etc.). Empty `anchor`
-never writes: it names `anchor init`, or `anchor work` / `anchor plans` when
-`.plans/` already exists. A verb plus a
+on a terminal opens a lean interactive menu (lane counts plus numbered
+`plans` / `draft` / promote / `work` / `review` / `release` actions that run
+the same verbs; `work` defaults to `--no-run` there) instead of refusing —
+`ANCHOR_TUI=0` or `anchor --no-tui` keeps the old path. Headless, empty
+`anchor` never writes and never hangs: it names `anchor init`, or
+`anchor work` / `anchor plans` when `.plans/` already exists. A verb plus a
 scaffolder-only flag (`--platform`, `--fleet`, …) still exits 2 and prints
 ``did you mean `anchor ./work …` to scaffold the directory?``.
 
@@ -304,9 +316,11 @@ one `<slug>.md` / `<slug>.local.md` file per plan. `tests/test_plan_store.py`
 runs the unchanged callers against a second, folder-per-plan layout to show
 that a layout change stays inside that module.
 
+<!-- BEGIN generated command reference — scripts/gen_cli_reference.py --write -->
+
 ## Command reference
 
-Generated from the parser (`COLUMNS=80 anchor <verb> --help`); `tests/test_anchor_cli.py` fails if this section and `--help` disagree.
+Generated from the parser (`COLUMNS=80 anchor <verb> --help`); `scripts/gen_cli_reference.py --check` (run in tests and CI) fails if this section and `--help` disagree.
 
 ### `anchor plans`
 
@@ -373,8 +387,10 @@ options:
 
 ```text
 usage: anchor review [-h] [--root ROOT] [--json] [--non-interactive] [--list]
-                     [--promote] [--delegate [ENDPOINT]] [--no-delegate]
-                     [--registry REGISTRY]
+                     [--promote] [--approve | --needs-work | --skip | --defer]
+                     [--force-approve] [--critic-passes N] [--notes NOTES]
+                     [--to {bugs,features}] [--delegate [ENDPOINT]]
+                     [--no-delegate] [--registry REGISTRY]
                      [slug]
 
 positional arguments:
@@ -390,6 +406,17 @@ options:
   --list                list review-needed plans
   --promote             promote integration → mainline when the review queue
                         is empty
+  --approve             survey Approve: FF-merge feature → integration and
+                        archive
+  --needs-work          return the plan to bugs/ or features/
+  --skip                leave the plan in review-needed/
+  --defer               move the plan to blocked/
+  --force-approve       with --approve: merge even if the critic is
+                        REVISE/UNKNOWN/ESCALATE
+  --critic-passes N     independent critic chats to merge (default 2; 1 skips
+                        confirmation)
+  --notes NOTES         with --needs-work or --defer: required notes
+  --to {bugs,features}  with --needs-work: ready lane (default: bugs)
   --delegate [ENDPOINT]
                         send the judgment step to ENDPOINT from the registry
                         (bare flag: first endpoint for the 'critic' role;
@@ -509,7 +536,7 @@ options:
   --list               same as `models list`
 ```
 
-### `anchor release --help`
+### `anchor release`
 
 ```text
 usage: anchor release [-h] [--root ROOT] [--json] [--non-interactive]
@@ -541,50 +568,6 @@ options:
   --bump {patch,minor,major}
                         semver bump when --tag is omitted
   --tag TAG             exact tag name (must match the repo scheme)
-  --delegate [ENDPOINT]
-                        send the judgment step to ENDPOINT from the registry
-                        (bare flag: first endpoint for the 'critic' role;
-                        critic/planner also run headless); alias of the
-                        default critic
-  --no-delegate         skip the critic chat (package + operator decision
-                        only)
-  --registry REGISTRY   endpoints.yaml (default: scripts/endpoints.yaml)
-```
-
-### `anchor review --help`
-
-```text
-usage: anchor review [-h] [--root ROOT] [--json] [--non-interactive] [--list]
-                     [--promote] [--approve | --needs-work | --skip | --defer]
-                     [--force-approve] [--critic-passes N] [--notes NOTES]
-                     [--to {bugs,features}] [--delegate [ENDPOINT]]
-                     [--no-delegate] [--registry REGISTRY]
-                     [slug]
-
-positional arguments:
-  slug                  review this plan (default: highest-priority in review-
-                        needed/)
-
-options:
-  -h, --help            show this help message and exit
-  --root ROOT           project root containing .plans/ (default: cwd)
-  --json                machine-readable output (schema_version 1)
-  --non-interactive     never prompt; JSON output; stop with exit 3 where an
-                        answer is needed
-  --list                list review-needed plans
-  --promote             promote integration → mainline when the review queue
-                        is empty
-  --approve             survey Approve: FF-merge feature → integration and
-                        archive
-  --needs-work          return the plan to bugs/ or features/
-  --skip                leave the plan in review-needed/
-  --defer               move the plan to blocked/
-  --force-approve       with --approve: merge even if the critic is
-                        REVISE/UNKNOWN/ESCALATE
-  --critic-passes N     independent critic chats to merge (default 2; 1 skips
-                        confirmation)
-  --notes NOTES         with --needs-work or --defer: required notes
-  --to {bugs,features}  with --needs-work: ready lane (default: bugs)
   --delegate [ENDPOINT]
                         send the judgment step to ENDPOINT from the registry
                         (bare flag: first endpoint for the 'critic' role;
@@ -633,3 +616,18 @@ options:
 critic only; pass --land to FF-merge ACCEPT. `anchor --watch` is this verb.
 Default interval 600s.
 ```
+
+### `anchor ops`
+
+```text
+usage: anchor ops [-h] [--root ROOT] [--json] [--non-interactive]
+
+options:
+  -h, --help         show this help message and exit
+  --root ROOT        project root containing .plans/ (default: cwd)
+  --json             machine-readable output (schema_version 1)
+  --non-interactive  never prompt; JSON output; stop with exit 3 where an
+                     answer is needed
+```
+
+<!-- END generated command reference -->

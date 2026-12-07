@@ -1,4 +1,5 @@
 ---
+audience: advanced
 sidebar_position: 3
 ---
 
@@ -104,3 +105,43 @@ claude mcp add model-fleet   -- python /abs/path/mcp/model-fleet/server.py
 claude mcp add myapp-orch -- python /abs/path/mcp/project-orchestrator/server.py \
   --project /abs/path/to/myapp --agent-id cursor-mid-1 --tier mid
 ```
+
+<!-- BEGIN generated ops catalog — scripts/gen_ops_tables.py --write -->
+
+## Operations catalog (CLI/MCP parity)
+
+The table below is generated from `anchor_ops.REGISTRY` (`scripts/gen_ops_tables.py --write`; `--check` runs in tests and CI). `anchor ops --json` prints the same catalog as JSON, and the project-orchestrator MCP server serves it as the `anchor://operations` resource — `tests/test_cli_mcp_parity.py` fails if the transports disagree. Structure only: no plan contents, no paths, no secrets.
+
+| Operation | Mutates | Requires | MCP disposition |
+|-----------|---------|----------|-----------------|
+| `plans.list` | no | — | exposed as `plans_list` |
+| `plans.board` | no | — | not-exposed: TTY/passthrough |
+| `ops.catalog` | no | — | exposed: anchor://operations resource |
+| `models.list` | no | — | not-exposed: fleet server, not this one |
+| `models.nick` | yes | — | not-exposed: mutates overlay |
+| `work.list` | no | — | exposed as `work_list` |
+| `work.heartbeat` | yes | — | exposed as `work_heartbeat, plans_heartbeat` |
+| `work.finish` | yes | — | exposed as `work_finish` |
+| `work.complete` | yes | — | exposed as `work_complete, plans_complete` |
+| `work.return` | yes | — | exposed as `work_return, plans_release` |
+| `work.claim` | yes | model | exposed as `work_claim, plans_claim` |
+| `review.list` | no | — | exposed as `review_list` |
+| `review.promote` | yes | operator | not-exposed: lands mainline |
+| `review.review` | yes | operator | prepare-only: review_prepare |
+| `draft.list` | no | — | exposed as `draft_list` |
+| `draft.create` | yes | model | exposed as `draft_create` |
+| `draft.promote` | yes | — | not-exposed: operator |
+| `fleet-watch.status` | no | — | not-exposed: host/systemd |
+| `fleet-watch.list` | no | — | not-exposed: host/systemd |
+| `fleet-watch.once` | yes | harness | not-exposed: host/systemd |
+| `fleet-watch.emit` | no | harness | not-exposed: host/systemd |
+| `fleet-watch.write` | yes | operator | not-exposed: host/systemd |
+| `fleet-watch.install` | yes | operator | not-exposed: host/systemd |
+| `watch.tick` | yes | model | not-exposed: land/promote/release standing flags |
+| `watch.loop` | yes | model | not-exposed: land/promote/release standing flags |
+| `release.report` | no | — | not-exposed: operator |
+| `release.ship` | yes | operator | not-exposed: tags; never merges |
+
+Exit codes: `0` done · `1` nothing to do · `2` usage/hard error · `3` an operator answer (or harness step) is required
+
+<!-- END generated ops catalog -->

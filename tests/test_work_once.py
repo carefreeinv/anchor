@@ -1204,3 +1204,25 @@ def test_named_slug_missing_stderr_has_no_lane(tmp_path, capsys):
     )
     err = capsys.readouterr().err
     assert "no matching plan for slug/path" in err
+
+
+def test_work_once_refuses_free_text(tmp_path, capsys):
+    root = tmp_path / "proj"
+    (root / ".plans" / "features").mkdir(parents=True)
+    code = work_once.main(
+        ["--root", str(root), "--once", "foo bar baz", "--agent-id", "t"]
+    )
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "free text is not a plan" in err
+    assert "/work <description>" in err
+
+
+def test_work_once_allows_args_after_double_dash(tmp_path, capsys):
+    root = tmp_path / "proj"
+    (root / ".plans" / "features").mkdir(parents=True)
+    # "--" separates orchestrate args; must not be read as a free-text description.
+    code = work_once.main(
+        ["--root", str(root), "--list", "--", "--orchestrate-flag", "--agent-id", "t"]
+    )
+    assert code != 2 or "free text" not in capsys.readouterr().err

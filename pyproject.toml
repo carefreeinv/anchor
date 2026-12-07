@@ -30,6 +30,7 @@ py-modules = [
     "anchor",
     "anchor_cli",
     "anchor_ops",
+    "anchor_tui",
     "anchor_client",
     "commit_prep",
     "fit_device",

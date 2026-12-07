@@ -6,6 +6,22 @@ Newest first.
 
 ## [Unreleased]
 
+### Changed
+
+- **Basic/Advanced audience mode on the docs site.** Every page under `docs/docs/` declares `audience: basic | advanced | both`; `sidebars.js` projects the single corpus into `basic` and `advanced` sidebars (Basic is the default projection). The navbar carries a mode switcher (persisted in `localStorage`, `?mode=basic|advanced` shareable override), `<Advanced>` MDX blocks collapse behind an "Advanced detail" affordance in Basic mode and stay visible without JS, and a new [FAQ](/faq) page answers the *why* questions. Agent doctrine in `anchor/ANCHOR.md`, `platforms/claude-code/CLAUDE.md`, and this repo's `CLAUDE.md`: read the docs index/sidebar/FAQ before broad system-design decisions; the index is a map, not a summary; doc-vs-code disagreements are reported as findings. The mechanism and its honest limits (sidebar swaps on navigation, not in place) are documented on [Tooling → Docs audience modes](/tooling/audience-modes).
+
+- **A gentler start in the docs.** README and the docs intro/quick-start now lead with the five-step loop — **Draft a plan. Promote it. Work it. Review it. Ship it.** (mapped to `anchor draft` / `draft --promote` / `anchor work` / `anchor review` / `review --promote` + `release`) — and name the three clients that run it (interactive `anchor` menu, Claude Code, Grok Build). The Quick start is a ≤5-step sequence (clone → `/anchor <path>` → `/config` → `anchor <dir>` → optional PATH registration) with PATH/pip/troubleshooting moved to an adjacent Notes subsection; README and `docs/docs/intro.md` state the same order and step count.
+
+### Added
+
+- **Bare `anchor` on a terminal opens a lean interactive menu.** Empty `anchor` with both stdio streams on a TTY shows lane counts and a numbered `plans` / `draft` / promote / `work` / `review` / `release --dry-run` menu whose actions run the same CLI verbs (work defaults to `--no-run` there). In a directory without `.plans/` it first asks whether to scaffold. Headless empty argv is unchanged (exit 2, never hangs); `ANCHOR_TUI=0` or `anchor --no-tui` keeps the old refuse path.
+
+- **CLI/MCP parity contract: `anchor ops` catalog + `anchor://operations` resource.** `anchor ops --json` prints a structure-only operations catalog derived solely from `anchor_ops.REGISTRY` (params, mutates/requires, exit codes, lanes, declared MCP disposition; no plan contents, paths, or secrets; works offline). The project-orchestrator MCP server serves the identical JSON as the `anchor://operations` resource, and `tests/test_cli_mcp_parity.py` fails if an operation appears on one transport without a declared disposition on the other, or if CLI `--json` and the MCP tool return different envelopes. The parity table in `docs/docs/tooling/mcp-servers.md` is generated (`scripts/gen_ops_tables.py --check` in tests and CI).
+
+- **The CLI command reference is generated, not hand-pasted.** `scripts/gen_cli_reference.py --write` regenerates the `## Command reference` block in `docs/docs/tooling/plan-verbs.md` between explicit markers from the literal `COLUMNS=80 anchor <verb> --help` text; `--check` exits 1 naming the stale verb and runs in tests and the CI docs-sync job.
+
+- **`/work <description>` drafts a P1 plan from a one-liner and works it.** In an interactive harness, `/work some free text` (≥2 words that resolve to no ready slug; `--new` forces it) authors a full plan, files it as a forced-`Priority: P1` ready plan via the new `scripts/plan_new.py` (`.local.md` by default, never `drafts/`, slug unique across all lanes), and works it now unless the bare pick outranks it — then it reports what won and stops. Unattended paths refuse free text: `anchor work <free text>` and `work_once.py` exit 2 pointing at `/work` / `anchor draft --goal … --promote`.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added
