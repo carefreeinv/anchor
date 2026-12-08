@@ -84,6 +84,9 @@ never a local merge.
    Anchor never resets shared branches. Proposed: leave dev as is. A later pull
    request still diffs correctly because GitHub compares trees.
 
+**Decided (operator, 2026-12-08):** 1 squash; 2 tag the release commit on dev;
+3 lane moves commit on dev; 4 leave dev as is after a squash.
+
 ## Constraints
 
 - **Lose nothing:** before local `main` moves, create a backup ref
