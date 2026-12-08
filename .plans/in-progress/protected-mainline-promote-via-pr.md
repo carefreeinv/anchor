@@ -166,8 +166,8 @@ never a local merge.
 
 ## Progress
 
-- [ ] Step 1: merge main into dev (gated)
-- [ ] Step 2: back up and restore local main to origin/main
+- [x] Step 1: merge main into dev (gated) — f84804b, gate green
+- [x] Step 2: back up and restore local main to origin/main — backup at e1c62b2; fetch via HTTPS + gh credential helper
 - [ ] Step 3: push dev, open the dev → main PR
 - [ ] Step 4: protection lookup (config + host)
 - [ ] Step 5: enforce in promote, watch and release
