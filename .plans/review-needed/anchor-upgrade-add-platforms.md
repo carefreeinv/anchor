@@ -14,12 +14,12 @@
 - `CHANGELOG.md`
 
 ## Progress
-- [ ] Step 1: shared platform picker
-- [ ] Step 2: upgrade can add platforms and fleet
-- [ ] Step 3: interactive settings question in `--upgrade`
-- [ ] Step 4: `--add-platform` / `--fleet` flags for `--upgrade`
-- [ ] Step 5: docs + CHANGELOG
-- [ ] Done when holds
+- [x] Step 1: shared platform picker
+- [x] Step 2: upgrade can add platforms and fleet
+- [x] Step 3: interactive settings question in `--upgrade`
+- [x] Step 4: `--add-platform` / `--fleet` flags for `--upgrade`
+- [x] Step 5: docs + CHANGELOG
+- [x] Done when holds
 
 ## Goal
 On a terminal, `anchor --upgrade` (alias `--update`) shows the project's current
@@ -100,17 +100,17 @@ existing "Apply upgrade plan?" confirmation or `--yes`.
   platforms; it must see the updated list on apply.
 
 ## Done when
-- [ ] On a terminal, `anchor --upgrade` in a grok-only project offers to add
+- [x] On a terminal, `anchor --upgrade` in a grok-only project offers to add
       platforms; choosing Claude and confirming adds the Claude files and records
       `claude` in `.anchor-manifest.json`.
-- [ ] Declining either question, end-of-input, Ctrl-C, `--dry-run`, or no
+- [x] Declining either question, end-of-input, Ctrl-C, `--dry-run`, or no
       terminal without `--yes` writes nothing.
-- [ ] `anchor --upgrade --add-platform claude --yes` does the same without a
+- [x] `anchor --upgrade --add-platform claude --yes` does the same without a
       terminal; `--upgrade --fleet` turns fleet tooling on.
-- [ ] Files that already exist and are not managed are listed as SKIP and never
+- [x] Files that already exist and are not managed are listed as SKIP and never
       overwritten.
-- [ ] Bare `anchor`'s update offer is unchanged.
-- [ ] Full gate green (ruff, pytest, harness budget, docs sync, shellcheck, docs
+- [x] Bare `anchor`'s update offer is unchanged.
+- [x] Full gate green (ruff, pytest, harness budget, docs sync, shellcheck, docs
       build); docs and CHANGELOG describe the shipped behavior.
 
 ## Change map
@@ -157,3 +157,6 @@ changes:
     why: "Unreleased entry"
     steps: [5]
 ```
+
+## Handoff
+handed to /review 2026-12-07 — feature/anchor-upgrade-add-platforms at 2464673, full gate green
