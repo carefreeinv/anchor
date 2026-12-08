@@ -160,3 +160,10 @@ changes:
 
 ## Handoff
 handed to /review 2026-12-07 — feature/anchor-upgrade-add-platforms at 2464673, full gate green
+approved by /review 2026-12-07 — dev fast-forwarded to 2464673
+
+## Review notes
+/review 2026-12-07 — Approve (critic ACCEPT). Low findings left open:
+- `_new_platform_keys` compares whole keys only: `local: qwen3` or `grok:` counts as new and can be saved twice in the manifest (no file changes).
+- Inside a project, `anchor --add-platform claude` without `--upgrade` hits the `.plans/` refusal ("did you mean `anchor work`") instead of "--add-platform needs --upgrade".
+- `add_new=False` branches in `upgrade_project` have no caller; called directly, a settings-only change could still add a missing `.anchor/conventions.md`.
