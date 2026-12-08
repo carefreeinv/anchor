@@ -169,11 +169,11 @@ never a local merge.
 - [x] Step 1: merge main into dev (gated) — f84804b, gate green
 - [x] Step 2: back up and restore local main to origin/main — backup at e1c62b2; fetch via HTTPS + gh credential helper
 - [x] Step 3: push dev, open the dev → main PR — https://github.com/carefreeinv/anchor/pull/27 (squash)
-- [ ] Step 4: protection lookup (config + host)
-- [ ] Step 5: enforce in promote, watch and release
-- [ ] Step 6: tests with a bare remote and stubbed gh
-- [ ] Step 7: skills and CLAUDE.md
-- [ ] Step 8: docs and CHANGELOG
+- [x] Step 4: protection lookup (config + host) — 97eb461
+- [x] Step 5: enforce in promote, watch and release
+- [x] Step 6: tests with a bare remote and stubbed gh (21 tests)
+- [x] Step 7: skills and CLAUDE.md
+- [x] Step 8: docs and CHANGELOG — gate green (2173 passed)
 - [ ] Step 9: critic + /review, land through a PR
 - [ ] Done when holds
 
