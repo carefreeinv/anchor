@@ -71,3 +71,7 @@ changes:
     why: "Fixed entry"
     steps: [3]
 ```
+
+## Handoff
+
+review — fix committed as ad04c1f on feature/run-report-rows-parsed-as-steps (gate green, 2149 passed); operator chose Review it now — 2026-12-08
