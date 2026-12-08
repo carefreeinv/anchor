@@ -1622,16 +1622,95 @@ def test_init_on_a_drifted_project_tty_no_refuses(tmp_path, monkeypatch):
     assert (project / "core.md").read_text() == "OLD"
 
 
-@pytest.mark.parametrize("tty,extra", [(False, []), (True, ["--yes"])])
-def test_init_on_a_scaffolded_project_never_prompts_without_consent(
+@pytest.mark.parametrize("tty,extra", [(False, []), (True, ["--yes"]), (True, ["--dry-run"])])
+def test_init_on_a_drifted_project_never_prompts_without_consent(
     tmp_path, monkeypatch, capsys, tty, extra,
 ):
-    (tmp_path / anchor.MANIFEST_NAME).write_text("{}\n")
-    monkeypatch.chdir(tmp_path)
+    project = _drifted_project(tmp_path, monkeypatch)
+    assert anchor.drift_pending(anchor.scaffold_drift(project))
     _tty(monkeypatch, tty)
     monkeypatch.setattr("builtins.input", _no_input)
     with pytest.raises(SystemExit) as ei:
         anchor.main(["init", "--platform", "claude", "--framework", "node", *extra])
+    assert ei.value.code not in (0, None)
+    assert (project / "core.md").read_text() == "OLD"
+    assert "current scaffold now?" not in capsys.readouterr().out
+
+
+_UNREADABLE_MANIFESTS = [
+    {"platforms": ["nope"], "files": {}},
+    {"files": {"a": "x"}},
+]
+
+
+@pytest.mark.parametrize("manifest", _UNREADABLE_MANIFESTS)
+def test_scaffold_drift_is_none_for_a_manifest_it_cannot_classify(tmp_path, manifest):
+    (tmp_path / anchor.MANIFEST_NAME).write_text(json.dumps(manifest))
+    assert anchor.scaffold_drift(tmp_path) is None
+
+
+@pytest.mark.parametrize("tty", [True, False])
+@pytest.mark.parametrize("manifest", _UNREADABLE_MANIFESTS)
+def test_bare_anchor_keeps_the_one_line_for_an_unreadable_manifest(
+    tmp_path, monkeypatch, capsys, manifest, tty,
+):
+    (tmp_path / anchor.MANIFEST_NAME).write_text(json.dumps(manifest))
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, tty)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "already set up for Anchor" in out
+
+
+@pytest.mark.parametrize("manifest", _UNREADABLE_MANIFESTS)
+def test_init_with_an_unreadable_manifest_refuses_without_an_offer(
+    tmp_path, monkeypatch, capsys, manifest,
+):
+    (tmp_path / anchor.MANIFEST_NAME).write_text(json.dumps(manifest))
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", _no_input)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main(["init", "--platform", "claude", "--framework", "node"])
     assert ei.value.code == 1
-    err = capsys.readouterr().err
-    assert "Refusing to overwrite" in err and "`anchor --upgrade`" in err
+    assert "Refusing to overwrite" in capsys.readouterr().err
+
+
+def _git_init(path):
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+
+
+def test_inside_current_repo(tmp_path):
+    repo = tmp_path / "repo"
+    _git_init(repo)
+    (repo / "sub").mkdir()
+    assert anchor._inside_current_repo(repo / "sub", repo)
+    assert anchor._inside_current_repo(repo, repo / "sub")
+    assert not anchor._inside_current_repo(repo, tmp_path / "elsewhere")
+    assert anchor._inside_current_repo(tmp_path / "no-git", tmp_path / "x")
+
+
+def test_bare_anchor_only_names_the_upgrade_for_a_project_outside_this_checkout(
+    tmp_path, monkeypatch, capsys,
+):
+    project = _drifted_project(tmp_path, monkeypatch)
+    here = tmp_path / "worktree"
+    _git_init(here)
+    monkeypatch.chdir(here)
+    monkeypatch.setattr(anchor, "anchor_project_root", lambda _start: project)
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])
+    out = capsys.readouterr().out
+    assert "1 file(s) to update" in out
+    assert f"run `anchor init {project.resolve()} --upgrade` to update" in out
+    assert (project / "core.md").read_text() == "OLD"
+
+
+def test_upgrade_hint_quotes_a_path_with_spaces(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert anchor.upgrade_hint(tmp_path / "my project") == (
+        f"anchor init '{tmp_path / 'my project'}' --upgrade"
+    )

@@ -75,6 +75,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1569,13 +1570,19 @@ def scaffold_drift(project_dir: Path) -> dict[str, int] | None:
         return None
     if not isinstance(manifest, dict):
         return None
-    statuses = classify_project(project_dir, manifest)
-    return {
-        "update": sum(s.state in {"upstream_updated", "missing"} for s in statuses),
-        "new": len(classify_new_scaffold_files(project_dir, manifest)),
-        "moves": len(detect_layout_moves(project_dir, manifest)),
-        "kept_local": sum(s.state == "locally_modified" for s in statuses),
-    }
+    # A manifest this checkout cannot classify (an unknown platform, a malformed
+    # ``files`` map) means "no offer", never a crash: bare ``anchor`` must still
+    # print its one line and exit 0.
+    try:
+        statuses = classify_project(project_dir, manifest)
+        return {
+            "update": sum(s.state in {"upstream_updated", "missing"} for s in statuses),
+            "new": len(classify_new_scaffold_files(project_dir, manifest)),
+            "moves": len(detect_layout_moves(project_dir, manifest)),
+            "kept_local": sum(s.state == "locally_modified" for s in statuses),
+        }
+    except (Exception, SystemExit):
+        return None
 
 
 def drift_pending(drift: dict[str, int] | None) -> bool:
@@ -1597,7 +1604,7 @@ def upgrade_hint(root: Path) -> str:
         here = Path.cwd().resolve() == root.resolve()
     except OSError:
         here = False
-    return "anchor --upgrade" if here else f"anchor init {root} --upgrade"
+    return "anchor --upgrade" if here else f"anchor init {shlex.quote(str(root))} --upgrade"
 
 
 def _interactive() -> bool:
@@ -1942,6 +1949,23 @@ def anchor_project_root(start: Path) -> Path | None:
     return primary
 
 
+def _inside_current_repo(cwd: Path, root: Path) -> bool:
+    """False when ``root`` lies outside the git repository ``cwd`` is in.
+
+    From a linked worktree, :func:`anchor_project_root` can name the primary
+    checkout; bare ``anchor`` then only prints the upgrade command rather than
+    offering to rewrite a checkout the user is not standing in.
+    """
+    top = _git_toplevel(cwd)
+    if top is None:
+        return True
+    try:
+        root.resolve().relative_to(top)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _bare_anchor() -> None:
     """Empty ``anchor``: report an existing setup, or offer ``anchor init`` on a TTY."""
     cwd = Path.cwd()
@@ -1955,7 +1979,7 @@ def _bare_anchor() -> None:
         if not drift_pending(drift):
             return
         print(format_drift_summary(drift))
-        if _interactive():
+        if _interactive() and _inside_current_repo(cwd, root):
             offer_upgrade(root)
         else:
             print(f"run `{upgrade_hint(root)}` to update")

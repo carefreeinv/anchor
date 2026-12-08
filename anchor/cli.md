@@ -67,10 +67,12 @@ inside a project prints one line — already set up for Anchor, with the next
 commands — and exits 0. When that project has an Anchor manifest and `--upgrade`
 would change something (files to update or restore, new scaffold files, layout
 moves), it adds a one-line summary — counting locally modified files the update
-keeps — and on a terminal asks `Update it to the current scaffold now? [y/N]`:
+keeps — and on a terminal asks `Update <project> to the current scaffold now? [y/N]`:
 yes runs the safe upgrade (`--upgrade --yes`, never `--force`); no, an empty
 reply or end-of-input writes nothing; Ctrl-C exits 130. Without a terminal it
-names the upgrade command and writes nothing. `anchor init` in such a project
+names the upgrade command and writes nothing, as it does when the project it
+finds is outside the current git checkout (a linked worktree that resolves to
+its primary checkout). `anchor init` in such a project
 offers the same update on a terminal before refusing, unless `--yes` or
 `--dry-run` is given; its refusal names the upgrade command. A project is a `.plans/` tree or an Anchor manifest in
 the current folder or the nearest parent that has one, never above the current
