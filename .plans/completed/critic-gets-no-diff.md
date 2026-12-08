@@ -27,3 +27,14 @@ Consumer run, 2026-12-03 (`roof-target-generator`, critic `nemotron-build`): the
 ## Done when
 - A critic prompt for a run that changed files contains those changes and the check results.
 - `pytest` passes.
+
+## Progress
+- [x] Step 1: failing tests — `tests/test_orchestrate_review_evidence.py` (critic prompt lacked a diff)
+- [x] Step 2: `orchestrate.run_changes(root, base)` diffs the worktree from the run's starting commit (tracked + untracked, `var/` excluded, capped at `REVIEW_DIFF_CHARS`=24000); `review()` takes `root=`/`base=` and adds CHANGED FILES + DIFF, plus each step's check command beside its output
+- [x] Step 3: CHANGELOG `[Unreleased] ### Fixed`
+- [x] Done when holds — full gate green (1996 passed, ruff clean, docs in sync), commit `265fa1e` on `feature/critic-gets-no-diff`
+
+**Soft coord — `remote-context-firewall`:** that plan is not done, so the bound here is a plain character cap, not the firewall's excerpting. When the firewall lands, route `review_evidence()` through it.
+
+## Handoff
+handed to /review 2026-12-06
