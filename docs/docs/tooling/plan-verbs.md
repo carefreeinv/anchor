@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ e100c81184fac81feff42adf0dddd525169d5ddd -->
+<!-- synced-from: anchor/cli.md @ 8726441ea45168559c49b2bac40e2d0d46f14439 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -64,7 +64,17 @@ Every other non-verb invocation is the scaffolder, including `anchor <dir>`
 `review`, `draft`, or `init` is scaffolded as `./work` / `./init`. `anchor --help`
 is the scaffolder; verb help is `anchor work --help` (etc.). Empty `anchor`
 inside a project prints one line — already set up for Anchor, with the next
-commands — and exits 0. A project is a `.plans/` tree or an Anchor manifest in
+commands — and exits 0. When that project has an Anchor manifest and `--upgrade`
+would change something (files to update or restore, new scaffold files, layout
+moves), it adds a one-line summary — counting locally modified files the update
+keeps — and on a terminal asks `Update <project> to the current scaffold now? [y/N]`:
+yes runs the safe upgrade (`--upgrade --yes`, never `--force`); no, an empty
+reply or end-of-input writes nothing; Ctrl-C exits 130. Without a terminal it
+names the upgrade command and writes nothing, as it does when the project it
+finds is outside the current git checkout (a linked worktree that resolves to
+its primary checkout). `anchor init` in such a project
+offers the same update on a terminal before refusing, unless `--yes` or
+`--dry-run` is given; its refusal names the upgrade command. A project is a `.plans/` tree or an Anchor manifest in
 the current folder or the nearest parent that has one, never above the current
 git repository's root (when git cannot name that root, the search is not bounded
 by it). A marker in your home folder counts only when you run `anchor` there. A
