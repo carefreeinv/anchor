@@ -75,6 +75,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1552,6 +1553,88 @@ def diff_project(project_dir: Path) -> None:
             print()
 
 
+def scaffold_drift(project_dir: Path) -> dict[str, int] | None:
+    """What ``--upgrade`` would do in ``project_dir``, as counts. Never writes.
+
+    ``None`` when there is no readable manifest: a ``.plans/``-only project has
+    nothing to upgrade against. Keys: ``update`` (upstream updated or missing),
+    ``new`` (scaffold files the project does not have yet), ``moves`` (layout
+    migrations) and ``kept_local`` (locally modified files a safe upgrade keeps).
+    """
+    mpath = find_manifest_path(project_dir)
+    if mpath is None:
+        return None
+    try:
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    # A manifest this checkout cannot classify (an unknown platform, a malformed
+    # ``files`` map) means "no offer", never a crash: bare ``anchor`` must still
+    # print its one line and exit 0.
+    try:
+        statuses = classify_project(project_dir, manifest)
+        return {
+            "update": sum(s.state in {"upstream_updated", "missing"} for s in statuses),
+            "new": len(classify_new_scaffold_files(project_dir, manifest)),
+            "moves": len(detect_layout_moves(project_dir, manifest)),
+            "kept_local": sum(s.state == "locally_modified" for s in statuses),
+        }
+    except (Exception, SystemExit):
+        return None
+
+
+def drift_pending(drift: dict[str, int] | None) -> bool:
+    """True when a safe upgrade would change something."""
+    return bool(drift) and any(drift[k] for k in ("update", "new", "moves"))
+
+
+def format_drift_summary(drift: dict[str, int]) -> str:
+    line = (f"scaffold update available: {drift['update']} file(s) to update, "
+            f"{drift['new']} new, {drift['moves']} to move")
+    if drift["kept_local"]:
+        line += f"; {drift['kept_local']} locally modified file(s) would be kept"
+    return line
+
+
+def upgrade_hint(root: Path) -> str:
+    """The command that upgrades ``root`` from where the user is now."""
+    try:
+        here = Path.cwd().resolve() == root.resolve()
+    except OSError:
+        here = False
+    return "anchor --upgrade" if here else f"anchor init {shlex.quote(str(root))} --upgrade"
+
+
+def _interactive() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def offer_upgrade(root: Path) -> bool:
+    """Ask on a terminal to apply the safe upgrade to ``root``; True when it ran.
+
+    Defaults to no: an empty reply or end-of-input writes nothing; Ctrl-C exits
+    130. Yes runs ``upgrade_project(root, yes=True)``, which keeps locally
+    modified files (``--force`` is never implied).
+    """
+    not_updated = f"not updated; run `{upgrade_hint(root)}` when ready."
+    try:
+        answer = input(f"Update {root} to the current scaffold now? [y/N] ")
+    except EOFError:
+        answer = ""
+        print()
+    except KeyboardInterrupt:
+        print()
+        print(not_updated)
+        raise SystemExit(130) from None
+    if answer.strip().lower() in ("y", "yes"):
+        upgrade_project(root, yes=True)
+        return True
+    print(not_updated)
+    return False
+
+
 def _confirm_upgrade(*, yes: bool, dry_run: bool) -> bool:
     if dry_run:
         return False
@@ -1866,6 +1949,23 @@ def anchor_project_root(start: Path) -> Path | None:
     return primary
 
 
+def _inside_current_repo(cwd: Path, root: Path) -> bool:
+    """False when ``root`` lies outside the git repository ``cwd`` is in.
+
+    From a linked worktree, :func:`anchor_project_root` can name the primary
+    checkout; bare ``anchor`` then only prints the upgrade command rather than
+    offering to rewrite a checkout the user is not standing in.
+    """
+    top = _git_toplevel(cwd)
+    if top is None:
+        return True
+    try:
+        root.resolve().relative_to(top)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _bare_anchor() -> None:
     """Empty ``anchor``: report an existing setup, or offer ``anchor init`` on a TTY."""
     cwd = Path.cwd()
@@ -1875,8 +1975,16 @@ def _bare_anchor() -> None:
             f"already set up for Anchor at {root} — next: "
             "`anchor work`, `anchor plans`, `anchor draft`"
         )
+        drift = scaffold_drift(root)
+        if not drift_pending(drift):
+            return
+        print(format_drift_summary(drift))
+        if _interactive() and _inside_current_repo(cwd, root):
+            offer_upgrade(root)
+        else:
+            print(f"run `{upgrade_hint(root)}` to update")
         return
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    if not _interactive():
         _refuse_empty_argv()
     try:
         answer = input(
@@ -2019,6 +2127,18 @@ def scaffold_main(argv: list[str] | None = None) -> None:
         )
         return
 
+    # Already scaffolded: on a terminal, offer the safe upgrade before anything
+    # else (the platform survey included); a no refuses as the conflict check would.
+    if (not args.dry_run and not args.yes and _interactive()
+            and find_manifest_path(project_dir) is not None):
+        drift = scaffold_drift(project_dir)
+        if drift_pending(drift):
+            print(f"'{project_dir}' is already set up for Anchor.")
+            print(format_drift_summary(drift))
+            if offer_upgrade(project_dir):
+                return
+            raise SystemExit(1)
+
     # A missing directory is created with the files, under the same confirmation:
     # a dry run or an unconfirmed run leaves nothing on disk.
     create_dir = not project_dir.exists()
@@ -2068,6 +2188,10 @@ def scaffold_main(argv: list[str] | None = None) -> None:
             print(f"  {c}", file=sys.stderr)
         print("\nResolve these (move, rename, or remove) and re-run. Nothing was written.",
               file=sys.stderr)
+        if find_manifest_path(project_dir) is not None:
+            print(f"This project is already set up for Anchor: `{upgrade_hint(project_dir)}` "
+                  "updates it to the current scaffold (`--check` previews).",
+                  file=sys.stderr)
         raise SystemExit(1)
 
     print(format_scaffold_findings(
