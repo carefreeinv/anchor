@@ -38,16 +38,21 @@ merges, no force, unless explicitly asked. Shipping a version is `/tag` +
    itself; if there are uncommitted changes the user wants pushed, they need
    to be committed first (by the user, or by `/work`'s normal feature-branch
    commit flow) — `/push` does not commit on your behalf.
-3. **Risk line for protected branches.** If the current branch is
+3. **Protected branch check.** Run `python scripts/branch_protection.py
+   <branch>` (`.anchor/scripts/` in a scaffolded project). If it says
+   **protected**, do not push: the host refuses direct pushes, and the route is
+   a pull request. Offer to push the integration branch instead and give
+   `gh pr create --base <branch> --head <integration>`.
+4. **Risk line for integration branches.** If the current branch is
    `main`/`master`/`dev`/`develop`, print a one-line risk note (pushing
    directly to an integration/mainline branch bypasses `/review`) and require
    explicit confirmation before continuing — do not silently proceed even
    under an otherwise-non-interactive flow.
-4. **Confirm.** Show the exact command, branch, and remote before running
+5. **Confirm.** Show the exact command, branch, and remote before running
    anything. No confirmation is skipped by default; there is no `--yes` that
    bypasses this (unlike `/deploy`) because a push is directly visible to
    collaborators the moment it lands.
-5. **Push.**
+6. **Push.**
    ```bash
    git push -u <remote> <branch>
    ```
@@ -56,7 +61,7 @@ merges, no force, unless explicitly asked. Shipping a version is `/tag` +
    ```bash
    git push --follow-tags <remote> <branch>
    ```
-6. **Report** the exact ref pushed, the remote URL/branch it landed on, and
+7. **Report** the exact ref pushed, the remote URL/branch it landed on, and
    (if `--tags`) which tags went with it.
 
 ## Safety

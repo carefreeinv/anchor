@@ -131,6 +131,9 @@ concern is recorded rather than discovered later.
    again is a cheap sanity check that nothing else got left behind) — or
    `gh release create` when `gh` is available and the user wants a GitHub
    Release.
+   **Protected base** (`python scripts/branch_protection.py <base>`): push the
+   tag only, never the base; the base's commits reach it through a pull request.
+   `anchor release --push` does this itself.
 6. Print verify steps: `git describe --tags`, the list of unmerged work this
    release deliberately excludes, and the release URL if one was created.
 

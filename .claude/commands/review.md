@@ -563,6 +563,21 @@ If not ahead: report and stop (with `--promote`, say why).
 | **Skip** | Leave branches as-is |
 | **Defer** | Note only; no merge |
 
+### Protected mainline (check before Promote)
+
+Run `python scripts/branch_protection.py <mainline>` (`.anchor/scripts/` in a
+scaffolded project). It reads `branches.protected` in `ANCHOR.yml` and, for a
+GitHub `origin`, the branch's rules via `gh`; offline, `main`/`master` count as
+protected and it says host rules were not checked. **Protected** →
+
+- Survey option **Promote to main** becomes **Push integration and open a pull
+  request**. Never merge into, commit on, or push the mainline locally.
+- On that answer: confirm, then `git push origin <integration>`; confirm again,
+  then `gh pr create --base <mainline> --head <integration>` (no `gh` → print
+  that command). The pull request merges on the host, squash when the host
+  requires linear history. Never change the host's protection rules.
+- Plans-only lane moves commit on the integration branch, not the mainline.
+
 ### Merge integration → mainline (Promote only)
 
 1. Clean tree required; else stop.

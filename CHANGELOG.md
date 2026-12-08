@@ -6,6 +6,10 @@ Newest first.
 
 ## [Unreleased]
 
+### Changed
+
+- **Anchor never merges into, or pushes, a protected mainline; it promotes through a pull request.** `anchor review --promote` on a protected `main` asks `push` / `skip` instead of fast-forwarding: `push` pushes the integration branch (never forced), leaves `main` untouched and prints `gh pr create --base main --head dev`. `anchor watch --promote` never moves or pushes a protected mainline and reports `skipped: protected` with that command. `anchor release --push` and `watch --release --push` push only the tag when the release base is protected. A branch is protected when `ANCHOR.yml` lists it under `branches.protected`, or when `origin` is on GitHub and its rules (read with `gh api`) block direct updates or require a pull request; when `origin` is on GitHub but `gh` cannot answer, `main` and `master` count as protected and the result says host rules were not checked. **Projects with no GitHub `origin` and no `ANCHOR.yml` entry promote exactly as before.** After a squash-merged pull request, a protected `main` whose tree equals `dev`'s is no longer offered for promotion. New `scripts/branch_protection.py <branch>` prints the answer and its source (also shipped to scaffolded projects under `.anchor/scripts/`). The `/review`, `/push` and `/release` skills follow the same rule, and plan lane moves commit on the integration branch when the mainline is protected.
+
 ### Fixed
 
 - **`mqtt_load_publish` reports a missing broker or topic before a missing `paho-mqtt`.** Without a broker URL, the publisher said `needs paho-mqtt` on machines without the library and `no broker` on machines with it. It now checks `ANCHOR_MQTT_URL` and the topic first, so the same configuration gets the same answer everywhere; `paho-mqtt` is still required to actually publish.

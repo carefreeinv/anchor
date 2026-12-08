@@ -1,0 +1,278 @@
+"""Protected branches: one lookup (config, host, default) and the paths that obey it."""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import anchor_ops as ops
+import branch_protection as bp
+import pytest
+from test_anchor_cli import cli
+
+GH_URL = "https://github.com/acme/app.git"
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(root), *args], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cache():
+    bp._HOST_CACHE.clear()
+    yield
+    bp._HOST_CACHE.clear()
+
+
+def _stub_gh(tmp_path: Path, monkeypatch, *, protected: set[str] | None) -> Path:
+    """A fake ``gh`` on PATH. ``protected=None`` makes every call fail (offline)."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    log = tmp_path / "gh-calls.txt"
+    if protected is None:
+        body = "#!/bin/sh\necho \"$@\" >> '{log}'\necho 'error connecting' >&2\nexit 1\n"
+    else:
+        rules = json.dumps([{"type": "pull_request"}, {"type": "update"}])
+        cases = "".join(
+            f"  */rules/branches/{b}) echo '{rules}' ;;\n"
+            f"  */branches/{b}) echo '{{\"protected\": true}}' ;;\n"
+            for b in sorted(protected)
+        )
+        body = (
+            "#!/bin/sh\necho \"$@\" >> '{log}'\ncase \"$2\" in\n" + cases
+            + "  */rules/branches/*) echo '[]' ;;\n"
+            "  */branches/*) echo '{{\"protected\": false}}' ;;\n"
+            "  *) exit 1 ;;\nesac\n"
+        )
+    gh = bindir / "gh"
+    gh.write_text(body.replace("{log}", str(log)).replace("{{", "{").replace("}}", "}"),
+                  encoding="utf-8")
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    return log
+
+
+def _github_origin(root: Path, bare: Path | None = None) -> None:
+    """origin reads as github.com; pushes go to the local *bare* repo."""
+    _git(root, "remote", "add", "origin", GH_URL)
+    if bare is not None:
+        _git(root, "config", f"url.{bare}.pushInsteadOf", GH_URL)
+
+
+def _dev_ahead(root: Path) -> str:
+    _git(root, "checkout", "-q", "-b", "dev")
+    (root / "extra.txt").write_text("ahead\n", encoding="utf-8")
+    _git(root, "add", "extra.txt")
+    _git(root, "commit", "-q", "-m", "dev ahead")
+    return _git(root, "rev-parse", "dev")
+
+
+def _bare(tmp_path: Path, root: Path) -> Path:
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    _git(root, "push", "-q", str(bare), "main")
+    return bare
+
+
+def _remote_sha(bare: Path, branch: str) -> str | None:
+    p = subprocess.run(["git", "-C", str(bare), "rev-parse", "-q", "--verify", branch],
+                       capture_output=True, text=True, check=False)
+    return p.stdout.strip() or None
+
+
+# --- config ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("branches:\n  protected: [main, release]\n", ["main", "release"]),
+    ("branches:\n  protected:\n    - main\n    - 'stable'  # comment\n", ["main", "stable"]),
+    ("version: 1\nbranches:\n  other: x\n", []),
+    ("rules: []\n", []),
+])
+def test_configured_protected_reads_flow_and_block_lists(tmp_path, text, expected):
+    (tmp_path / "ANCHOR.yml").write_text(text, encoding="utf-8")
+    assert bp.configured_protected(tmp_path) == expected
+
+
+def test_missing_config_is_empty_and_a_scalar_is_an_error(tmp_path):
+    assert bp.configured_protected(tmp_path) == []
+    (tmp_path / "ANCHOR.yml").write_text("branches:\n  protected: main\n", encoding="utf-8")
+    with pytest.raises(bp.ConfigError):
+        bp.configured_protected(tmp_path)
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://github.com/acme/app.git", ("acme", "app")),
+    ("git@github.com:acme/app.git", ("acme", "app")),
+    ("ssh://git@github.com/acme/app", ("acme", "app")),
+    ("https://gitlab.com/acme/app.git", None),
+])
+def test_github_repo_parses_origin(git_repo, url, expected):
+    _git(git_repo, "remote", "add", "origin", url)
+    assert bp.github_repo(git_repo) == expected
+
+
+# --- is_protected ------------------------------------------------------------------
+
+
+def test_local_repo_without_config_is_unprotected(git_repo):
+    p = bp.is_protected(git_repo, "main")
+    assert (p.protected, p.source) == (False, "none")
+
+
+def test_config_marks_a_branch_protected(git_repo):
+    (git_repo / "ANCHOR.yml").write_text("branches:\n  protected: [main]\n", encoding="utf-8")
+    assert bp.is_protected(git_repo, "main").source == "config"
+    assert not bp.is_protected(git_repo, "dev").protected
+
+
+def test_host_rules_decide_when_gh_answers(git_repo, tmp_path, monkeypatch):
+    _github_origin(git_repo)
+    log = _stub_gh(tmp_path, monkeypatch, protected={"main"})
+    main, dev = bp.is_protected(git_repo, "main"), bp.is_protected(git_repo, "dev")
+    assert (main.protected, main.source, main.host_checked) == (True, "host", True)
+    assert (dev.protected, dev.source) == (False, "host")
+    calls = log.read_text().splitlines()
+    bp.is_protected(git_repo, "main")
+    assert log.read_text().splitlines() == calls  # cached per run
+
+
+def test_offline_host_falls_back_to_defaults_and_says_so(git_repo, tmp_path, monkeypatch):
+    _github_origin(git_repo)
+    _stub_gh(tmp_path, monkeypatch, protected=None)
+    main = bp.is_protected(git_repo, "main")
+    assert (main.protected, main.source, main.host_checked) == (True, "default", False)
+    assert "host rules were not checked" in main.note
+    assert not bp.is_protected(git_repo, "dev").protected
+
+
+def test_missing_gh_still_applies_config(git_repo, monkeypatch):
+    _github_origin(git_repo)
+    monkeypatch.setattr(bp.shutil, "which", lambda _name: None)
+    (git_repo / "ANCHOR.yml").write_text("branches:\n  protected: [dev]\n", encoding="utf-8")
+    assert bp.is_protected(git_repo, "dev").source == "config"
+    assert bp.is_protected(git_repo, "main").source == "default"
+
+
+# --- review --promote --------------------------------------------------------------
+
+
+def test_promote_to_a_protected_main_pushes_dev_and_names_the_pr(git_repo, tmp_path):
+    bare = _bare(tmp_path, git_repo)
+    _git(git_repo, "remote", "add", "origin", str(bare))
+    (git_repo / ".plans" / "review-needed").mkdir(parents=True)
+    (git_repo / "ANCHOR.yml").write_text("branches:\n  protected: [main]\n", encoding="utf-8")
+    main_before = _git(git_repo, "rev-parse", "main")
+    dev_sha = _dev_ahead(git_repo)
+
+    code, doc = cli(["review", "--promote", "--root", str(git_repo), "--json"],
+                    interactive=True, answers=["push"])
+
+    assert code == 0, doc
+    assert doc["result"]["merged"] is False
+    assert doc["result"]["pushed"] == ["dev"]
+    assert _git(git_repo, "rev-parse", "main") == main_before
+    assert _remote_sha(bare, "main") == main_before
+    assert _remote_sha(bare, "dev") == dev_sha
+    assert "gh pr create --base main --head dev" in " ".join(doc["notes"])
+
+
+def test_promote_skip_on_a_protected_main_pushes_nothing(git_repo, tmp_path):
+    bare = _bare(tmp_path, git_repo)
+    _git(git_repo, "remote", "add", "origin", str(bare))
+    (git_repo / ".plans" / "review-needed").mkdir(parents=True)
+    (git_repo / "ANCHOR.yml").write_text("branches:\n  protected: [main]\n", encoding="utf-8")
+    main_before = _git(git_repo, "rev-parse", "main")
+    _dev_ahead(git_repo)
+
+    code, doc = cli(["review", "--promote", "--root", str(git_repo), "--json"],
+                    interactive=True, answers=["skip"])
+
+    assert code == 0, doc
+    assert _git(git_repo, "rev-parse", "main") == main_before
+    assert _remote_sha(bare, "dev") is None
+
+
+def test_host_protected_main_is_never_fast_forwarded(git_repo, tmp_path, monkeypatch):
+    bare = _bare(tmp_path, git_repo)
+    _github_origin(git_repo, bare)
+    _stub_gh(tmp_path, monkeypatch, protected={"main"})
+    (git_repo / ".plans" / "review-needed").mkdir(parents=True)
+    main_before = _git(git_repo, "rev-parse", "main")
+    dev_sha = _dev_ahead(git_repo)
+
+    code, doc = cli(["review", "--promote", "--root", str(git_repo), "--json"],
+                    interactive=True, answers=["push"])
+
+    assert code == 0, doc
+    assert doc["result"]["protection"]["source"] == "host"
+    assert _git(git_repo, "rev-parse", "main") == main_before
+    assert _remote_sha(bare, "main") == main_before
+    assert _remote_sha(bare, "dev") == dev_sha
+
+
+def test_unprotected_main_still_fast_forwards(git_repo, tmp_path, monkeypatch):
+    _github_origin(git_repo)
+    _stub_gh(tmp_path, monkeypatch, protected=set())
+    (git_repo / ".plans" / "review-needed").mkdir(parents=True)
+    dev_sha = _dev_ahead(git_repo)
+
+    code, doc = cli(["review", "--promote", "--root", str(git_repo), "--json"],
+                    interactive=True, answers=["promote"])
+
+    assert code == 0, doc
+    assert doc["result"]["merged"] is True
+    assert _git(git_repo, "rev-parse", "main") == dev_sha
+
+
+def test_squash_merged_dev_is_not_offered_again(git_repo):
+    """After a squash PR, main has dev's tree but not its commits: nothing to promote."""
+    (git_repo / "ANCHOR.yml").write_text("branches:\n  protected: [main]\n", encoding="utf-8")
+    _git(git_repo, "add", "ANCHOR.yml")
+    _git(git_repo, "commit", "-q", "-m", "config")
+    _dev_ahead(git_repo)
+    _git(git_repo, "checkout", "-q", "main")
+    _git(git_repo, "merge", "-q", "--squash", "dev")
+    _git(git_repo, "commit", "-q", "-m", "squash dev")
+    assert ops._promote_hint(str(git_repo)) is None
+
+    _git(git_repo, "checkout", "-q", "dev")
+    (git_repo / "more.txt").write_text("more\n", encoding="utf-8")
+    _git(git_repo, "add", "more.txt")
+    _git(git_repo, "commit", "-q", "-m", "more")
+    assert ops._promote_hint(str(git_repo)) is not None
+
+
+# --- watch --promote ---------------------------------------------------------------
+
+
+def test_watch_never_promotes_a_protected_main(git_repo, tmp_path):
+    bare = _bare(tmp_path, git_repo)
+    _git(git_repo, "remote", "add", "origin", str(bare))
+    (git_repo / ".plans" / "review-needed").mkdir(parents=True)
+    (git_repo / "ANCHOR.yml").write_text("branches:\n  protected: [main]\n", encoding="utf-8")
+    main_before = _git(git_repo, "rev-parse", "main")
+    _dev_ahead(git_repo)
+
+    _, doc = cli(["watch", "--once", "--no-run", "--promote", "--json",
+                  "--root", str(git_repo)])
+
+    promo = doc["result"]["promote"]
+    assert promo["ok"] is False and promo["skipped"] == "protected"
+    assert "gh pr create --base main --head dev" in promo["error"]
+    assert _git(git_repo, "rev-parse", "main") == main_before
+    assert _remote_sha(bare, "dev") is None  # unattended: never pushes
+
+
+# --- release -----------------------------------------------------------------------
+
+
+def test_release_never_pushes_a_protected_base(git_repo):
+    (git_repo / "ANCHOR.yml").write_text("branches:\n  protected: [main]\n", encoding="utf-8")
+    refs, note = ops._release_push_refs(git_repo, "main", "v1.0.0")
+    assert refs == ["v1.0.0"]
+    assert note and "pull request" in note
+    assert ops._release_push_refs(git_repo, "dev", "v1.0.0") == (["dev", "v1.0.0"], None)

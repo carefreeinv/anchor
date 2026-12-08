@@ -1329,12 +1329,25 @@ def merge_critic_verdicts(first: str, second: str) -> str:
 
 
 def _promote_hint(root: str) -> tuple[str, str, int] | None:
+    import branch_protection
     import pending_merges
 
     try:
-        return pending_merges.promotion_ahead(root)
+        promo = pending_merges.promotion_ahead(root)
     except pending_merges.GitError:
         return None
+    if promo is None:
+        return None
+    integ, main, _n = promo
+    # A protected mainline takes squash-merged pull requests, which leave
+    # integration "ahead" by ancestry forever: identical trees mean promoted.
+    if _git_c(Path(root), "diff", "--quiet", main, integ).returncode == 0:
+        try:
+            if branch_protection.is_protected(root, main).protected:
+                return None
+        except branch_protection.ConfigError:
+            pass  # the promote path reports a bad config
+    return promo
 
 
 @_op("review.list", mutates=False, requires=None)
@@ -1402,6 +1415,55 @@ def ff_mainline(root: Path, integ: str, main: str) -> str:
     return head
 
 
+def _mainline_guard(root: Path, integ: str, main: str) -> dict[str, Any] | None:
+    """When *main* is protected: how it was decided and the pull-request route."""
+    import branch_protection
+
+    try:
+        prot = branch_protection.is_protected(root, main)
+    except branch_protection.ConfigError as exc:
+        raise CliError(str(exc)) from exc
+    if not prot.protected:
+        return None
+    return {
+        "branch": main,
+        "source": prot.source,
+        "host_checked": prot.host_checked,
+        "note": prot.note,
+        "pull_request": branch_protection.pull_request_command(integ, main),
+    }
+
+
+def _promote_via_pull_request(
+    params: ReviewPromoteParams, answers: Answers, res: Result,
+    integ: str, main: str, n: int, guard: dict[str, Any],
+) -> Result:
+    """Protected mainline: never move it locally; push integration, name the PR."""
+    res.notes.append(f"{guard['note']}: promotion goes through a pull request")
+    choice = answers.choose(
+        "promote-decision",
+        f"{main} is protected. Push {integ} ({n} commit(s) ahead) to origin "
+        f"and open a pull request into {main}?",
+        ("push", "skip"),
+    )
+    res.data["decision"] = choice
+    res.data["merged"] = False
+    if choice != "push":
+        res.notes.append(f"not pushed; {main} unchanged. Pull request: {guard['pull_request']}")
+        return res
+    pushed = _git_c(Path(params.root), "push", "origin", f"{integ}:refs/heads/{integ}")
+    if pushed.returncode != 0:
+        raise CliError(
+            f"push of {integ} failed: {(pushed.stderr or pushed.stdout).strip()}; "
+            f"{main} unchanged"
+        )
+    res.data["pushed"] = [integ]
+    res.notes.append(
+        f"pushed {integ}; {main} unchanged. Open the pull request: {guard['pull_request']}"
+    )
+    return res
+
+
 @_op("review.promote", mutates=True, requires=NEEDS_OPERATOR)
 def op_review_promote(params: ReviewPromoteParams, answers: Answers, _ctx: Ctx) -> Result:
     """Empty-queue promotion: FF integration → mainline after a TTY promote."""
@@ -1418,6 +1480,10 @@ def op_review_promote(params: ReviewPromoteParams, answers: Answers, _ctx: Ctx) 
     res.data["promote"] = {
         "integration": integ, "mainline": main, "ahead": n,
     }
+    guard = _mainline_guard(Path(params.root), integ, main)
+    if guard:
+        res.data["protection"] = guard
+        return _promote_via_pull_request(params, answers, res, integ, main, n, guard)
     choice = answers.choose(
         "promote-decision",
         f"Promote {integ} → {main} ({n} commit(s) ahead)?",
@@ -3290,6 +3356,17 @@ def _watch_promote(params: WatchParams, ctx: Ctx, root: Path) -> dict[str, Any]:
     if not promo:
         return {"ok": False, "skipped": "not-ahead"}
     integ, main, n = promo
+    try:
+        guard = _mainline_guard(root, integ, main)
+    except CliError as exc:
+        return {"ok": False, "skipped": "protection-config", "error": str(exc)}
+    if guard:
+        # Unattended: never push, never move a protected mainline.
+        return {
+            "ok": False, "skipped": "protected", "integration": integ,
+            "mainline": main, "ahead": n, "protection": guard,
+            "error": f"{guard['note']}; push {integ} and open: {guard['pull_request']}",
+        }
     _watch_status(ctx, params, f"promote {integ} → {main} starting")
     try:
         sha = ff_mainline(root, integ, main)
@@ -3571,6 +3648,20 @@ def _changelog_has_section(root: Path, version: str) -> bool:
     return bool(re.search(rf"^## \[{bare}\]", path.read_text(encoding="utf-8"), re.M))
 
 
+def _release_push_refs(root: Path, base: str, tag: str) -> tuple[list[str], str | None]:
+    """Refs a release pushes. A protected base is never pushed: only the tag goes,
+    and the note names the pull-request route for the base's commits."""
+    import branch_protection
+
+    try:
+        prot = branch_protection.is_protected(root, base)
+    except branch_protection.ConfigError as exc:
+        raise CliError(str(exc)) from exc
+    if not prot.protected:
+        return [base, tag], None
+    return [tag], f"{prot.note}: pushed tag {tag} only; land {base} through a pull request"
+
+
 def _unpushed_release(root: Path) -> dict[str, Any] | None:
     """Report (never push) the latest release when HEAD has moved and origin lacks it."""
     tag = _last_semver_tag(root)
@@ -3657,7 +3748,12 @@ def watch_release_recover(root: Path, push: bool) -> dict[str, Any] | None:
                 f"publish it yourself so later commits on {base} stay unpublished"
             )
             return out
-        remote = _git_c(root, "push", "--atomic", "origin", base, tag)
+        refs_out, protected_note = _release_push_refs(root, base, tag)
+        if base not in refs_out and f"refs/tags/{tag}" in refs:
+            return None  # protected base: the tag is all a release publishes
+        remote = _git_c(root, "push", "--atomic", "origin", *refs_out)
+        if protected_note:
+            out["note"] = protected_note
     elif _git_c(root, "for-each-ref", "--contains", head, "refs/remotes/origin").stdout.strip():
         # Offline: a remote-tracking branch holds the release, so the atomic
         # push that sent it also sent the tag.
@@ -3665,7 +3761,7 @@ def watch_release_recover(root: Path, push: bool) -> dict[str, Any] | None:
     if remote.returncode != 0:
         out["error"] = f"tag {tag} is not pushed: {remote.stderr.strip() or 'git failed'}"
         return out
-    out.update(exit_code=EXIT_OK, pushed=[base, tag])
+    out.update(exit_code=EXIT_OK, pushed=refs_out)
     return out
 
 
@@ -4100,13 +4196,16 @@ def op_release_ship(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Resul
             raise CliError(
                 f"tag {tag} is not the tip of {base}; pushing would publish other commits"
             )
+        refs_out, protected_note = _release_push_refs(root, base, tag)
         pushed = subprocess.run(
-            ["git", "-C", str(root), "push", "--atomic", "origin", base, tag],
+            ["git", "-C", str(root), "push", "--atomic", "origin", *refs_out],
             capture_output=True, text=True, check=False,
         )
         if pushed.returncode != 0:
             raise CliError(pushed.stderr.strip() or "git push failed")
-        res.data["pushed"] = [base, tag]
+        res.data["pushed"] = refs_out
+        if protected_note:
+            res.notes.append(protected_note)
     if not params.yes and not params.push:
         res.exit_code = EXIT_NEEDS_OPERATOR
         res.need("ship", NEEDS_OPERATOR, "pass --yes to tag or --push to publish")

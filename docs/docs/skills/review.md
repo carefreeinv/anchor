@@ -163,6 +163,10 @@ human runs `/review --promote`):
 2. Survey: **Promote to main** | **Skip** | **Defer**.
 3. Promote → merge integration → mainline (same conflict / push rules). No plan
    lane moves.
+4. **Protected mainline** (`ANCHOR.yml` `branches.protected`, or the GitHub
+   rules read with `gh`): never merged locally. The survey offers **Push
+   integration and open a pull request** instead; the pull request merges on
+   the host. Plan lane moves then commit on the integration branch.
 
 ## Install (platform wiring)
 
