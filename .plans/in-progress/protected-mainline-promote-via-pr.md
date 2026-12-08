@@ -168,7 +168,7 @@ never a local merge.
 
 - [x] Step 1: merge main into dev (gated) — f84804b, gate green
 - [x] Step 2: back up and restore local main to origin/main — backup at e1c62b2; fetch via HTTPS + gh credential helper
-- [ ] Step 3: push dev, open the dev → main PR
+- [x] Step 3: push dev, open the dev → main PR — https://github.com/carefreeinv/anchor/pull/27 (squash)
 - [ ] Step 4: protection lookup (config + host)
 - [ ] Step 5: enforce in promote, watch and release
 - [ ] Step 6: tests with a bare remote and stubbed gh
