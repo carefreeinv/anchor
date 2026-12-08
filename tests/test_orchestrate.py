@@ -3005,3 +3005,15 @@ def test_split_tasks_without_a_steps_heading_reads_the_whole_plan():
     # A planner's bare table has no heading: today's behaviour is kept.
     plan = "| # | Task |\n|---|---|\n| 1 | a |\n| 2 | b |\n"
     assert split_tasks(plan) == ["a", "b"]
+
+
+def test_split_tasks_ignores_steps_to_reproduce():
+    plan = (
+        "# Bug\n\n## Steps to reproduce\n\n1. run x\n2. see y\n\n"
+        "## Steps\n\n| # | Task | Touches | Verify by | Route |\n"
+        "|---|------|---------|-----------|-------|\n"
+        "| 1 | fix a | a.py | `pytest a` | small |\n"
+        "| 2 | fix b | b.py | `pytest b` | small |\n"
+    )
+    assert len(split_tasks(plan)) == 2
+    assert all("run x" not in t for t in split_tasks(plan))

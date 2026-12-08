@@ -84,7 +84,10 @@ def has_goal_section(text: str) -> bool:
 
 # --- the Steps section ---------------------------------------------------------
 
-_STEPS_HEADING_RE = re.compile(r"^##[ \t]+Steps\b.*$", re.MULTILINE | re.IGNORECASE)
+# "## Steps", optionally "(…)" after it; never "## Steps to reproduce".
+_STEPS_HEADING_RE = re.compile(
+    r"^##[ \t]+Steps(?:[ \t]*\([^)\n]*\))?[ \t:]*\r?$", re.MULTILINE | re.IGNORECASE
+)
 _H2_RE = re.compile(r"^##[ \t]+\S", re.MULTILINE)
 
 

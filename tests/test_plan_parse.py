@@ -261,3 +261,18 @@ def test_step_verify_cells_skip_run_report_rows():
         "| 1 | a | failed |\n| 2 | b | not-run |\n"
     )
     assert step_verify_cells(plan) == ["`pytest -q`", "`ruff check .`"]
+
+
+def test_steps_section_skips_steps_to_reproduce():
+    from plan_parse import step_verify_cells, steps_section
+
+    plan = (
+        "# Bug\n\n## Steps to reproduce\n\n1. run x\n2. see y\n\n"
+        "## Steps (table)\n\n| # | Task | Touches | Verify by | Route |\n"
+        "|---|------|---------|-----------|-------|\n"
+        "| 1 | fix a | a.py | `pytest a` | small |\n"
+    )
+    section = steps_section(plan)
+    assert "run x" not in section
+    assert "fix a" in section
+    assert step_verify_cells(plan) == ["`pytest a`"]
