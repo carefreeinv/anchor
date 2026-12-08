@@ -1714,3 +1714,217 @@ def test_upgrade_hint_quotes_a_path_with_spaces(tmp_path, monkeypatch):
     assert anchor.upgrade_hint(tmp_path / "my project") == (
         f"anchor init '{tmp_path / 'my project'}' --upgrade"
     )
+
+# --- --upgrade can add platforms and fleet tooling -------------------------------
+
+
+def _inputs(monkeypatch, *replies):
+    """Feed ``replies`` to input(); record prompts; fail on an extra prompt."""
+    prompts: list[str] = []
+    queue = list(replies)
+
+    def fake(prompt=""):
+        prompts.append(prompt)
+        if not queue:
+            raise AssertionError(f"unexpected prompt: {prompt!r}")
+        reply = queue.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    monkeypatch.setattr("builtins.input", fake)
+    return prompts
+
+
+def _grok_project(tmp_path, monkeypatch):
+    _scaffold_env(tmp_path, monkeypatch)
+    anchor.main(["./p", "--platform", "grok", "--framework", "node", "--yes"])
+    project = (tmp_path / "p").resolve()
+    monkeypatch.chdir(project)
+    return project
+
+
+def _manifest(project):
+    return json.loads((project / anchor.MANIFEST_NAME).read_text())
+
+
+def test_offered_platforms_leaves_out_present_ones():
+    assert anchor.offered_platforms() == list(anchor.PLATFORMS)
+    assert "grok" not in anchor.offered_platforms(["grok"])
+    assert "local" in anchor.offered_platforms(["local:qwen3"])
+    every_model = [f"local:{m}" for m in anchor.LOCAL_MODEL_FILES]
+    assert "local" not in anchor.offered_platforms(every_model)
+
+
+def test_survey_prompts_are_unchanged(monkeypatch, capsys):
+    order = list(anchor.PLATFORMS)
+    prompts = _inputs(monkeypatch, "1,3", "n")
+    keys, fleet = anchor.survey()
+    assert keys == [order[0], order[2]] and fleet is False
+    out = capsys.readouterr().out
+    assert "Which platform(s) should this project be optimized for?" in out
+    assert f"  1. {anchor.PLATFORMS[order[0]]['label']}" in out
+    assert prompts[0] == "\nEnter numbers, comma-separated (e.g. 1,3): "
+
+
+def test_pick_platforms_offers_only_missing_local_models(monkeypatch, capsys):
+    offered = anchor.offered_platforms(["local:qwen3"])
+    n = str(offered.index("local") + 1)
+    _inputs(monkeypatch, n, "gemma3")
+    assert anchor.pick_platforms(["local:qwen3"]) == ["local:gemma3"]
+    assert "qwen3" not in capsys.readouterr().out.split("Which local model(s)?")[1]
+    _inputs(monkeypatch, n, "qwen3")
+    with pytest.raises(SystemExit, match="Unknown local model 'qwen3'"):
+        anchor.pick_platforms(["local:qwen3"])
+
+
+def test_pick_platforms_empty_reply_is_none_only_when_allowed(monkeypatch):
+    _inputs(monkeypatch, "")
+    assert anchor.pick_platforms(["grok"], allow_none=True) == []
+    _inputs(monkeypatch, "")
+    with pytest.raises(SystemExit, match="No selection made"):
+        anchor.pick_platforms()
+
+
+def test_upgrade_adds_a_platform_and_records_it(tmp_path, monkeypatch, capsys):
+    project = _grok_project(tmp_path, monkeypatch)
+    anchor.upgrade_project(project, yes=True, add_platforms=["claude"])
+    assert (project / "CLAUDE.md").is_file()
+    assert (project / ".claude" / "commands" / "review.md").is_file()
+    m = _manifest(project)
+    assert m["platforms"] == ["grok", "claude"]
+    assert ".claude/commands/review.md" in m["files"]
+    assert "ADD     platform claude" in capsys.readouterr().out
+
+
+def test_upgrade_add_platform_dry_run_writes_nothing(tmp_path, monkeypatch, capsys):
+    project = _grok_project(tmp_path, monkeypatch)
+    before = (project / anchor.MANIFEST_NAME).read_text()
+    anchor.upgrade_project(project, dry_run=True, add_platforms=["claude"])
+    assert (project / anchor.MANIFEST_NAME).read_text() == before
+    assert not (project / ".claude").exists()
+    assert "ADD   .claude/commands/work.md" in capsys.readouterr().out
+
+
+def test_upgrade_add_platform_declined_writes_nothing(tmp_path, monkeypatch):
+    project = _grok_project(tmp_path, monkeypatch)
+    before = (project / anchor.MANIFEST_NAME).read_text()
+    _tty(monkeypatch, True)
+    prompts = _inputs(monkeypatch, "n")
+    with pytest.raises(SystemExit, match="Aborted"):
+        anchor.upgrade_project(project, add_platforms=["claude"])
+    assert prompts == ["Apply upgrade plan? [y/N]: "]
+    assert (project / anchor.MANIFEST_NAME).read_text() == before
+    assert not (project / ".claude").exists()
+
+
+def test_upgrade_never_claims_an_existing_unmanaged_file(tmp_path, monkeypatch, capsys):
+    project = _grok_project(tmp_path, monkeypatch)
+    (project / "CLAUDE.md").write_text("mine")
+    anchor.upgrade_project(project, yes=True, add_platforms=["claude"])
+    assert (project / "CLAUDE.md").read_text() == "mine"
+    assert "CLAUDE.md" not in _manifest(project)["files"]
+    assert "SKIP  CLAUDE.md" in capsys.readouterr().out
+
+
+def test_upgrade_adding_a_present_platform_is_a_no_op(tmp_path, monkeypatch, capsys):
+    project = _grok_project(tmp_path, monkeypatch)
+    before = _manifest(project)
+    anchor.upgrade_project(project, yes=True, add_platforms=["grok"])
+    out = capsys.readouterr().out
+    assert "Settings:" not in out and "Nothing to do" in out
+    assert _manifest(project)["platforms"] == before["platforms"]
+
+
+@pytest.mark.parametrize("key", ["nope", "local", "local:nope"])
+def test_upgrade_unknown_platform_fails_before_any_output(tmp_path, monkeypatch, capsys, key):
+    project = _grok_project(tmp_path, monkeypatch)
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        anchor.upgrade_project(project, yes=True, add_platforms=[key])
+    assert capsys.readouterr().out == ""
+
+
+def test_upgrade_tty_question_adds_the_chosen_platform(tmp_path, monkeypatch):
+    project = _grok_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+    n = str(anchor.offered_platforms(["grok"]).index("claude") + 1)
+    prompts = _inputs(monkeypatch, "y", n, "n", "y")
+    anchor.main(["--upgrade"])
+    assert prompts[0] == "Add a platform or fleet tooling? [y/N] "
+    assert _manifest(project)["platforms"] == ["grok", "claude"]
+    assert (project / ".claude" / "commands" / "work.md").is_file()
+
+
+@pytest.mark.parametrize("reply", ["", "n", EOFError()])
+def test_upgrade_tty_question_declined_changes_nothing(tmp_path, monkeypatch, capsys, reply):
+    project = _grok_project(tmp_path, monkeypatch)
+    before = (project / anchor.MANIFEST_NAME).read_text()
+    _tty(monkeypatch, True)
+    prompts = _inputs(monkeypatch, reply)
+    anchor.main(["--upgrade"])
+    # A current scaffold is still asked, and then has nothing to do.
+    assert len(prompts) == 1 and "Nothing to do" in capsys.readouterr().out
+    assert (project / anchor.MANIFEST_NAME).read_text() == before
+
+
+@pytest.mark.parametrize("at", [0, 1, 2])
+def test_upgrade_tty_question_ctrl_c_exits_130(tmp_path, monkeypatch, at):
+    project = _grok_project(tmp_path, monkeypatch)
+    before = (project / anchor.MANIFEST_NAME).read_text()
+    _tty(monkeypatch, True)
+    n = str(anchor.offered_platforms(["grok"]).index("claude") + 1)
+    replies = ["y", n, "n"][:at] + [KeyboardInterrupt()]
+    _inputs(monkeypatch, *replies)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main(["--upgrade"])
+    assert ei.value.code == 130
+    assert (project / anchor.MANIFEST_NAME).read_text() == before
+    assert not (project / ".claude").exists()
+
+
+@pytest.mark.parametrize("tty,extra", [(False, []), (True, ["--yes"]), (True, ["--dry-run"])])
+def test_upgrade_never_asks_without_consent_to_prompt(tmp_path, monkeypatch, tty, extra):
+    _grok_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, tty)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main(["--upgrade", *extra])
+
+
+def test_bare_anchor_update_offer_never_asks_about_settings(tmp_path, monkeypatch):
+    project = _drifted_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+    prompts = _inputs(monkeypatch, "y")
+    anchor.main([])
+    assert len(prompts) == 1 and "current scaffold now?" in prompts[0]
+    assert (project / "core.md").read_text() == "NEW UPSTREAM"
+
+
+def test_upgrade_add_platform_flag_works_without_a_terminal(tmp_path, monkeypatch):
+    project = _grok_project(tmp_path, monkeypatch)
+    anchor.main(["--upgrade", "--add-platform", "claude", "--yes"])
+    assert _manifest(project)["platforms"] == ["grok", "claude"]
+
+
+def test_add_platform_without_upgrade_is_a_usage_error(tmp_path, monkeypatch, capsys):
+    _scaffold_env(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main(["--add-platform", "claude"])
+    assert ei.value.code == 2
+    assert "--add-platform needs --upgrade" in capsys.readouterr().err
+
+
+def test_upgrade_fleet_flag_dry_run_lists_fleet_files(tmp_path, monkeypatch, capsys):
+    project = _grok_project(tmp_path, monkeypatch)
+    anchor.main(["--upgrade", "--fleet", "--dry-run"])
+    out = capsys.readouterr().out
+    assert "ENABLE  fleet tooling" in out and "ADD   .anchor/scripts/" in out
+    assert not (project / ".anchor" / "scripts").exists()
+    assert _manifest(project)["fleet"] is False
+
+
+def test_upgrade_fleet_flag_records_fleet(tmp_path, monkeypatch):
+    project = _grok_project(tmp_path, monkeypatch)
+    anchor.main(["--upgrade", "--fleet", "--yes"])
+    assert _manifest(project)["fleet"] is True
+    assert (project / ".anchor" / "scripts").is_dir()

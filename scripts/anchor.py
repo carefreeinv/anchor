@@ -975,14 +975,36 @@ def print_platform_list() -> None:
           "(.anchor/scripts/, .anchor/mcp/).")
 
 
-def survey() -> tuple[list[str], bool]:
-    """Interactive prompt. Returns (platform keys, want_fleet)."""
-    print("Which platform(s) should this project be optimized for?\n")
-    order = list(PLATFORMS)
+def offered_platforms(present: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """Platform keys a picker offers, leaving out those in ``present``.
+
+    ``local`` stays on offer while any local model is not in ``present``.
+    """
+    have = {k.strip().lower() for k in present}
+    offered: list[str] = []
+    for key in PLATFORMS:
+        if key == "local":
+            if any(f"local:{m}" not in have for m in LOCAL_MODEL_FILES):
+                offered.append(key)
+        elif key not in have:
+            offered.append(key)
+    return offered
+
+
+def pick_platforms(present: list[str] | tuple[str, ...] = (), *,
+                   allow_none: bool = False) -> list[str]:
+    """Ask for platform numbers (and local models), leaving out ``present``.
+
+    An empty reply aborts unless ``allow_none``, which returns ``[]`` instead.
+    """
+    have = {k.strip().lower() for k in present}
+    order = offered_platforms(present)
     for i, key in enumerate(order, 1):
         print(f"  {i}. {PLATFORMS[key]['label']}")
     raw = input("\nEnter numbers, comma-separated (e.g. 1,3): ").strip()
     if not raw:
+        if allow_none:
+            return []
         raise SystemExit("No selection made. Aborting.")
     chosen: list[str] = []
     for tok in raw.split(","):
@@ -994,17 +1016,25 @@ def survey() -> tuple[list[str], bool]:
     keys: list[str] = []
     for key in chosen:
         if key == "local":
-            print(f"\nWhich local model(s)? {', '.join(LOCAL_MODEL_FILES)}")
+            models = [m for m in LOCAL_MODEL_FILES if f"local:{m}" not in have]
+            print(f"\nWhich local model(s)? {', '.join(models)}")
             sub_raw = input("Enter names, comma-separated: ").strip()
             subs = [s.strip().lower() for s in sub_raw.split(",") if s.strip()]
             if not subs:
                 raise SystemExit("No local model selected. Aborting.")
             for s in subs:
-                if s not in LOCAL_MODEL_FILES:
+                if s not in models:
                     raise SystemExit(f"Unknown local model '{s}'.")
                 keys.append(f"local:{s}")
         else:
             keys.append(key)
+    return keys
+
+
+def survey() -> tuple[list[str], bool]:
+    """Interactive prompt. Returns (platform keys, want_fleet)."""
+    print("Which platform(s) should this project be optimized for?\n")
+    keys = pick_platforms()
 
     fleet_raw = input(
         "\nAlso include fleet/orchestration tooling (.anchor/scripts/, .anchor/mcp/)? [y/N]: "
@@ -1417,8 +1447,14 @@ def classify_project(project_dir: Path, manifest: dict) -> list[FileStatus]:
     return statuses
 
 
-def classify_new_scaffold_files(project_dir: Path, manifest: dict) -> list[FileStatus]:
-    """Files current plan_copy would add that are not in the manifest yet."""
+def classify_new_scaffold_files(
+    project_dir: Path, manifest: dict, *, existing: list[str] | None = None,
+) -> list[FileStatus]:
+    """Files current plan_copy would add that are not in the manifest yet.
+
+    A dest that already exists on disk is never claimed; when ``existing`` is
+    given, its path is appended there so a caller can report it.
+    """
     platforms = list(manifest.get("platforms") or [])
     if not platforms:
         return []
@@ -1437,7 +1473,10 @@ def classify_new_scaffold_files(project_dir: Path, manifest: dict) -> list[FileS
         if rel in known:
             continue
         if dest.exists():
-            continue  # user-owned / pre-existing — do not claim
+            # user-owned / pre-existing — do not claim
+            if existing is not None:
+                existing.append(rel)
+            continue
         text = _read_text_or_none(src)
         out.append(FileStatus(
             dest_rel=rel,
@@ -1661,6 +1700,49 @@ def _upgrade_aider_gitignore(project_dir: Path, manifest: dict) -> None:
         print(f"  .gitignore: Aider machine-local config + session artifacts [{action}]")
 
 
+def _ask_settings(platforms: list[str], fleet: bool) -> tuple[list[str], bool]:
+    """On a terminal, ask whether to add platforms or fleet tooling.
+
+    Returns ``(platforms to add, add fleet)``. An empty reply or end-of-input
+    adds nothing; Ctrl-C exits 130 before anything is written.
+    """
+    print(f"platforms: {', '.join(platforms) or 'none'} · "
+          f"fleet tooling: {'on' if fleet else 'off'}")
+    try:
+        answer = input("Add a platform or fleet tooling? [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            return [], False
+        added: list[str] = []
+        if offered_platforms(platforms):
+            print("\nWhich platform(s) should be added? (empty for none)\n")
+            added = pick_platforms(platforms, allow_none=True)
+        add_fleet = False
+        if not fleet:
+            raw = input("\nAlso add fleet tooling (.anchor/scripts/, .anchor/mcp/)? [y/N] ")
+            add_fleet = raw.strip().lower() in ("y", "yes")
+        print()
+        return added, add_fleet
+    except EOFError:
+        print()
+        return [], False
+    except KeyboardInterrupt:
+        print()
+        print("not updated; nothing was written.")
+        raise SystemExit(130) from None
+
+
+def _new_platform_keys(present: list[str], wanted: list[str] | tuple[str, ...]) -> list[str]:
+    """``wanted`` minus what is already ``present``, validated, in order."""
+    have = {k.strip().lower() for k in present}
+    out: list[str] = []
+    for raw in wanted:
+        key = raw.strip().lower()
+        if key and key not in have and key not in out:
+            out.append(key)
+    resolve_selection(out)  # unknown platform / local model → SystemExit
+    return out
+
+
 def upgrade_project(
     project_dir: Path,
     *,
@@ -1668,6 +1750,9 @@ def upgrade_project(
     force: bool = False,
     dry_run: bool = False,
     add_new: bool = True,
+    add_platforms: list[str] | tuple[str, ...] = (),
+    add_fleet: bool = False,
+    ask_settings: bool = False,
 ) -> None:
     """Bring a scaffolded project toward current Anchor scaffold patterns.
 
@@ -1675,6 +1760,9 @@ def upgrade_project(
     - Content: take upstream for clean ``upstream_updated`` / restore ``missing``
     - Locally modified: keep unless ``force``
     - Optionally add newly introduced scaffold files for recorded platforms
+    - Settings: add platforms / fleet tooling (``add_platforms``, ``add_fleet``,
+      or, with ``ask_settings`` on a terminal without ``yes``/``dry_run``, by
+      asking); recorded in the manifest only when the plan is applied
     - Refresh manifest hashes / anchor_commit
     """
     mpath = find_manifest_path(project_dir)
@@ -1684,12 +1772,37 @@ def upgrade_project(
             "(scaffold with `anchor <dir>` first)."
         )
     manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    platforms = list(manifest.get("platforms") or [])
+    fleet = bool(manifest.get("fleet"))
+    new_keys = _new_platform_keys(platforms, add_platforms)
+    enable_fleet = add_fleet and not fleet
     _print_scaffold_banner(project_dir, manifest)
     _notes_var_layout(project_dir)
 
+    if ask_settings and not (yes or dry_run) and _interactive():
+        asked_keys, asked_fleet = _ask_settings(platforms, fleet)
+        new_keys = _new_platform_keys(platforms, [*new_keys, *asked_keys])
+        enable_fleet = enable_fleet or (asked_fleet and not fleet)
+    settings_changed = bool(new_keys) or enable_fleet
+    if settings_changed:
+        before = {str(d.relative_to(project_dir)).replace("\\", "/")
+                  for _s, d in plan_copy(project_dir, platforms, fleet)}
+        manifest = {**manifest, "platforms": platforms + new_keys,
+                    "fleet": fleet or enable_fleet}
+
     moves = detect_layout_moves(project_dir, manifest)
     statuses = classify_project(project_dir, manifest)
-    news = classify_new_scaffold_files(project_dir, manifest) if add_new else []
+    existing: list[str] = []
+    news = (classify_new_scaffold_files(project_dir, manifest, existing=existing)
+            if add_new or settings_changed else [])
+    if settings_changed:
+        # Only the files the new settings bring are reported; a file the current
+        # selection already skips is not news.
+        skipped = sorted(r for r in existing if r not in before)
+        if not add_new:
+            news = [s for s in news if s.dest_rel not in before]
+    else:
+        skipped = []
 
     actionable_content = [
         s for s in statuses
@@ -1700,6 +1813,12 @@ def upgrade_project(
     skip_local = [s for s in statuses if s.state == "locally_modified" and not force]
 
     print("## Upgrade plan\n")
+    if settings_changed:
+        print("Settings:")
+        for key in new_keys:
+            print(f"  ADD     platform {key}")
+        if enable_fleet:
+            print("  ENABLE  fleet tooling")
     if moves:
         print("Layout:")
         for m in moves:
@@ -1721,10 +1840,15 @@ def upgrade_project(
         print("Keep (locally modified; pass --force to overwrite):")
         for s in skip_local:
             print(f"  KEEP  {s.dest_rel}")
+    if skipped:
+        print("Skip (exists, not managed by Anchor):")
+        for rel in skipped:
+            print(f"  SKIP  {rel}")
+        print("  (yours is kept; move it aside and re-run to take Anchor's copy)")
     unchanged = sum(1 for s in statuses if s.state == "unchanged")
     print(f"\nUnchanged managed files: {unchanged}")
 
-    if not moves and not actionable_content and not news:
+    if not moves and not actionable_content and not news and not settings_changed:
         print("\nNothing to do — project matches current scaffold for managed files.")
         # Still ensure var/ and (for Aider projects) the local-file ignore rules:
         # both are .gitignore state, not managed files, so a project can be
@@ -1763,7 +1887,13 @@ def upgrade_project(
     # Re-classify after moves
     manifest["files"] = files_map
     statuses = classify_project(project_dir, manifest)
-    news = classify_new_scaffold_files(project_dir, manifest) if add_new else []
+    if add_new:
+        news = classify_new_scaffold_files(project_dir, manifest)
+    elif settings_changed:
+        news = [s for s in classify_new_scaffold_files(project_dir, manifest)
+                if s.dest_rel not in before]
+    else:
+        news = []
 
     def write_upstream(st: FileStatus) -> None:
         if st.upstream_text is None:
@@ -2045,7 +2175,12 @@ def scaffold_main(argv: list[str] | None = None) -> None:
                          "A directory named init: `anchor init ./init` or `anchor ./init`")
     ap.add_argument("--platform", help="comma-separated platform keys, e.g. claude,local:qwen3 "
                                         "(skips the interactive survey)")
-    ap.add_argument("--fleet", action="store_true", help="also copy orchestrator/fleet tooling")
+    ap.add_argument("--fleet", action="store_true",
+                    help="also copy orchestrator/fleet tooling; with --upgrade, turn it on "
+                         "for an existing project")
+    ap.add_argument("--add-platform", metavar="KEYS",
+                    help="with --upgrade/--update: comma-separated platform keys to add, "
+                         "e.g. claude or local:qwen3 (skips the settings question)")
     ap.add_argument("--framework", help="language/framework to optimize code conventions for (e.g. node, "
                                          "python, rust); skips detection and the prompt")
     ap.add_argument("--orchestrator",
@@ -2110,6 +2245,8 @@ def scaffold_main(argv: list[str] | None = None) -> None:
     mode_count = sum(bool(x) for x in (args.check, args.diff, args.upgrade, args.update))
     if mode_count > 1:
         raise SystemExit("Use only one of --check, --diff, --upgrade/--update.")
+    if args.add_platform is not None and not (args.upgrade or args.update):
+        ap.error("--add-platform needs --upgrade (or --update)")
 
     if args.check:
         check_project(project_dir)
@@ -2118,12 +2255,16 @@ def scaffold_main(argv: list[str] | None = None) -> None:
         diff_project(project_dir)
         return
     if args.upgrade or args.update:
+        add_keys = [k for k in (args.add_platform or "").split(",") if k.strip()]
         upgrade_project(
             project_dir,
             yes=args.yes,
             force=args.force,
             dry_run=args.dry_run,
             add_new=True,
+            add_platforms=add_keys,
+            add_fleet=args.fleet,
+            ask_settings=args.add_platform is None and not args.fleet,
         )
         return
 
