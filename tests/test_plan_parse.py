@@ -223,3 +223,41 @@ def test_verify_commands_extracts_backticked_commands():
 
     commands, _ = verify_commands("`pytest -q` and `gen.py --id 'A|B'` exit 0; see `README`")
     assert commands == [["pytest", "-q"], ["gen.py", "--id", "A|B"]]
+
+
+def test_steps_section_is_only_the_steps_heading():
+    from plan_parse import steps_section
+
+    plan = (
+        "## Goal\ng\n\n## Steps\n| 1 | a |\n### detail\nx\n\n"
+        "## Run report\n| 1 | a | failed |\n"
+    )
+    body = steps_section(plan)
+    assert "| 1 | a |" in body and "### detail" in body
+    assert "Run report" not in body and "failed" not in body
+
+
+def test_steps_section_ignores_a_steps_heading_inside_a_fence():
+    from plan_parse import steps_section
+
+    plan = "```\n## Steps\n| 1 | quoted |\n```\n\n## Steps\n| 1 | real |\n"
+    body = steps_section(plan)
+    assert "real" in body and "quoted" not in body
+
+
+def test_steps_section_without_a_heading_is_the_whole_plan():
+    from plan_parse import steps_section
+
+    assert steps_section("| 1 | a |\n") == "| 1 | a |\n"
+
+
+def test_step_verify_cells_skip_run_report_rows():
+    from plan_parse import step_verify_cells
+
+    plan = (
+        "## Steps\n| # | Task | Verify by |\n|---|---|---|\n"
+        "| 1 | a | `pytest -q` |\n| 2 | b | `ruff check .` |\n\n"
+        "## Run report\n| Step | Task | Status |\n|---|---|---|\n"
+        "| 1 | a | failed |\n| 2 | b | not-run |\n"
+    )
+    assert step_verify_cells(plan) == ["`pytest -q`", "`ruff check .`"]

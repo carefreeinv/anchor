@@ -2946,3 +2946,62 @@ def test_a_failing_planner_call_exits_with_a_message(git_repo, monkeypatch, fail
     with pytest.raises(SystemExit) as exc:
         orchestrate.main()
     assert "planner call failed" in str(exc.value.code)
+
+
+_TWO_STEP_PLAN = (
+    "# Plan: two steps\n\n## Goal\ng\n\n## Steps\n"
+    "| # | Task | Touches | Verify by | Route to |\n"
+    "|---|------|---------|-----------|----------|\n"
+    "| 1 | Add a | a.py | `pytest -q tests/test_a.py` | mid |\n"
+    "| 2 | Add b | b.py | `pytest -q tests/test_b.py` | mid |\n\n"
+    "## Done when\n- both pass\n"
+)
+
+
+def test_a_run_report_never_adds_tasks(tmp_path):
+    import work_report
+    from plan_parse import step_verify_cells
+
+    plan = tmp_path / "p.md"
+    plan.write_text(_TWO_STEP_PLAN)
+    report = work_report.render_run_report({"budget": {}, "results": [
+        {"task": "Add a", "status": "failed-noop"},
+        {"task": "Add b", "status": "not-run"},
+    ]}, exit_code=2)
+    work_report.set_run_report(plan, report)
+    text = plan.read_text()
+    assert "| 1 | Add a | failed-noop |" in text  # the report's own numbered rows
+    tasks = split_tasks(text)
+    assert len(tasks) == 2 and "Add a" in tasks[0] and "Add b" in tasks[1]
+    assert step_verify_cells(text) == [
+        "`pytest -q tests/test_a.py`", "`pytest -q tests/test_b.py`",
+    ]
+
+
+def test_split_tasks_ignores_numbered_tables_outside_steps():
+    plan = _TWO_STEP_PLAN + (
+        "\n## Risks\n| # | Risk |\n|---|---|\n| 1 | slow |\n"
+        "\n## Steps example\n```\n| 9 | not a task |\n```\n"
+    )
+    assert len(split_tasks(plan)) == 2
+
+
+def test_split_tasks_ignores_a_fenced_row_inside_steps():
+    plan = _TWO_STEP_PLAN.replace(
+        "## Done when", "```\n| 3 | quoted, not a step |\n```\n\n## Done when",
+    )
+    assert len(split_tasks(plan)) == 2
+
+
+def test_split_tasks_steps_numbered_list_beats_a_later_table():
+    plan = (
+        "## Steps\n1. First\n2. Second\n\n"
+        "## Run report\n| Step | Task |\n|---|---|\n| 1 | First |\n"
+    )
+    assert split_tasks(plan) == ["First", "Second"]
+
+
+def test_split_tasks_without_a_steps_heading_reads_the_whole_plan():
+    # A planner's bare table has no heading: today's behaviour is kept.
+    plan = "| # | Task |\n|---|---|\n| 1 | a |\n| 2 | b |\n"
+    assert split_tasks(plan) == ["a", "b"]

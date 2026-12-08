@@ -82,6 +82,28 @@ def has_goal_section(text: str) -> bool:
     return bool(m and m.group(1).strip())
 
 
+# --- the Steps section ---------------------------------------------------------
+
+_STEPS_HEADING_RE = re.compile(r"^##[ \t]+Steps\b.*$", re.MULTILINE | re.IGNORECASE)
+_H2_RE = re.compile(r"^##[ \t]+\S", re.MULTILINE)
+
+
+def steps_section(plan: str) -> str:
+    """The plan's ``## Steps`` section, fenced code blanked; the whole plan without one.
+
+    Tasks and their "Verify by" checks come from this text only, so another
+    numbered table in the plan (a ``## Run report``, an example) never adds
+    steps. A plan with no ``## Steps`` heading (a planner's bare table or list)
+    is returned whole, as before, fences blanked.
+    """
+    text = strip_code_fences(plan)
+    m = _STEPS_HEADING_RE.search(text)
+    if m is None:
+        return text
+    end = _H2_RE.search(text, m.end())
+    return text[m.end():end.start() if end else len(text)]
+
+
 # --- per-step "Verify by" -----------------------------------------------------
 
 _ROW_RE = re.compile(r"^\|\s*\d+\s*\|.+$")
@@ -105,11 +127,12 @@ def step_verify_cells(plan: str) -> list[str | None]:
     """The "Verify by" cell of each numbered table row, in row order.
 
     ``None`` for a row whose table has no such column. Rows are the ones
-    ``orchestrate.split_tasks`` turns into tasks, so the two lists align.
+    ``orchestrate.split_tasks`` turns into tasks (those in :func:`steps_section`),
+    so the two lists align.
     """
     out: list[str | None] = []
     column: int | None = None
-    for line in plan.splitlines():
+    for line in steps_section(plan).splitlines():
         if not line.startswith("|"):
             column = None
         elif _ROW_RE.match(line):

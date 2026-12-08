@@ -90,7 +90,7 @@ from handoff import (
     looks_like_handoff,
     parse_handoff,
 )
-from plan_parse import step_verify_cells, verify_commands
+from plan_parse import step_verify_cells, steps_section, verify_commands
 from roles import CRITIC, EXECUTOR, PLANNER, RoleCapabilities, check_role_writes
 from router import fleet_summary_block
 from scope_gate import (
@@ -559,15 +559,20 @@ def make_plan(goal: str, context: str, fleet: Fleet) -> str:
 def split_tasks(plan: str) -> list[str]:
     """Extract task rows from the plan's Steps table; fall back to numbered lines.
 
+    Only the ``## Steps`` section is read when the plan has one
+    (``plan_parse.steps_section``), so a ``## Run report`` or any other numbered
+    table never becomes a task.
+
     Raises ValueError (rather than returning an empty list) so the caller's error
     message can say exactly what was expected and show what the planner actually
     produced — the planner is a model, and drifting off the expected plan.md
     format is a real, silent failure mode worth surfacing clearly.
     """
-    rows = re.findall(r"^\|\s*\d+\s*\|(.+)$", plan, re.MULTILINE)
+    body = steps_section(plan)
+    rows = re.findall(r"^\|\s*\d+\s*\|(.+)$", body, re.MULTILINE)
     if rows:
         return [r.strip(" |") for r in rows]
-    numbered = re.findall(r"^\s*\d+\.\s+(.+)$", plan, re.MULTILINE)
+    numbered = re.findall(r"^\s*\d+\.\s+(.+)$", body, re.MULTILINE)
     if numbered:
         return numbered
     if not plan.strip():
