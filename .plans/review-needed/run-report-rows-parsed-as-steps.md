@@ -81,3 +81,4 @@ review — fix committed as ad04c1f on feature/run-report-rows-parsed-as-steps (
 - **R1 (medium, fix):** `_STEPS_HEADING_RE` (`^##[ \t]+Steps\b.*$`) also matches `## Steps to reproduce`; when that heading precedes `## Steps`, `split_tasks` returns the repro list and `step_verify_cells` returns `[]`. Regression vs dev. Restrict the heading to `## Steps` with an optional parenthetical; add a test.
 - **R2 (low, keep):** with no `## Steps` heading the whole plan is read, so Run report rows still count. Kept as the chosen fallback (CHANGELOG states it).
 - **Deferred (outside the change map):** `plan_finish_gate.py` `_TOUCHES_CELL_RE` and `anchor_ops.py` first-`| 1 |` lane inference scan the whole plan; harmless today.
+- R1 fixed in c714dbd: heading matches only `## Steps` (+ optional parenthetical); tests added; gate green (2151 passed) — 2026-12-08
