@@ -105,3 +105,13 @@ changes:
 ## Handoff
 
 review — /work culmination: operator chose Review it now — feature/work-skill-cli-handoff-unclear at 99158f5, full gate green — 2026-12-07
+
+## Review notes (2026-12-07, /review Needs Work)
+
+Branch `feature/work-skill-cli-handoff-unclear` @ 99158f5 (not merged). Critic verdict REVISE. Fix on the same branch:
+
+- **R1 (medium):** `_preview_next` (scripts/anchor_ops.py) carries only `--tier/--model/--effort/--endpoint/--no-fit-check` into `next.command`. Also carry `--agent-id` (when given), `--registry` (when given) and `--root` (when not cwd), shell-quoted. Today a session that runs the command verbatim claims as `anchor-$USER`, then its `--finish --agent-id <id>` is refused (holder mismatch); `--endpoint X --registry R` resolves X against the default registry → exit 4. Add a test.
+- **R2 (low-medium):** `anchor work --next --no-run` ignores `--no-run`: it probes and derives a tier, while `op_work_claim` does neither without `run`. Repro: small-only fleet, needs-mid (mid, P1) + tiny (small, P3) → preview `anchor work tiny`, `anchor work --no-run` claims needs-mid. Honour it (skip probe/derivation, emit `--no-run`) or reject the combination. Add a test.
+- **R3 (low):** `work_once.bare_candidates` docstring says `anchor work --list` reports `next`; it is `anchor work --next`.
+- **R4 (low):** stale-plan check sign 1 (`.claude/commands/work.md`, `.grok/skills/work/SKILL.md`, docs page if it repeats it): `merge-base --is-ancestor feature/<slug> dev` is also true for a branch with no commits of its own. Require commits since the fork point and none outside dev (`git rev-list dev..feature/<slug>` empty AND `git rev-list $(git merge-base dev feature/<slug>)..feature/<slug>` non-empty).
+- **Change map:** C2/C4/C5/C10 still describe `next` on `--list`; update them to the shipped `--next` flag (op `work.next`) before re-review.
