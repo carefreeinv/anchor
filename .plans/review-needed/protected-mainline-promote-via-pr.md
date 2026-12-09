@@ -250,7 +250,7 @@ changes:
 ```
 
 ## Handoff
-handed to /review 2026-12-08; again after R1–R3 rework 2026-12-09
+handed to /review 2026-12-08; again after R1–R3 rework 2026-12-09; again after F1–F5 rework 2026-12-09
 
 ## Review notes (/review Needs Work, 2026-12-09)
 Critic REVISE on feature/protected-mainline-promote-via-pr @ 97eb461. Fix R1–R3 together, then re-run the full gate:
