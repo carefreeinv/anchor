@@ -43,9 +43,9 @@ changes:
     steps: [1]
   - id: C2
     path: scripts/anchor_ops.py
-    symbol: op_work_list
+    symbol: op_work_next
     action: modify
-    why: "report `next`: the plan bare `anchor work` would claim, with the same executor-tier probe and picker"
+    why: "`anchor work --next` (op work.next) reports the plan bare `anchor work` would claim, with the same executor-tier probe and picker; `--list` stays off the network"
     steps: [1]
   - id: C3
     path: scripts/anchor_ops.py
@@ -57,13 +57,13 @@ changes:
     path: scripts/anchor_ops.py
     symbol: WorkListParams
     action: modify
-    why: "carry --no-fit-check into the list so the preview matches a --no-fit-check claim"
+    why: "carry --no-fit-check, --no-run and an explicit --agent-id into work.next so the preview matches the claim"
     steps: [1]
   - id: C5
     path: scripts/anchor_cli.py
     symbol: _dispatch
     action: modify
-    why: "pass --no-fit-check to work.list; render `next` as one line in text output"
+    why: "pass --no-fit-check, --no-run and --agent-id to work.next; render `next` as one line in text output"
     steps: [1]
   - id: C6
     path: tests/test_anchor_cli.py
@@ -88,7 +88,7 @@ changes:
   - id: C10
     path: anchor/cli.md
     action: modify
-    why: "document the `next` field of `anchor work --list`"
+    why: "document `anchor work --next` and its `next` field"
     steps: [1]
   - id: C11
     path: docs/docs/tooling/plan-verbs.md
@@ -115,3 +115,10 @@ Branch `feature/work-skill-cli-handoff-unclear` @ 99158f5 (not merged). Critic v
 - **R3 (low):** `work_once.bare_candidates` docstring says `anchor work --list` reports `next`; it is `anchor work --next`.
 - **R4 (low):** stale-plan check sign 1 (`.claude/commands/work.md`, `.grok/skills/work/SKILL.md`, docs page if it repeats it): `merge-base --is-ancestor feature/<slug> dev` is also true for a branch with no commits of its own. Require commits since the fork point and none outside dev (`git rev-list dev..feature/<slug>` empty AND `git rev-list $(git merge-base dev feature/<slug>)..feature/<slug>` non-empty).
 - **Change map:** C2/C4/C5/C10 still describe `next` on `--list`; update them to the shipped `--next` flag (op `work.next`) before re-review.
+
+## Progress
+Round 2 (/work 2026-12-09) on `feature/work-skill-cli-handoff-unclear`:
+- Merged dev into the branch at 09cb2d8 (gate green); the CHANGELOG entry moved to `[Unreleased]`.
+- R1–R4 fixed at e17ff96 (gate green: 2236 passed). Two new tests fail without the fix.
+- R4 deviates from the suggested check: `git rev-list $(git merge-base dev feature/<slug>)..feature/<slug>` is empty for a merged branch too (the merge base is the branch tip), so the sign never fires. The sign now requires nothing outside dev **and** a branch that moved since it was created (`git reflog show feature/<slug>` lists more than its creation).
+- Change map C2/C4/C5/C10 now describe the shipped `--next` flag (op `work.next`).
