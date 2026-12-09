@@ -162,6 +162,7 @@ FLEET_FILES: list[str] = [
     "scripts/plan_changes.py",
     "scripts/plan_store.py",
     "scripts/anchor_ops.py",
+    "scripts/branch_protection.py",
     "scripts/plan_lease.py",
     "scripts/plan_finish_gate.py",
     "scripts/lease_branch.py",
