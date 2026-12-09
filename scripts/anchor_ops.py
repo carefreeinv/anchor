@@ -3583,11 +3583,11 @@ def _release_base(root: Path, override: str | None) -> str:
     if override:
         return _branch_name(root, override)
     branches = set(pm.local_branches(root))
-    return (
+    return _branch_name(root, (
         pm._first_existing(pm.INTEGRATION_ORDER, branches)
         or pm._first_existing(pm.MAINLINE_ORDER, branches)
         or "HEAD"
-    )
+    ))
 
 
 def _checked_out_branch(root: Path) -> str | None:
@@ -3598,10 +3598,21 @@ def _checked_out_branch(root: Path) -> str | None:
 
 
 def _branch_name(root: Path, ref: str) -> str:
-    """The short branch name *ref* spells (``HEAD``, ``refs/heads/x``), else *ref* as given."""
-    if ref == "HEAD":
-        return _checked_out_branch(root) or ref
-    return ref.removeprefix("refs/heads/")
+    """The local branch *ref* names, however it is spelled, else *ref* as given.
+
+    ``HEAD``, ``heads/main`` and ``refs/heads/main`` all name ``main``, so every
+    protection check sees the branch a push or commit would really touch. A tag,
+    a SHA, a remote-tracking ref or a detached ``HEAD`` comes back unchanged.
+    """
+    full = _git_c(root, "rev-parse", "--symbolic-full-name", ref)
+    name = full.stdout.strip() if full.returncode == 0 else ""
+    if name.startswith("refs/heads/") and "\n" not in name:
+        return name.removeprefix("refs/heads/")
+    return ref
+
+
+def _is_local_branch(root: Path, name: str) -> bool:
+    return _git_c(root, "show-ref", "--verify", "-q", f"refs/heads/{name}").returncode == 0
 
 
 def _unreleased_has_bullets(root: Path) -> bool:
@@ -3711,7 +3722,14 @@ def _protected_base_refusal(root: Path, base: str) -> str | None:
 
 
 def _release_push_refs(root: Path, base: str, tag: str) -> tuple[list[str], str | None]:
-    """Refs a release pushes. A protected base is never pushed: only the tag goes."""
+    """Refs a release pushes. A protected base is never pushed: only the tag goes.
+
+    Neither is a base that names no local branch (a tag, a SHA, a detached
+    ``HEAD``): pushing it would update whatever branch the refspec resolves to.
+    """
+    base = _branch_name(root, base)
+    if not _is_local_branch(root, base):
+        return [tag], f"{base} is not a local branch: pushed tag {tag} only"
     prot = _base_protection(root, base)
     if not prot.protected:
         return [base, tag], None

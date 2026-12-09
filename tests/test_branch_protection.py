@@ -275,7 +275,12 @@ def test_release_never_pushes_a_protected_base(git_repo):
     refs, note = ops._release_push_refs(git_repo, "main", "v1.0.0")
     assert refs == ["v1.0.0"]
     assert note and "main itself is never pushed" in note
+    _git(git_repo, "branch", "dev")
     assert ops._release_push_refs(git_repo, "dev", "v1.0.0") == (["dev", "v1.0.0"], None)
+    assert ops._release_push_refs(git_repo, "heads/main", "v1.0.0")[0] == ["v1.0.0"]
+    sha = _git(git_repo, "rev-parse", "HEAD")
+    refs, note = ops._release_push_refs(git_repo, sha, "v1.0.0")
+    assert refs == ["v1.0.0"] and "not a local branch" in note
 
 
 def _protected_release_repo(repo: Path, tmp_path: Path) -> Path:
@@ -414,6 +419,50 @@ def test_watch_release_recovery_on_a_protected_base_pushes_the_tag_only(git_repo
     assert _remote_sha(bare, "main") == before
     assert _tag_list(bare) == ["v0.1.1"]
     assert ops.watch_release_recover(git_repo, True) is None  # published: nothing left
+
+
+def test_release_reads_heads_main_as_the_protected_main(git_repo, tmp_path):
+    bare = _protected_release_repo(git_repo, tmp_path)
+    before = _remote_sha(bare, "main")
+    _git(git_repo, "commit", "-q", "--allow-empty", "-m", "local only on main")
+    _git(git_repo, "tag", "-a", "v0.1.1", "-m", "Release v0.1.1")
+    _git(git_repo, "checkout", "-q", "-b", "dev")
+
+    code, doc = cli(["release", "--push", "--base", "heads/main", "--tag", "v0.1.1",
+                     "--no-delegate", "--json", "--root", str(git_repo)], interactive=True)
+
+    assert code != 0, doc
+    assert "never commits, tags or pushes a protected branch" in doc["error"]
+    assert _remote_sha(bare, "main") == before
+    assert _tag_list(bare) == []
+
+
+def _protected_trunk_repo(repo: Path, tmp_path: Path) -> Path:
+    """No dev/develop/main/master: the release base falls back to the checked-out trunk."""
+    bare = _protected_release_repo(repo, tmp_path)
+    _git(repo, "branch", "-m", "main", "trunk")
+    (repo / "ANCHOR.yml").write_text("branches:\n  protected: [trunk]\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "protect trunk")
+    _git(repo, "push", "-q", "origin", "trunk")
+    return bare
+
+
+def test_release_base_fallback_names_the_checked_out_branch(git_repo, tmp_path):
+    _protected_trunk_repo(git_repo, tmp_path)
+    assert ops._release_base(git_repo, None) == "trunk"
+
+
+def test_watch_release_recovery_never_pushes_a_protected_fallback_base(git_repo, tmp_path):
+    bare = _protected_trunk_repo(git_repo, tmp_path)
+    before = _remote_sha(bare, "trunk")
+    _git(git_repo, "commit", "-q", "--allow-empty", "-m", "Release v0.1.1")
+    _git(git_repo, "tag", "-a", "v0.1.1", "-m", "Release v0.1.1")
+
+    out = ops.watch_release_recover(git_repo, True)
+
+    assert out and out["pushed"] == ["v0.1.1"], out
+    assert _remote_sha(bare, "trunk") == before
+    assert _tag_list(bare) == ["v0.1.1"]
 
 
 def test_tag_only_release_on_a_protected_base_counts_as_published(git_repo, tmp_path):
