@@ -176,6 +176,7 @@ never a local merge.
 - [x] Step 8: docs and CHANGELOG — gate green (2173 passed)
 - [ ] Step 9: critic + /review, land through a PR
 - [x] Rework after Needs Work (2026-12-09): R1–R3 fixed on feature/protected-mainline-promote-via-pr @ d7c6eaa (dev merged in at 2a7e30a), gate green (2187 passed). R2 decision: a release never commits, tags or pushes a protected base — `anchor release` refuses it and `watch --release` skips it (`base-protected`); release from dev. A tag-only release on a protected base counts as published and recovery pushes only the tag. Bare-remote tests assert origin and local main unchanged. R8 (CHANGELOG wording) done; R4–R7, R9, R10 still deferred.
+- [x] Rework #2 after Needs Work (2026-12-09): F1–F5 fixed on feature/protected-mainline-promote-via-pr @ 4662744, gate green (2194 passed). `--base HEAD` / `refs/heads/<name>` resolve to the branch before the protection check; a protected checked-out branch is refused (release + watch); watch reports the ANCHOR.yml error and the refusal note; dry-run names the refusal; recovery-pushes-tag-only is tested. 7 new tests fail without the fix (the recovery test covers existing code). Releasing from an unprotected non-base checked-out branch is unchanged (out of this plan's scope).
 - [ ] Done when holds
 
 ## Change map
