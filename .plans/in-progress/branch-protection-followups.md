@@ -19,16 +19,17 @@
 - `anchor/cli.md`, `docs/docs/tooling/plan-verbs.md` (mirror), `CHANGELOG.md`
 
 ## Progress
-- [ ] Step 1: release push uses explicit branch refspecs
-- [ ] Step 2: `release --yes` refuses a base that names no local branch, before writing
-- [ ] Step 3: `--no-host` reports `host_checked=False`
-- [ ] Step 4: config reader matches only `branches.protected`
-- [ ] Step 5: failed host lookups are not cached for the process lifetime
-- [ ] Step 6: `review.list` waits at most a few seconds on `gh`
-- [ ] Step 7: GitHub origins behind SSH aliases, `www.github.com` and GHE are recognised
-- [ ] Step 8: promote checks the integration branch before pushing it
-- [ ] Step 9: docs + CHANGELOG, full gate
-- [ ] Done when holds
+- [x] Step 1: release push uses explicit branch refspecs
+- [x] Step 2: `release --yes` refuses a base that names no local branch, before writing
+- [x] Step 3: `--no-host` reports `host_checked=False`
+- [x] Step 4: config reader matches only `branches.protected`
+- [x] Step 5: failed host lookups are not cached for the process lifetime
+- [x] Step 6: `review.list` waits at most a few seconds on `gh`
+- [x] Step 7: GitHub origins behind SSH aliases, `www.github.com` and GHE are recognised
+- [x] Step 8: promote checks the integration branch before pushing it
+- [x] Step 9: docs + CHANGELOG, full gate
+- [x] Done when holds
+Committed on feature/branch-protection-followups at a5936cb (gate green: 2213 passed); 15 new tests, 13 fail without the fix.
 
 ## Goal
 Close the leftovers from the protected-mainline review: no git config or ref spelling can make a release push
