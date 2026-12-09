@@ -89,10 +89,16 @@ then offer init (non-TTY: parent line + `anchor init` hint, exit 2); 3 bare `anc
 
 ## Progress
 
-- [ ] Step 1: failing tests for the empty-folder case
-- [ ] Step 2: empty current folder is not claimed by a parent project
-- [ ] Step 3: docs and CHANGELOG
-- [ ] Done when holds
+- [x] Step 1: failing tests for the empty-folder case (8 failed before the fix)
+- [x] Step 2: empty current folder is not claimed by a parent project — 29090cf
+- [x] Step 3: docs and CHANGELOG — gate green (2163 passed)
+- [x] Done when holds (see deviation)
+
+Deviation from Done when ("existing tests pass unchanged"): four existing tests ran bare
+`anchor` from an *empty* non-git subfolder and expected the parent; under decision 1 that
+folder is now a new project, so each test's subfolder gets one visible file (intent kept).
+The rule also skips folders inside a git repository, where an empty folder is a subfolder
+(three more existing tests rely on that; they pass unchanged).
 
 ## Change map
 
