@@ -292,3 +292,21 @@ Critic REVISE on feature/protected-mainline-promote-via-pr @ d7c6eaa. R2, R3 and
 - Critic repro scripts (scratch, may be gone): /tmp/claude-1000/s/735056764492/scratchpad/crit/test_bypass.py,
   test_same.py (`PYTHONPATH=tests:scripts python3 -m pytest -s <file>` from the worktree).
 - R4–R7, R9, R10 stay deferred.
+
+## Review notes (/review Needs Work #3, 2026-12-09)
+Critic REVISE on feature/protected-mainline-promote-via-pr @ 4662744. F2–F5 confirmed fixed and docs match; F1 is
+only fixed for `HEAD` and `refs/heads/<name>`. One fix covers all three: resolve every release base, override or
+default, with `git rev-parse --symbolic-full-name <ref>`, and use the short name only when it starts with
+`refs/heads/`. Otherwise, push only the tag, or refuse.
+- **G1 (high)** `watch_release_recover` pushes a protected branch through the `"HEAD"` fallback. `_release_base(root, None)`
+  returns the literal `"HEAD"` when no dev/develop/main/master exists. Recovery (~3801, 3828) calls
+  `_release_push_refs(root, "HEAD", tag)`, where `is_protected("HEAD")` is False, and then runs `git push --atomic origin HEAD <tag>`.
+  Repro: rename main to `trunk`, set `protected: [trunk]`, push, then add an empty commit `Release v0.1.1` and tag it.
+  `watch_release_recover(repo, True)` reports pushed `['HEAD','v0.1.1']` and origin trunk moves. Resolve the default
+  through the same helper (or inside `_release_push_refs`), and add a test.
+- **G2 (medium)** `--base heads/main` (any spelling other than `refs/heads/`) gets past `_branch_name` (~3600). With dev
+  checked out and a tag at protected main's tip, `release --push --base heads/main --tag v0.1.1` pushes main. Add a test.
+- **G3 (low)** An unprotected `"HEAD"` fallback reports and pushes the literal refspec `HEAD`, not the branch name.
+  The G1 fix resolves this too.
+- Critic repros (scratch, may be gone): /tmp/claude-1000/s/735056764492/scratchpad/crit2/test_bypass2.py.
+- R4–R7, R9 and R10 stay deferred.
