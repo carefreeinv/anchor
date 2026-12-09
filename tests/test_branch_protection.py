@@ -10,7 +10,7 @@ from pathlib import Path
 import anchor_ops as ops
 import branch_protection as bp
 import pytest
-from test_anchor_cli import cli
+from test_anchor_cli import _watch_release, _watch_release_repo, cli
 
 GH_URL = "https://github.com/acme/app.git"
 
@@ -274,5 +274,64 @@ def test_release_never_pushes_a_protected_base(git_repo):
     (git_repo / "ANCHOR.yml").write_text("branches:\n  protected: [main]\n", encoding="utf-8")
     refs, note = ops._release_push_refs(git_repo, "main", "v1.0.0")
     assert refs == ["v1.0.0"]
-    assert note and "pull request" in note
+    assert note and "main itself is never pushed" in note
     assert ops._release_push_refs(git_repo, "dev", "v1.0.0") == (["dev", "v1.0.0"], None)
+
+
+def _protected_release_repo(repo: Path, tmp_path: Path) -> Path:
+    """main is the release base (no dev), protected by config; origin is a bare repo."""
+    _watch_release_repo(repo)
+    (repo / "ANCHOR.yml").write_text("branches:\n  protected: [main]\n", encoding="utf-8")
+    _git(repo, "add", "ANCHOR.yml")
+    _git(repo, "commit", "-q", "-m", "protect main")
+    bare = _bare(tmp_path, repo)
+    _git(repo, "remote", "add", "origin", str(bare))
+    _git(repo, "fetch", "-q", "origin")
+    return bare
+
+
+def _tag_list(repo: Path) -> list[str]:
+    return _git(repo, "tag").split()
+
+
+def test_release_refuses_a_protected_base_and_writes_nothing(git_repo, tmp_path):
+    bare = _protected_release_repo(git_repo, tmp_path)
+    head = _git(git_repo, "rev-parse", "main")
+
+    code, doc = cli(["release", "--yes", "--push", "--tag", "v0.1.1", "--no-delegate",
+                     "--json", "--root", str(git_repo)], interactive=True)
+
+    assert code != 0, doc
+    assert "never commits, tags or pushes a protected branch" in doc["error"]
+    assert _git(git_repo, "rev-parse", "main") == head  # no Release commit
+    assert _tag_list(git_repo) == ["v0.1.0"]
+    assert _remote_sha(bare, "main") == head
+    assert _tag_list(bare) == []
+
+
+def test_watch_release_skips_a_protected_base(git_repo, tmp_path):
+    bare = _protected_release_repo(git_repo, tmp_path)
+    head = _git(git_repo, "rev-parse", "main")
+
+    _, doc = _watch_release(git_repo, "--push")
+
+    assert doc["result"]["release"] == {"ok": False, "skipped": "base-protected"}
+    assert _git(git_repo, "rev-parse", "main") == head
+    assert _tag_list(git_repo) == ["v0.1.0"]
+    assert _remote_sha(bare, "main") == head
+    assert _tag_list(bare) == []
+
+
+def test_tag_only_release_on_a_protected_base_counts_as_published(git_repo, tmp_path):
+    bare = _protected_release_repo(git_repo, tmp_path)
+    _git(git_repo, "tag", "-a", "v0.1.1", "-m", "Release v0.1.1")
+    _git(git_repo, "commit", "-q", "--allow-empty", "-m", "later")
+
+    missing = ops._unpushed_release(git_repo)
+    assert missing and "git push origin v0.1.1" in missing["error"]
+    assert "refs/heads/main" not in missing["error"]
+
+    _git(git_repo, "push", "-q", str(bare), "v0.1.1")
+    assert ops._unpushed_release(git_repo) is None
+    _, doc = _watch_release(git_repo, "--push")
+    assert "not pushed" not in json.dumps(doc["result"].get("release"))

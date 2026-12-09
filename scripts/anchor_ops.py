@@ -3627,9 +3627,15 @@ def watch_release_idle_reason(root: Path) -> str | None:
     if _changelog_has_section(root, _next_release_tag(root)):
         # Folding would fail, so the release would tag without moving its bullets.
         return "changelog-has-next-version"
-    base = _git_c(root, "rev-parse", "-q", "--verify", _release_base(root, None))
+    base_name = _release_base(root, None)
+    base = _git_c(root, "rev-parse", "-q", "--verify", base_name)
     if base.returncode == 0 and base.stdout != _git_c(root, "rev-parse", "HEAD").stdout:
         return "head-not-release-base"
+    try:
+        if _base_protection(root, base_name).protected:
+            return "base-protected"
+    except CliError:
+        return "protection-config"
     return None
 
 
@@ -3648,18 +3654,37 @@ def _changelog_has_section(root: Path, version: str) -> bool:
     return bool(re.search(rf"^## \[{bare}\]", path.read_text(encoding="utf-8"), re.M))
 
 
-def _release_push_refs(root: Path, base: str, tag: str) -> tuple[list[str], str | None]:
-    """Refs a release pushes. A protected base is never pushed: only the tag goes,
-    and the note names the pull-request route for the base's commits."""
+def _base_protection(root: Path, base: str):
+    """``branch_protection.is_protected`` for a release base; a bad config is a CliError."""
     import branch_protection
 
     try:
-        prot = branch_protection.is_protected(root, base)
+        return branch_protection.is_protected(root, base)
     except branch_protection.ConfigError as exc:
         raise CliError(str(exc)) from exc
+
+
+def _protected_base_refusal(root: Path, base: str) -> str | None:
+    """Why a release must not run on *base*, or None when it is not protected."""
+    prot = _base_protection(root, base)
+    if not prot.protected:
+        return None
+    import pending_merges as pm
+
+    integ = pm._first_existing(pm.INTEGRATION_ORDER, set(pm.local_branches(root)))
+    where = f"`--base {integ}`" if integ and integ != base else "an integration branch (create `dev`)"
+    return (
+        f"{prot.note}: a release never commits, tags or pushes a protected branch; "
+        f"release from {where} and land it on {base} through a pull request"
+    )
+
+
+def _release_push_refs(root: Path, base: str, tag: str) -> tuple[list[str], str | None]:
+    """Refs a release pushes. A protected base is never pushed: only the tag goes."""
+    prot = _base_protection(root, base)
     if not prot.protected:
         return [base, tag], None
-    return [tag], f"{prot.note}: pushed tag {tag} only; land {base} through a pull request"
+    return [tag], f"{prot.note}: pushed tag {tag} only; {base} itself is never pushed"
 
 
 def _unpushed_release(root: Path) -> dict[str, Any] | None:
@@ -3675,6 +3700,10 @@ def _unpushed_release(root: Path) -> dict[str, Any] | None:
         return None
     base = _release_base(root, None)
     released = _git_c(root, "rev-parse", f"{tag}^{{commit}}").stdout.strip()
+    try:
+        protected = _base_protection(root, base).protected
+    except CliError:
+        protected = True  # never suggest pushing a branch whose rules cannot be read
 
     def holds(ref: str) -> bool:
         return _git_c(root, "merge-base", "--is-ancestor", released, ref).returncode == 0
@@ -3687,7 +3716,10 @@ def _unpushed_release(root: Path) -> dict[str, Any] | None:
         heads = [sha for name, sha in refs.items() if name.startswith("refs/heads/")]
         base_ahead = bool(there) and _git_c(root, "cat-file", "-e", there).returncode != 0
         # Any branch counts: the release may have been cut with another --base.
-        if f"refs/tags/{tag}" in refs and (base_ahead or any(holds(sha) for sha in heads)):
+        # A protected base is never pushed, so the tag alone is the published release.
+        if f"refs/tags/{tag}" in refs and (
+            protected or base_ahead or any(holds(sha) for sha in heads)
+        ):
             return None
     else:
         # Offline: a successful push left a remote-tracking branch holding it.
@@ -3696,12 +3728,14 @@ def _unpushed_release(root: Path) -> dict[str, Any] | None:
         )
         if known.stdout.strip():
             return None
+    publish = (
+        f"git push origin {tag}" if protected
+        else f"git push --atomic origin {tag}^{{commit}}:refs/heads/{base} {tag}"
+    )
     return {
         "tag": tag, "exit_code": EXIT_ERROR,
-        "error": (
-            f"tag {tag} is not pushed ({why}) and HEAD has moved past it; "
-            f"publish it yourself: git push --atomic origin {tag}^{{commit}}:refs/heads/{base} {tag}"
-        ),
+        "error": f"tag {tag} is not pushed ({why}) and HEAD has moved past it; "
+                 f"publish it yourself: {publish}",
     }
 
 
@@ -4133,6 +4167,11 @@ def op_release_ship(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Resul
         return res
     data = _release_report_data(params)
     res.data.update(data)
+    refusal = _protected_base_refusal(Path(params.root), data["base"])
+    if refusal:
+        res.exit_code = EXIT_ERROR
+        res.error = refusal
+        return res
     finished = data["finished_off_base"]
     if finished and not params.force_omit_finished:
         res.exit_code = EXIT_NEEDS_OPERATOR
