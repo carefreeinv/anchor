@@ -311,3 +311,9 @@ default, with `git rev-parse --symbolic-full-name <ref>`, and use the short name
   The G1 fix resolves this too.
 - Critic repros (scratch, may be gone): /tmp/claude-1000/s/735056764492/scratchpad/crit2/test_bypass2.py.
 - R4–R7, R9 and R10 stay deferred.
+
+## Archive note (/review Approve, 2026-12-09)
+Critic ACCEPT @ a5e9234; merged to dev. Deferred to a follow-up: (low) `_release_push_refs` pushes the bare branch name,
+so a deliberate `remote.origin.push` mapping dev → main could move main (push an explicit `refs/heads/<b>:refs/heads/<b>`);
+(nit) `--yes` with a non-branch base (`main~0`, `origin/main`) leaves a local Release commit + tag before the push refuses;
+R4–R7, R9, R10 from the first review.
