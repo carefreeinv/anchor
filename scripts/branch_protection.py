@@ -16,6 +16,11 @@ A branch is protected when any of these says so:
   protected, and the answer says host rules were not checked. "Could not check"
   never means "not protected".
 
+``origin`` is a GitHub remote when its URL names ``github.com`` (or
+``www.github.com``), or, for any other host such as an SSH alias or a GitHub
+Enterprise server, when ``gh repo view`` resolves it. Only definite answers are
+cached: a lookup that failed is tried again on the next call.
+
 A repository with no GitHub ``origin`` and no config entry is unprotected, so
 local-only projects behave exactly as before.
 
@@ -39,10 +44,17 @@ DEFAULT_PROTECTED = ("main", "master")
 BLOCKING_RULES = frozenset({"update", "non_fast_forward", "pull_request", "required_linear_history"})
 
 _GITHUB_URL = re.compile(
-    r"^(?:https?://(?:[^@/]+@)?github\.com/|(?:ssh://)?git@github\.com[:/])"
+    r"^(?:https?://(?:[^@/]+@)?(?:www\.)?github\.com/|(?:ssh://)?git@(?:www\.)?github\.com[:/])"
     r"(?P<owner>[^/]+)/(?P<repo>[^/]+?)(?:\.git)?/?$"
 )
-_HOST_CACHE: dict[tuple[str, str], bool | None] = {}
+# A remote on some host (``user@host:path`` or ``scheme://host/path``), as opposed
+# to a local path: only those are worth asking ``gh`` about.
+_HOSTED_URL = re.compile(r"^(?:[a-z][a-z0-9+.-]*://[^/]+/|[^/:@\s]+@[^/:\s]+:)", re.I)
+GITHUB_HOST = "github.com"
+HOST_TIMEOUT = 20  # seconds per gh call on promote and release paths
+_TIMED_OUT = object()  # _gh_json: gh did not answer within the timeout
+_HOST_CACHE: dict[tuple[str, str, str], bool] = {}
+_REMOTE_CACHE: dict[str, tuple[str, str, str]] = {}
 
 
 class ConfigError(ValueError):
@@ -82,15 +94,22 @@ def configured_protected(root: Path | str) -> list[str]:
     except OSError as exc:
         raise ConfigError(f"{path}: {exc}") from exc
     in_branches = False
+    child_indent: int | None = None
     for i, raw in enumerate(lines):
         line = raw.split("#", 1)[0].rstrip()
         if not line.strip():
             continue
         if not raw[:1].isspace():
             in_branches = line.strip() == "branches:"
+            child_indent = None
             continue
         if not in_branches:
             continue
+        indent_here = len(raw) - len(raw.lstrip())
+        if child_indent is None:
+            child_indent = indent_here
+        if indent_here != child_indent:
+            continue  # a key nested under another child of branches:
         m = re.fullmatch(r"\s+protected:\s*(.*)", line)
         if not m:
             continue
@@ -115,25 +134,75 @@ def configured_protected(root: Path | str) -> list[str]:
     return []
 
 
-def github_repo(root: Path | str) -> tuple[str, str] | None:
-    """``(owner, repo)`` when ``origin`` points at github.com, else ``None``."""
+def _origin_url(root: Path | str) -> str | None:
     p = subprocess.run(
         ["git", "-C", str(root), "remote", "get-url", "origin"],
         capture_output=True, text=True, check=False,
     )
-    if p.returncode != 0:
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def github_remote(root: Path | str, *, timeout: float = HOST_TIMEOUT) -> tuple[str, str, str] | None:
+    """``(host, owner, repo)`` when ``origin`` is a GitHub remote, else ``None``.
+
+    A ``github.com`` URL is read directly. Any other hosted URL (an SSH alias
+    such as ``git@gh-work:o/r``, a GitHub Enterprise server) is resolved with
+    ``gh repo view``; that answer is cached per URL, a failure is not.
+    """
+    url = _origin_url(root)
+    if not url:
         return None
-    m = _GITHUB_URL.match(p.stdout.strip())
-    return (m.group("owner"), m.group("repo")) if m else None
+    m = _GITHUB_URL.match(url)
+    if m:
+        return GITHUB_HOST, m.group("owner"), m.group("repo")
+    if url in _REMOTE_CACHE:
+        return _REMOTE_CACHE[url]
+    if not _HOSTED_URL.match(url):
+        return None
+    found = _gh_repo_view(root, timeout)
+    if found:
+        _REMOTE_CACHE[url] = found
+    return found
 
 
-def _gh_json(path: str) -> object | None:
+def github_repo(root: Path | str) -> tuple[str, str] | None:
+    """``(owner, repo)`` when ``origin`` is a GitHub remote, else ``None``."""
+    found = github_remote(root)
+    return (found[1], found[2]) if found else None
+
+
+def _gh_repo_view(root: Path | str, timeout: float) -> tuple[str, str, str] | None:
     gh = shutil.which("gh")
     if not gh:
         return None
     try:
-        p = subprocess.run([gh, "api", path], capture_output=True, text=True, check=False, timeout=20)
-    except (OSError, subprocess.TimeoutExpired):
+        p = subprocess.run(
+            [gh, "repo", "view", "--json", "nameWithOwner,url"],
+            cwd=str(root), capture_output=True, text=True, check=False, timeout=timeout,
+        )
+        data = json.loads(p.stdout) if p.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    owner, _, repo = str(data.get("nameWithOwner") or "").partition("/")
+    host = re.sub(r"^https?://", "", str(data.get("url") or "")).split("/", 1)[0]
+    return (host, owner, repo) if owner and repo and host else None
+
+
+def _gh_json(path: str, *, timeout: float = HOST_TIMEOUT, hostname: str = GITHUB_HOST) -> object | None:
+    """``gh api <path>`` as JSON; ``None`` on failure, ``_TIMED_OUT`` on a timeout."""
+    gh = shutil.which("gh")
+    if not gh:
+        return None
+    argv = [gh, "api", path]
+    if hostname != GITHUB_HOST:
+        argv[2:2] = ["--hostname", hostname]
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return _TIMED_OUT
+    except OSError:
         return None
     if p.returncode != 0:
         return None
@@ -143,31 +212,49 @@ def _gh_json(path: str) -> object | None:
         return None
 
 
-def host_protected(owner: str, repo: str, branch: str) -> bool | None:
-    """GitHub's answer for *branch*, or ``None`` when it could not be read. Cached."""
-    key = (f"{owner}/{repo}", branch)
+def host_protected(
+    owner: str, repo: str, branch: str, *,
+    hostname: str = GITHUB_HOST, timeout: float = HOST_TIMEOUT,
+) -> bool | None:
+    """GitHub's answer for *branch*, or ``None`` when it could not be read.
+
+    Definite answers are cached; ``None`` is not, so a long-running watcher that
+    started offline reads the host once ``gh`` works again.
+    """
+    key = (hostname, f"{owner}/{repo}", branch)
     if key in _HOST_CACHE:
         return _HOST_CACHE[key]
     answer: bool | None = None
-    rules = _gh_json(f"repos/{owner}/{repo}/rules/branches/{branch}")
+    kw = {"timeout": timeout, "hostname": hostname}
+    rules = _gh_json(f"repos/{owner}/{repo}/rules/branches/{branch}", **kw)
+    if rules is _TIMED_OUT:
+        return None  # a second call would wait as long again
     if isinstance(rules, list):
         answer = any(isinstance(r, dict) and r.get("type") in BLOCKING_RULES for r in rules)
     if not answer:
-        info = _gh_json(f"repos/{owner}/{repo}/branches/{branch}")
+        info = _gh_json(f"repos/{owner}/{repo}/branches/{branch}", **kw)
         if isinstance(info, dict) and "protected" in info:
             answer = bool(info["protected"]) or bool(answer)
-    _HOST_CACHE[key] = answer
+    if answer is not None:
+        _HOST_CACHE[key] = answer
     return answer
 
 
-def is_protected(root: Path | str, branch: str, *, host: bool = True) -> Protection:
-    """Whether *branch* in the project at *root* is protected, and why."""
+def is_protected(
+    root: Path | str, branch: str, *, host: bool = True, timeout: float = HOST_TIMEOUT,
+) -> Protection:
+    """Whether *branch* in the project at *root* is protected, and why.
+
+    *timeout* bounds each ``gh`` call; ``host=False`` skips the host entirely
+    (the answer then says host rules were not checked).
+    """
     if branch in configured_protected(root):
         return Protection(branch, True, "config", host_checked=False)
-    gh_repo = github_repo(root) if host else None
-    if gh_repo is None:
-        return Protection(branch, False, "none", host_checked=not host)
-    answer = host_protected(*gh_repo, branch)
+    remote = github_remote(root, timeout=timeout) if host else None
+    if remote is None:
+        return Protection(branch, False, "none", host_checked=host)
+    hostname, owner, repo = remote
+    answer = host_protected(owner, repo, branch, hostname=hostname, timeout=timeout)
     if answer is not None:
         return Protection(branch, answer, "host", host_checked=True)
     return Protection(branch, branch in DEFAULT_PROTECTED, "default", host_checked=False)

@@ -1328,6 +1328,9 @@ def merge_critic_verdicts(first: str, second: str) -> str:
     return a if rank[a] >= rank[b] else b
 
 
+_LIST_GH_TIMEOUT = 5  # seconds per gh call on listing paths
+
+
 def _promote_hint(root: str) -> tuple[str, str, int] | None:
     import branch_protection
     import pending_merges
@@ -1343,7 +1346,8 @@ def _promote_hint(root: str) -> tuple[str, str, int] | None:
     # integration "ahead" by ancestry forever: identical trees mean promoted.
     if _git_c(Path(root), "diff", "--quiet", main, integ).returncode == 0:
         try:
-            if branch_protection.is_protected(root, main).protected:
+            # `review --list` calls this too: bound the gh wait (config is read first).
+            if branch_protection.is_protected(root, main, timeout=_LIST_GH_TIMEOUT).protected:
                 return None
         except branch_protection.ConfigError:
             pass  # the promote path reports a bad config
@@ -1439,7 +1443,21 @@ def _promote_via_pull_request(
     integ: str, main: str, n: int, guard: dict[str, Any],
 ) -> Result:
     """Protected mainline: never move it locally; push integration, name the PR."""
+    import branch_protection
+
     res.notes.append(f"{guard['note']}: promotion goes through a pull request")
+    res.data["merged"] = False
+    try:
+        integ_prot = branch_protection.is_protected(params.root, integ)
+    except branch_protection.ConfigError as exc:
+        raise CliError(str(exc)) from exc
+    if integ_prot.protected:
+        res.data["decision"] = "skip"
+        res.notes.append(
+            f"{integ_prot.note}: not pushed; {main} unchanged. Push {integ} through its own "
+            f"route, then open: {guard['pull_request']}"
+        )
+        return res
     choice = answers.choose(
         "promote-decision",
         f"{main} is protected. Push {integ} ({n} commit(s) ahead) to origin "
@@ -1447,11 +1465,10 @@ def _promote_via_pull_request(
         ("push", "skip"),
     )
     res.data["decision"] = choice
-    res.data["merged"] = False
     if choice != "push":
         res.notes.append(f"not pushed; {main} unchanged. Pull request: {guard['pull_request']}")
         return res
-    pushed = _git_c(Path(params.root), "push", "origin", f"{integ}:refs/heads/{integ}")
+    pushed = _git_c(Path(params.root), "push", "origin", f"refs/heads/{integ}:refs/heads/{integ}")
     if pushed.returncode != 0:
         raise CliError(
             f"push of {integ} failed: {(pushed.stderr or pushed.stdout).strip()}; "
@@ -3660,7 +3677,10 @@ def watch_release_idle_reason(root: Path) -> str | None:
     if _changelog_has_section(root, _next_release_tag(root)):
         # Folding would fail, so the release would tag without moving its bullets.
         return "changelog-has-next-version"
-    base = _git_c(root, "rev-parse", "-q", "--verify", _release_base(root, None))
+    base_name = _release_base(root, None)
+    if not _is_local_branch(root, base_name):
+        return "base-not-a-branch"  # e.g. detached HEAD: a release would refuse
+    base = _git_c(root, "rev-parse", "-q", "--verify", base_name)
     if base.returncode == 0 and base.stdout != _git_c(root, "rev-parse", "HEAD").stdout:
         return "head-not-release-base"
     return None
@@ -3734,6 +3754,14 @@ def _release_push_refs(root: Path, base: str, tag: str) -> tuple[list[str], str 
     if not prot.protected:
         return [base, tag], None
     return [tag], f"{prot.note}: pushed tag {tag} only; {base} itself is never pushed"
+
+
+def _explicit_refspecs(refs: list[str], tag: str) -> list[str]:
+    """Full ``src:dst`` refspecs, so ``remote.origin.push`` cannot redirect a release."""
+    return [
+        f"refs/tags/{r}:refs/tags/{r}" if r == tag else f"refs/heads/{r}:refs/heads/{r}"
+        for r in refs
+    ]
 
 
 def _unpushed_release(root: Path) -> dict[str, Any] | None:
@@ -3834,7 +3862,7 @@ def watch_release_recover(root: Path, push: bool) -> dict[str, Any] | None:
         refs_out, protected_note = _release_push_refs(root, base, tag)
         if base not in refs_out and f"refs/tags/{tag}" in refs:
             return None  # protected base: the tag is all a release publishes
-        remote = _git_c(root, "push", "--atomic", "origin", *refs_out)
+        remote = _git_c(root, "push", "--atomic", "origin", *_explicit_refspecs(refs_out, tag))
         if protected_note:
             out["note"] = protected_note
     elif _git_c(root, "for-each-ref", "--contains", head, "refs/remotes/origin").stdout.strip():
@@ -4223,6 +4251,13 @@ def op_release_ship(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Resul
         res.exit_code = EXIT_ERROR
         res.error = refusal
         return res
+    if params.yes and not _is_local_branch(Path(params.root), data["base"]):
+        res.exit_code = EXIT_ERROR
+        res.error = (
+            f"release base {data['base']} is not a local branch: a release commit needs "
+            "one; check out the branch to release and pass --base <branch>"
+        )
+        return res
     finished = data["finished_off_base"]
     if finished and not params.force_omit_finished:
         res.exit_code = EXIT_NEEDS_OPERATOR
@@ -4288,7 +4323,7 @@ def op_release_ship(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Resul
             )
         refs_out, protected_note = _release_push_refs(root, base, tag)
         pushed = subprocess.run(
-            ["git", "-C", str(root), "push", "--atomic", "origin", *refs_out],
+            ["git", "-C", str(root), "push", "--atomic", "origin", *_explicit_refspecs(refs_out, tag)],
             capture_output=True, text=True, check=False,
         )
         if pushed.returncode != 0:
