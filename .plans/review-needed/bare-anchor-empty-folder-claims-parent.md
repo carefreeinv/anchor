@@ -138,3 +138,6 @@ changes:
     why: "Fixed entry"
     steps: [3]
 ```
+
+## Handoff
+handed to /review 2026-12-08
