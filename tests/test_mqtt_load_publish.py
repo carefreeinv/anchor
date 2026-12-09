@@ -7,9 +7,11 @@ wire format.
 from __future__ import annotations
 
 import json
+import sys
 
 import inference_load as il
 import mqtt_load_publish as pub
+import pytest
 
 
 def test_published_payload_is_accepted_by_the_subscriber(tmp_path):
@@ -82,7 +84,12 @@ def test_cli_warns_when_retaining_without_a_ttl(tmp_path, capsys):
     assert "without --ttl" in capsys.readouterr().err
 
 
-def test_cli_refuses_without_a_broker(tmp_path, capsys):
+@pytest.mark.parametrize("paho_installed", [True, False])
+def test_cli_refuses_without_a_broker(tmp_path, capsys, monkeypatch, paho_installed):
+    # CI has no paho-mqtt: the missing broker must be reported either way.
+    if not paho_installed:
+        for name in ("paho", "paho.mqtt", "paho.mqtt.client"):
+            monkeypatch.setitem(sys.modules, name, None)
     assert pub.main(["off", "--root", str(tmp_path)]) == 2
     assert "no broker" in capsys.readouterr().err
 

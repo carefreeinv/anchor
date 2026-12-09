@@ -141,3 +141,19 @@ aborted on a **red `/commit-prep`**, so the plan stays here unmerged.
 - Edge-case findings (non-blocking) are filed as draft `multi-watcher-followups`.
 
 Next: fix the order-dependent failure on this branch, merge `dev` in, re-run the full suite, then `/review multi-watcher-safety` again.
+
+## Work notes (2026-12-05 — order-dependent failure fixed)
+
+- Cause: `test_a_foreign_index_lock_ends_no_loop_and_strands_no_plan` reached the real endpoint
+  registry through `watch`'s critic. Alone, the hosted endpoint returned 401 (no key), so the plan
+  stayed in `review-needed/`. In the full suite an earlier test calls `anchor.main()`, which loads
+  `.env` into the process; the key is then set, a real model answers REVISE, and the plan moves
+  to `bugs/`. Not a product bug; the test was not hermetic.
+- Fix (`09d122f`): the test stubs `ops._critic` with the not-delegated notes. A plugin that makes
+  `anchor_cli.delegate` raise proves the test no longer reaches it.
+- `dev` merged into the branch (`4a9c3f9`): kept both CHANGELOG Fixed bullets, re-stamped the
+  plan-verbs mirror. Merged tree: ruff clean, docs-sync OK, `pytest tests` 1937 passed, 5 skipped.
+  `dev` fast-forwards to the branch.
+
+## Handoff
+handed to /review 2026-12-05

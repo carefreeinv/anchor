@@ -50,3 +50,14 @@ Interactive bare `/work` in a Claude session, 2026-12-03, consumer project at sc
 - With a usable model, a harness `/work` turn runs `anchor work` and does not implement the plan itself.
 - With no usable model, the CLI says so before claiming, and the skill's fallback is followed.
 - Claude and Grok sources state the same rule, and `pytest` passes.
+
+## Progress
+- [x] Step 1: reproduced 2026-12-06, non-TTY, temp project. Before: `--registry <missing>` exit 2 before claim (only when the flag was given); an empty or unreachable fleet claimed the plan first and failed later. After (`155c9f7`): missing registry and a dead-only registry with `ANCHOR_PREFER_LOCAL=1` each exit 4 in 0.4 s, `cannot delegate: …; no plan was claimed`, plan still in `bugs/`, no commit. The operator's real fleet (after `.env` loads, as `anchor` does) passes the check in ~4 s (3 s connect probe per unreachable LAN row).
+- [x] Step 2: `EXIT_CANNOT_DELEGATE = 4`, `Ctx.check_executor` hook (`anchor_cli.executor_blocker`) run before `pick_claim_one`; tests stub it suite-wide (`real_executor_check` marker opts out).
+- [x] Step 3: "Delegate by default" block in both `/work` skills; standing rule in both platform files and their docs pages.
+- [x] Step 4: review/draft — critic and planner already delegate headless; the survey/merge and draft discussion stay in-session as operator decisions (stated in the platform rule).
+- [x] Step 5: CHANGELOG.
+- Found while reproducing: an unignored `var/` lets the CLI's own bookkeeping (`var/work-runs`, transcripts, metrics) count as "partial work" — part of `work-parks-zero-verified-run-for-review`, not fixed here.
+
+## Handoff
+handed to /review 2026-12-06

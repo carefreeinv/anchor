@@ -54,7 +54,9 @@ additional prep. The plans-only commit that follows still takes the light path.
 **Never merge on your own initiative** — a `/work` session may land a feature branch on **`dev` only**
 when the operator answers its culmination question in-session *and* the
 scoped-merge gate passes; unattended runs never ask and never merge, and `main` is
-reached solely through `/review`'s promotion survey.
+reached solely through `/review`'s promotion survey (on a protected mainline: push
+integration and open a pull request, never a local merge; lane moves then commit on
+integration).
 Optional push of that feature branch only. Do not skip prep for “small” changes outside `.plans/`.
 See `.claude/commands/commit-prep.md` / Grok `commit-prep` / chat in `CHAT.md`.
 

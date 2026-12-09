@@ -23,8 +23,10 @@ def test_bare_anchor_inside_plans_tree_says_already_set_up(
     tmp_path, monkeypatch, capsys, is_tty,
 ):
     (tmp_path / ".plans" / "features").mkdir(parents=True)
+    _git_init(tmp_path)  # inside a git repo a folder is a subfolder of its project
     sub = tmp_path / "src" / "pkg"
     sub.mkdir(parents=True)
+    (sub / "mod.py").write_text("", encoding="utf-8")
     monkeypatch.chdir(sub)
     _tty(monkeypatch, is_tty)
     monkeypatch.setattr("builtins.input", _no_input)
@@ -37,8 +39,10 @@ def test_bare_anchor_inside_plans_tree_says_already_set_up(
 
 def test_bare_anchor_with_manifest_only_says_already_set_up(tmp_path, monkeypatch, capsys):
     (tmp_path / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    _git_init(tmp_path)
     sub = tmp_path / "docs"
     sub.mkdir()
+    (sub / "index.md").write_text("", encoding="utf-8")
     monkeypatch.chdir(sub)
     _tty(monkeypatch, True)
     monkeypatch.setattr("builtins.input", _no_input)
@@ -92,9 +96,11 @@ def test_bare_anchor_tty_yes_runs_init_flow(tmp_path, monkeypatch, reply):
 def test_bare_anchor_nearest_marker_wins(tmp_path, monkeypatch, capsys):
     # Manifest-only subproject B inside a .plans/ project A reports B.
     (tmp_path / ".plans" / "features").mkdir(parents=True)
+    _git_init(tmp_path)
     sub = tmp_path / "vendor" / "b"
     (sub / "src").mkdir(parents=True)
     (sub / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    (sub / "src" / "b.py").write_text("", encoding="utf-8")
     monkeypatch.chdir(sub / "src")
     _tty(monkeypatch, False)
     anchor.main([])
@@ -122,6 +128,127 @@ def test_bare_anchor_ignores_stray_home_marker(tmp_path, monkeypatch, capsys, ma
     anchor.main([])
     assert f"already set up for Anchor at {home.resolve()}" in capsys.readouterr().out
 
+
+
+# --- an empty folder under a project is a new project, not a subfolder ---------------
+
+
+def _parent_project(root: Path, marker: str) -> None:
+    if marker == "manifest":
+        (root / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    else:
+        (root / ".plans" / "features").mkdir(parents=True)
+        (root / ".plans" / "features" / "x.md").write_text("# Plan: x\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("marker", ["manifest", "plans"])
+@pytest.mark.parametrize("hidden", [False, True])
+def test_bare_anchor_empty_folder_non_tty_names_parent_and_init(
+    tmp_path, monkeypatch, capsys, marker, hidden,
+):
+    _parent_project(tmp_path, marker)
+    new = tmp_path / "newproj"
+    new.mkdir()
+    if hidden:
+        (new / ".envrc").write_text("", encoding="utf-8")  # dotfiles still count as empty
+    monkeypatch.chdir(new)
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 2
+    captured = capsys.readouterr()
+    assert f"inside the Anchor project at {tmp_path.resolve()}" in captured.out
+    assert "already set up" not in captured.out
+    assert "anchor init" in captured.err
+    assert sorted(p.name for p in new.iterdir()) == ([".envrc"] if hidden else [])
+
+
+@pytest.mark.parametrize("reply", ["", "n"])
+def test_bare_anchor_empty_folder_tty_offers_init(tmp_path, monkeypatch, capsys, reply):
+    _parent_project(tmp_path, "manifest")
+    new = tmp_path / "newproj"
+    new.mkdir()
+    monkeypatch.chdir(new)
+    _tty(monkeypatch, True)
+    prompts: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda p="": prompts.append(p) or reply)
+    anchor.main([])
+    out = capsys.readouterr().out
+    assert f"inside the Anchor project at {tmp_path.resolve()}" in out
+    assert prompts and f"{new.resolve()} isn't set up for Anchor" in prompts[0]
+    assert "not initialized" in out
+    assert list(new.iterdir()) == []
+
+
+def test_bare_anchor_empty_folder_yes_scaffolds_the_folder(tmp_path, monkeypatch):
+    _parent_project(tmp_path, "manifest")
+    new = tmp_path / "newproj"
+    new.mkdir()
+    monkeypatch.chdir(new)
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", lambda _p="": "y")
+    calls: list[list[str]] = []
+    monkeypatch.setattr(anchor, "scaffold_main", lambda argv: calls.append(argv))
+    anchor.main([])
+    assert calls == [[]]
+
+
+@pytest.mark.parametrize("marker", ["manifest", "plans"])
+def test_bare_anchor_non_git_folder_with_files_is_its_own_project(
+    tmp_path, monkeypatch, capsys, marker,
+):
+    # Outside git nothing bounds a project, so a folder with its own files under a
+    # parent project (~/work/<parent>/<project>) is offered init, not the parent.
+    _parent_project(tmp_path, marker)
+    sub = tmp_path / "device-arm"
+    (sub / "src").mkdir(parents=True)
+    (sub / "README.md").write_text("x\n", encoding="utf-8")
+    monkeypatch.chdir(sub)
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 2
+    captured = capsys.readouterr()
+    assert f"inside the Anchor project at {tmp_path.resolve()}" in captured.out
+    assert "already set up" not in captured.out
+    assert "anchor init" in captured.err
+    assert sorted(p.name for p in sub.iterdir()) == ["README.md", "src"]
+
+
+def test_bare_anchor_non_git_folder_verbs_still_find_the_parent(tmp_path, monkeypatch):
+    _parent_project(tmp_path, "manifest")
+    sub = tmp_path / "device-arm"
+    sub.mkdir()
+    (sub / "README.md").write_text("x\n", encoding="utf-8")
+    assert anchor.anchor_project_root(sub) == tmp_path.resolve()
+
+
+def test_bare_anchor_in_the_project_root_itself_is_unchanged(tmp_path, monkeypatch, capsys):
+    (tmp_path / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])
+    assert f"already set up for Anchor at {tmp_path.resolve()}" in capsys.readouterr().out
+
+
+def test_flag_only_anchor_in_an_empty_folder_is_not_refused_as_a_verb(tmp_path, monkeypatch):
+    _parent_project(tmp_path, "plans")
+    new = tmp_path / "newproj"
+    new.mkdir()
+    monkeypatch.chdir(new)
+    anchor._refuse_bare_scaffold_inside_plans_tree(["--yes"])  # returns: no SystemExit
+    sub = tmp_path / "notes"
+    sub.mkdir()
+    (sub / "todo.txt").write_text("", encoding="utf-8")
+    monkeypatch.chdir(sub)
+    anchor._refuse_bare_scaffold_inside_plans_tree(["--yes"])  # files outside git: still no refusal
+    _git_init(tmp_path)
+    with pytest.raises(SystemExit) as ei:  # inside git it is a subfolder of the project
+        anchor._refuse_bare_scaffold_inside_plans_tree(["--yes"])
+    assert ei.value.code == 2
 
 def _git_init(path: Path) -> None:
     subprocess.run(["git", "init", "-q", str(path)], check=True)
@@ -225,6 +352,18 @@ def test_bare_anchor_marker_inside_git_repo_still_found(tmp_path, monkeypatch, c
     _git_init(repo)
     monkeypatch.chdir(repo / "src" / "deep")
     _tty(monkeypatch, False)
+    anchor.main([])
+    assert f"already set up for Anchor at {repo.resolve()} " in capsys.readouterr().out
+
+
+def test_bare_anchor_empty_folder_inside_a_git_repo_is_a_subfolder(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "app"
+    (repo / ".plans" / "features").mkdir(parents=True)
+    (repo / "newdir").mkdir()
+    _git_init(repo)
+    monkeypatch.chdir(repo / "newdir")
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
     anchor.main([])
     assert f"already set up for Anchor at {repo.resolve()} " in capsys.readouterr().out
 
@@ -1496,3 +1635,437 @@ def test_a_typo_like_path_with_a_slash_still_scaffolds(tmp_path, monkeypatch):
     _scaffold_env(tmp_path, monkeypatch)
     anchor.main(["./plan", "--platform", "claude", "--framework", "node", "--yes"])
     assert (tmp_path / "plan" / anchor.MANIFEST_NAME).is_file()
+
+
+# --- an already-initialized project is offered the safe upgrade -----------------
+
+
+def _drifted_project(tmp_path, monkeypatch, *, upstream="NEW UPSTREAM", local=None):
+    """A manifest-tracked project whose ``core.md`` was scaffolded as "OLD"."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "core.md").write_text(upstream)
+    monkeypatch.setattr(anchor, "REPO_ROOT", repo)
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "core.md").write_text(local if local is not None else "OLD")
+    manifest = {"platforms": [], "fleet": False,
+                "files": {"core.md": {"src": "core.md", "hash": anchor._sha256_text("OLD")}}}
+    (project / anchor.MANIFEST_NAME).write_text(json.dumps(manifest))
+    monkeypatch.chdir(project)
+    return project
+
+
+def test_scaffold_drift_counts_what_a_safe_upgrade_would_do(tmp_path, monkeypatch):
+    project = _drifted_project(tmp_path, monkeypatch)
+    drift = anchor.scaffold_drift(project)
+    assert drift == {"update": 1, "new": 0, "moves": 0, "kept_local": 0}
+    assert anchor.drift_pending(drift)
+    assert "1 file(s) to update" in anchor.format_drift_summary(drift)
+
+
+def test_scaffold_drift_is_quiet_when_current_or_only_locally_edited(tmp_path, monkeypatch):
+    current = _drifted_project(tmp_path, monkeypatch, upstream="OLD")
+    assert not anchor.drift_pending(anchor.scaffold_drift(current))
+    (current / "core.md").write_text("mine")
+    drift = anchor.scaffold_drift(current)
+    assert drift["kept_local"] == 1 and not anchor.drift_pending(drift)
+
+
+def test_scaffold_drift_is_none_without_a_readable_manifest(tmp_path):
+    assert anchor.scaffold_drift(tmp_path) is None
+    (tmp_path / anchor.MANIFEST_NAME).write_text("not json")
+    assert anchor.scaffold_drift(tmp_path) is None
+
+
+@pytest.mark.parametrize("reply", ["y", "yes", " Yes "])
+def test_bare_anchor_tty_yes_updates_a_drifted_project(tmp_path, monkeypatch, capsys, reply):
+    project = _drifted_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+    prompts: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda p="": prompts.append(p) or reply)
+    anchor.main([])
+    assert len(prompts) == 1 and "[y/N]" in prompts[0]
+    assert (project / "core.md").read_text() == "NEW UPSTREAM"
+    out = capsys.readouterr().out
+    assert "already set up for Anchor" in out and "1 file(s) to update" in out
+
+
+@pytest.mark.parametrize("reply", ["", "n", "maybe", None])
+def test_bare_anchor_tty_declined_update_writes_nothing(tmp_path, monkeypatch, capsys, reply):
+    project = _drifted_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+
+    def fake_input(_p=""):
+        if reply is None:
+            raise EOFError
+        return reply
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    anchor.main([])
+    assert (project / "core.md").read_text() == "OLD"
+    assert "not updated; run `anchor --upgrade` when ready." in capsys.readouterr().out
+
+
+def test_bare_anchor_ctrl_c_at_update_prompt_exits_130(tmp_path, monkeypatch):
+    project = _drifted_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+
+    def interrupt(_p=""):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("builtins.input", interrupt)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 130
+    assert (project / "core.md").read_text() == "OLD"
+
+
+def test_bare_anchor_non_tty_names_the_upgrade_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    project = _drifted_project(tmp_path, monkeypatch)
+    _git_init(project)
+    sub = project / "src"
+    sub.mkdir()
+    (sub / "app.py").write_text("", encoding="utf-8")
+    monkeypatch.chdir(sub)
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])
+    out = capsys.readouterr().out
+    assert f"run `anchor init {project.resolve()} --upgrade` to update" in out
+    assert (project / "core.md").read_text() == "OLD"
+
+
+def test_bare_anchor_current_scaffold_keeps_the_one_line(tmp_path, monkeypatch, capsys):
+    _drifted_project(tmp_path, monkeypatch, upstream="OLD")
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "already set up for Anchor" in out
+
+
+def test_init_on_a_drifted_project_tty_yes_updates_it(tmp_path, monkeypatch):
+    project = _drifted_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", lambda _p="": "y")
+    anchor.main(["init"])
+    assert (project / "core.md").read_text() == "NEW UPSTREAM"
+
+
+def test_init_on_a_drifted_project_tty_no_refuses(tmp_path, monkeypatch):
+    project = _drifted_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", lambda _p="": "n")
+    with pytest.raises(SystemExit) as ei:
+        anchor.main(["init"])
+    assert ei.value.code == 1
+    assert (project / "core.md").read_text() == "OLD"
+
+
+@pytest.mark.parametrize("tty,extra", [(False, []), (True, ["--yes"]), (True, ["--dry-run"])])
+def test_init_on_a_drifted_project_never_prompts_without_consent(
+    tmp_path, monkeypatch, capsys, tty, extra,
+):
+    project = _drifted_project(tmp_path, monkeypatch)
+    assert anchor.drift_pending(anchor.scaffold_drift(project))
+    _tty(monkeypatch, tty)
+    monkeypatch.setattr("builtins.input", _no_input)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main(["init", "--platform", "claude", "--framework", "node", *extra])
+    assert ei.value.code not in (0, None)
+    assert (project / "core.md").read_text() == "OLD"
+    assert "current scaffold now?" not in capsys.readouterr().out
+
+
+_UNREADABLE_MANIFESTS = [
+    {"platforms": ["nope"], "files": {}},
+    {"files": {"a": "x"}},
+]
+
+
+@pytest.mark.parametrize("manifest", _UNREADABLE_MANIFESTS)
+def test_scaffold_drift_is_none_for_a_manifest_it_cannot_classify(tmp_path, manifest):
+    (tmp_path / anchor.MANIFEST_NAME).write_text(json.dumps(manifest))
+    assert anchor.scaffold_drift(tmp_path) is None
+
+
+@pytest.mark.parametrize("tty", [True, False])
+@pytest.mark.parametrize("manifest", _UNREADABLE_MANIFESTS)
+def test_bare_anchor_keeps_the_one_line_for_an_unreadable_manifest(
+    tmp_path, monkeypatch, capsys, manifest, tty,
+):
+    (tmp_path / anchor.MANIFEST_NAME).write_text(json.dumps(manifest))
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, tty)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "already set up for Anchor" in out
+
+
+@pytest.mark.parametrize("manifest", _UNREADABLE_MANIFESTS)
+def test_init_with_an_unreadable_manifest_refuses_without_an_offer(
+    tmp_path, monkeypatch, capsys, manifest,
+):
+    (tmp_path / anchor.MANIFEST_NAME).write_text(json.dumps(manifest))
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", _no_input)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main(["init", "--platform", "claude", "--framework", "node"])
+    assert ei.value.code == 1
+    assert "Refusing to overwrite" in capsys.readouterr().err
+
+
+def _git_init(path):
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+
+
+def test_inside_current_repo(tmp_path):
+    repo = tmp_path / "repo"
+    _git_init(repo)
+    (repo / "sub").mkdir()
+    assert anchor._inside_current_repo(repo / "sub", repo)
+    assert anchor._inside_current_repo(repo, repo / "sub")
+    assert not anchor._inside_current_repo(repo, tmp_path / "elsewhere")
+    assert anchor._inside_current_repo(tmp_path / "no-git", tmp_path / "x")
+
+
+def test_bare_anchor_only_names_the_upgrade_for_a_project_outside_this_checkout(
+    tmp_path, monkeypatch, capsys,
+):
+    project = _drifted_project(tmp_path, monkeypatch)
+    here = tmp_path / "worktree"
+    _git_init(here)
+    monkeypatch.chdir(here)
+    monkeypatch.setattr(anchor, "anchor_project_root", lambda _start: project)
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])
+    out = capsys.readouterr().out
+    assert "1 file(s) to update" in out
+    assert f"run `anchor init {project.resolve()} --upgrade` to update" in out
+    assert (project / "core.md").read_text() == "OLD"
+
+
+def test_upgrade_hint_quotes_a_path_with_spaces(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert anchor.upgrade_hint(tmp_path / "my project") == (
+        f"anchor init '{tmp_path / 'my project'}' --upgrade"
+    )
+
+# --- --upgrade can add platforms and fleet tooling -------------------------------
+
+
+def _inputs(monkeypatch, *replies):
+    """Feed ``replies`` to input(); record prompts; fail on an extra prompt."""
+    prompts: list[str] = []
+    queue = list(replies)
+
+    def fake(prompt=""):
+        prompts.append(prompt)
+        if not queue:
+            raise AssertionError(f"unexpected prompt: {prompt!r}")
+        reply = queue.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    monkeypatch.setattr("builtins.input", fake)
+    return prompts
+
+
+def _grok_project(tmp_path, monkeypatch):
+    _scaffold_env(tmp_path, monkeypatch)
+    anchor.main(["./p", "--platform", "grok", "--framework", "node", "--yes"])
+    project = (tmp_path / "p").resolve()
+    monkeypatch.chdir(project)
+    return project
+
+
+def _manifest(project):
+    return json.loads((project / anchor.MANIFEST_NAME).read_text())
+
+
+def test_offered_platforms_leaves_out_present_ones():
+    assert anchor.offered_platforms() == list(anchor.PLATFORMS)
+    assert "grok" not in anchor.offered_platforms(["grok"])
+    assert "local" in anchor.offered_platforms(["local:qwen3"])
+    every_model = [f"local:{m}" for m in anchor.LOCAL_MODEL_FILES]
+    assert "local" not in anchor.offered_platforms(every_model)
+
+
+def test_survey_prompts_are_unchanged(monkeypatch, capsys):
+    order = list(anchor.PLATFORMS)
+    prompts = _inputs(monkeypatch, "1,3", "n")
+    keys, fleet = anchor.survey()
+    assert keys == [order[0], order[2]] and fleet is False
+    out = capsys.readouterr().out
+    assert "Which platform(s) should this project be optimized for?" in out
+    assert f"  1. {anchor.PLATFORMS[order[0]]['label']}" in out
+    assert prompts[0] == "\nEnter numbers, comma-separated (e.g. 1,3): "
+
+
+def test_pick_platforms_offers_only_missing_local_models(monkeypatch, capsys):
+    offered = anchor.offered_platforms(["local:qwen3"])
+    n = str(offered.index("local") + 1)
+    _inputs(monkeypatch, n, "gemma3")
+    assert anchor.pick_platforms(["local:qwen3"]) == ["local:gemma3"]
+    assert "qwen3" not in capsys.readouterr().out.split("Which local model(s)?")[1]
+    _inputs(monkeypatch, n, "qwen3")
+    with pytest.raises(SystemExit, match="Unknown local model 'qwen3'"):
+        anchor.pick_platforms(["local:qwen3"])
+
+
+def test_pick_platforms_empty_reply_is_none_only_when_allowed(monkeypatch):
+    _inputs(monkeypatch, "")
+    assert anchor.pick_platforms(["grok"], allow_none=True) == []
+    _inputs(monkeypatch, "")
+    with pytest.raises(SystemExit, match="No selection made"):
+        anchor.pick_platforms()
+
+
+def test_upgrade_adds_a_platform_and_records_it(tmp_path, monkeypatch, capsys):
+    project = _grok_project(tmp_path, monkeypatch)
+    anchor.upgrade_project(project, yes=True, add_platforms=["claude"])
+    assert (project / "CLAUDE.md").is_file()
+    assert (project / ".claude" / "commands" / "review.md").is_file()
+    m = _manifest(project)
+    assert m["platforms"] == ["grok", "claude"]
+    assert ".claude/commands/review.md" in m["files"]
+    assert "ADD     platform claude" in capsys.readouterr().out
+
+
+def test_upgrade_add_platform_dry_run_writes_nothing(tmp_path, monkeypatch, capsys):
+    project = _grok_project(tmp_path, monkeypatch)
+    before = (project / anchor.MANIFEST_NAME).read_text()
+    anchor.upgrade_project(project, dry_run=True, add_platforms=["claude"])
+    assert (project / anchor.MANIFEST_NAME).read_text() == before
+    assert not (project / ".claude").exists()
+    assert "ADD   .claude/commands/work.md" in capsys.readouterr().out
+
+
+def test_upgrade_add_platform_declined_writes_nothing(tmp_path, monkeypatch):
+    project = _grok_project(tmp_path, monkeypatch)
+    before = (project / anchor.MANIFEST_NAME).read_text()
+    _tty(monkeypatch, True)
+    prompts = _inputs(monkeypatch, "n")
+    with pytest.raises(SystemExit, match="Aborted"):
+        anchor.upgrade_project(project, add_platforms=["claude"])
+    assert prompts == ["Apply upgrade plan? [y/N]: "]
+    assert (project / anchor.MANIFEST_NAME).read_text() == before
+    assert not (project / ".claude").exists()
+
+
+def test_upgrade_never_claims_an_existing_unmanaged_file(tmp_path, monkeypatch, capsys):
+    project = _grok_project(tmp_path, monkeypatch)
+    (project / "CLAUDE.md").write_text("mine")
+    anchor.upgrade_project(project, yes=True, add_platforms=["claude"])
+    assert (project / "CLAUDE.md").read_text() == "mine"
+    assert "CLAUDE.md" not in _manifest(project)["files"]
+    assert "SKIP  CLAUDE.md" in capsys.readouterr().out
+
+
+def test_upgrade_adding_a_present_platform_is_a_no_op(tmp_path, monkeypatch, capsys):
+    project = _grok_project(tmp_path, monkeypatch)
+    before = _manifest(project)
+    anchor.upgrade_project(project, yes=True, add_platforms=["grok"])
+    out = capsys.readouterr().out
+    assert "Settings:" not in out and "Nothing to do" in out
+    assert _manifest(project)["platforms"] == before["platforms"]
+
+
+@pytest.mark.parametrize("key", ["nope", "local", "local:nope"])
+def test_upgrade_unknown_platform_fails_before_any_output(tmp_path, monkeypatch, capsys, key):
+    project = _grok_project(tmp_path, monkeypatch)
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        anchor.upgrade_project(project, yes=True, add_platforms=[key])
+    assert capsys.readouterr().out == ""
+
+
+def test_upgrade_tty_question_adds_the_chosen_platform(tmp_path, monkeypatch):
+    project = _grok_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+    n = str(anchor.offered_platforms(["grok"]).index("claude") + 1)
+    prompts = _inputs(monkeypatch, "y", n, "n", "y")
+    anchor.main(["--upgrade"])
+    assert prompts[0] == "Add a platform or fleet tooling? [y/N] "
+    assert _manifest(project)["platforms"] == ["grok", "claude"]
+    assert (project / ".claude" / "commands" / "work.md").is_file()
+
+
+@pytest.mark.parametrize("reply", ["", "n", EOFError()])
+def test_upgrade_tty_question_declined_changes_nothing(tmp_path, monkeypatch, capsys, reply):
+    project = _grok_project(tmp_path, monkeypatch)
+    before = (project / anchor.MANIFEST_NAME).read_text()
+    _tty(monkeypatch, True)
+    prompts = _inputs(monkeypatch, reply)
+    anchor.main(["--upgrade"])
+    # A current scaffold is still asked, and then has nothing to do.
+    assert len(prompts) == 1 and "Nothing to do" in capsys.readouterr().out
+    assert (project / anchor.MANIFEST_NAME).read_text() == before
+
+
+@pytest.mark.parametrize("at", [0, 1, 2])
+def test_upgrade_tty_question_ctrl_c_exits_130(tmp_path, monkeypatch, at):
+    project = _grok_project(tmp_path, monkeypatch)
+    before = (project / anchor.MANIFEST_NAME).read_text()
+    _tty(monkeypatch, True)
+    n = str(anchor.offered_platforms(["grok"]).index("claude") + 1)
+    replies = ["y", n, "n"][:at] + [KeyboardInterrupt()]
+    _inputs(monkeypatch, *replies)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main(["--upgrade"])
+    assert ei.value.code == 130
+    assert (project / anchor.MANIFEST_NAME).read_text() == before
+    assert not (project / ".claude").exists()
+
+
+@pytest.mark.parametrize("tty,extra", [(False, []), (True, ["--yes"]), (True, ["--dry-run"])])
+def test_upgrade_never_asks_without_consent_to_prompt(tmp_path, monkeypatch, tty, extra):
+    _grok_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, tty)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main(["--upgrade", *extra])
+
+
+def test_bare_anchor_update_offer_never_asks_about_settings(tmp_path, monkeypatch):
+    project = _drifted_project(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+    prompts = _inputs(monkeypatch, "y")
+    anchor.main([])
+    assert len(prompts) == 1 and "current scaffold now?" in prompts[0]
+    assert (project / "core.md").read_text() == "NEW UPSTREAM"
+
+
+def test_upgrade_add_platform_flag_works_without_a_terminal(tmp_path, monkeypatch):
+    project = _grok_project(tmp_path, monkeypatch)
+    anchor.main(["--upgrade", "--add-platform", "claude", "--yes"])
+    assert _manifest(project)["platforms"] == ["grok", "claude"]
+
+
+def test_add_platform_without_upgrade_is_a_usage_error(tmp_path, monkeypatch, capsys):
+    _scaffold_env(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main(["--add-platform", "claude"])
+    assert ei.value.code == 2
+    assert "--add-platform needs --upgrade" in capsys.readouterr().err
+
+
+def test_upgrade_fleet_flag_dry_run_lists_fleet_files(tmp_path, monkeypatch, capsys):
+    project = _grok_project(tmp_path, monkeypatch)
+    anchor.main(["--upgrade", "--fleet", "--dry-run"])
+    out = capsys.readouterr().out
+    assert "ENABLE  fleet tooling" in out and "ADD   .anchor/scripts/" in out
+    assert not (project / ".anchor" / "scripts").exists()
+    assert _manifest(project)["fleet"] is False
+
+
+def test_upgrade_fleet_flag_records_fleet(tmp_path, monkeypatch):
+    project = _grok_project(tmp_path, monkeypatch)
+    anchor.main(["--upgrade", "--fleet", "--yes"])
+    assert _manifest(project)["fleet"] is True
+    assert (project / ".anchor" / "scripts").is_dir()

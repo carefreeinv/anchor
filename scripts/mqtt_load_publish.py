@@ -82,17 +82,19 @@ def build_policy(level: str, *, reason: str = "", ttl: int | None = None,
 def publish(cfg, policy: LoadPolicy, topic: str, *, retain: bool = False,
             timeout: float = 10.0) -> int:
     """Send one message. Returns an exit code."""
-    try:
-        import paho.mqtt.client as mqtt  # type: ignore
-    except ImportError:
-        print("[mqtt_load_publish] needs paho-mqtt (pip install paho-mqtt)",
-              file=sys.stderr)
-        return 2
+    # Configuration errors first: they are the operator's to fix whether or not
+    # paho-mqtt is installed, and the answer must not depend on the machine.
     if not cfg.broker_url:
         print("[mqtt_load_publish] no broker: set ANCHOR_MQTT_URL", file=sys.stderr)
         return 2
     if not topic:
         print("[mqtt_load_publish] no topic: set ANCHOR_MQTT_SITE or ANCHOR_MQTT_TOPIC",
+              file=sys.stderr)
+        return 2
+    try:
+        import paho.mqtt.client as mqtt  # type: ignore
+    except ImportError:
+        print("[mqtt_load_publish] needs paho-mqtt (pip install paho-mqtt)",
               file=sys.stderr)
         return 2
 
