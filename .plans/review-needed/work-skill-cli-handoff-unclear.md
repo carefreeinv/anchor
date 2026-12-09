@@ -122,3 +122,5 @@ Round 2 (/work 2026-12-09) on `feature/work-skill-cli-handoff-unclear`:
 - R1–R4 fixed at e17ff96 (gate green: 2236 passed). Two new tests fail without the fix.
 - R4 deviates from the suggested check: `git rev-list $(git merge-base dev feature/<slug>)..feature/<slug>` is empty for a merged branch too (the merge base is the branch tip), so the sign never fires. The sign now requires nothing outside dev **and** a branch that moved since it was created (`git reflog show feature/<slug>` lists more than its creation).
 - Change map C2/C4/C5/C10 now describe the shipped `--next` flag (op `work.next`).
+
+handed to /review 2026-12-09 (round 2)
