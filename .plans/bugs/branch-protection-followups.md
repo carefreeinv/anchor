@@ -200,3 +200,11 @@ changes:
 
 ## Handoff
 handed to /review 2026-12-09
+
+## Review notes
+/review 2026-12-09 — Needs Work (critic REVISE on a5936cb; every Done-when line otherwise met, 13 new tests fail on dev).
+- **M1 (must fix):** `branch_protection.host_protected` — when `rules/branches/<b>` returns no blocking rule and `branches/<b>` then fails, times out or lacks `"protected"`, it returns a cached `False` (`source="host"`). Return `None` (not cached) instead so `main`/`master` fall back to the protected default. Add a test: rules → `[]`, branches hangs/fails → `main` is `source="default"`, protected, and a later working lookup is read.
+- **m1:** `_promote_hint` uses the 5 s timeout on promote paths too (`op_review_promote`, `_watch_promote`); Decision 3 keeps 20 s there. Pass the 5 s timeout from the `review.list` path only.
+- **m2:** the `gh repo view` fallback uses the caller's timeout (20 s on promote/release; Decision 4 says 5 s), and with no argument it picks gh's preferred remote (`upstream` > `github` > `origin`). Cap it at 5 s, and check the `nameWithOwner` it returns against the origin URL's path (or document the limit).
+- **m3:** `_HOSTED_URL` needs `user@` for scp-like URLs, so `gh-work:acme/app.git` (user from `~/.ssh/config`) never reaches the fallback. Accept a user-less `host:owner/repo` form (not a local path), or narrow the docs.
+- **Nits:** Done-when line 6 should name the bare empty-queue `anchor review`, not `review --list`; CHANGELOG `--no-host` sentence (true on any project) and the "five gaps" count; test_watch_release_skips_a_detached_head deletes `main` twice; `_explicit_refspecs` decides tag vs branch by name only.
