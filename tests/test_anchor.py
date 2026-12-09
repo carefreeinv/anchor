@@ -25,6 +25,7 @@ def test_bare_anchor_inside_plans_tree_says_already_set_up(
     (tmp_path / ".plans" / "features").mkdir(parents=True)
     sub = tmp_path / "src" / "pkg"
     sub.mkdir(parents=True)
+    (sub / "mod.py").write_text("", encoding="utf-8")  # a real subfolder, not an empty one
     monkeypatch.chdir(sub)
     _tty(monkeypatch, is_tty)
     monkeypatch.setattr("builtins.input", _no_input)
@@ -39,6 +40,7 @@ def test_bare_anchor_with_manifest_only_says_already_set_up(tmp_path, monkeypatc
     (tmp_path / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
     sub = tmp_path / "docs"
     sub.mkdir()
+    (sub / "index.md").write_text("", encoding="utf-8")
     monkeypatch.chdir(sub)
     _tty(monkeypatch, True)
     monkeypatch.setattr("builtins.input", _no_input)
@@ -95,6 +97,7 @@ def test_bare_anchor_nearest_marker_wins(tmp_path, monkeypatch, capsys):
     sub = tmp_path / "vendor" / "b"
     (sub / "src").mkdir(parents=True)
     (sub / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    (sub / "src" / "b.py").write_text("", encoding="utf-8")
     monkeypatch.chdir(sub / "src")
     _tty(monkeypatch, False)
     anchor.main([])
@@ -122,6 +125,108 @@ def test_bare_anchor_ignores_stray_home_marker(tmp_path, monkeypatch, capsys, ma
     anchor.main([])
     assert f"already set up for Anchor at {home.resolve()}" in capsys.readouterr().out
 
+
+
+# --- an empty folder under a project is a new project, not a subfolder ---------------
+
+
+def _parent_project(root: Path, marker: str) -> None:
+    if marker == "manifest":
+        (root / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    else:
+        (root / ".plans" / "features").mkdir(parents=True)
+        (root / ".plans" / "features" / "x.md").write_text("# Plan: x\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("marker", ["manifest", "plans"])
+@pytest.mark.parametrize("hidden", [False, True])
+def test_bare_anchor_empty_folder_non_tty_names_parent_and_init(
+    tmp_path, monkeypatch, capsys, marker, hidden,
+):
+    _parent_project(tmp_path, marker)
+    new = tmp_path / "newproj"
+    new.mkdir()
+    if hidden:
+        (new / ".envrc").write_text("", encoding="utf-8")  # dotfiles still count as empty
+    monkeypatch.chdir(new)
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 2
+    captured = capsys.readouterr()
+    assert f"inside the Anchor project at {tmp_path.resolve()}" in captured.out
+    assert "already set up" not in captured.out
+    assert "anchor init" in captured.err
+    assert sorted(p.name for p in new.iterdir()) == ([".envrc"] if hidden else [])
+
+
+@pytest.mark.parametrize("reply", ["", "n"])
+def test_bare_anchor_empty_folder_tty_offers_init(tmp_path, monkeypatch, capsys, reply):
+    _parent_project(tmp_path, "manifest")
+    new = tmp_path / "newproj"
+    new.mkdir()
+    monkeypatch.chdir(new)
+    _tty(monkeypatch, True)
+    prompts: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda p="": prompts.append(p) or reply)
+    anchor.main([])
+    out = capsys.readouterr().out
+    assert f"inside the Anchor project at {tmp_path.resolve()}" in out
+    assert prompts and f"{new.resolve()} isn't set up for Anchor" in prompts[0]
+    assert "not initialized" in out
+    assert list(new.iterdir()) == []
+
+
+def test_bare_anchor_empty_folder_yes_scaffolds_the_folder(tmp_path, monkeypatch):
+    _parent_project(tmp_path, "manifest")
+    new = tmp_path / "newproj"
+    new.mkdir()
+    monkeypatch.chdir(new)
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", lambda _p="": "y")
+    calls: list[list[str]] = []
+    monkeypatch.setattr(anchor, "scaffold_main", lambda argv: calls.append(argv))
+    anchor.main([])
+    assert calls == [[]]
+
+
+def test_bare_anchor_folder_with_a_visible_file_still_reports_parent(
+    tmp_path, monkeypatch, capsys,
+):
+    _parent_project(tmp_path, "plans")
+    sub = tmp_path / "notes"
+    sub.mkdir()
+    (sub / "todo.txt").write_text("", encoding="utf-8")
+    monkeypatch.chdir(sub)
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])
+    assert f"already set up for Anchor at {tmp_path.resolve()}" in capsys.readouterr().out
+
+
+def test_bare_anchor_in_the_project_root_itself_is_unchanged(tmp_path, monkeypatch, capsys):
+    (tmp_path / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])
+    assert f"already set up for Anchor at {tmp_path.resolve()}" in capsys.readouterr().out
+
+
+def test_flag_only_anchor_in_an_empty_folder_is_not_refused_as_a_verb(tmp_path, monkeypatch):
+    _parent_project(tmp_path, "plans")
+    new = tmp_path / "newproj"
+    new.mkdir()
+    monkeypatch.chdir(new)
+    anchor._refuse_bare_scaffold_inside_plans_tree(["--yes"])  # returns: no SystemExit
+    sub = tmp_path / "notes"
+    sub.mkdir()
+    (sub / "todo.txt").write_text("", encoding="utf-8")
+    monkeypatch.chdir(sub)
+    with pytest.raises(SystemExit) as ei:
+        anchor._refuse_bare_scaffold_inside_plans_tree(["--yes"])
+    assert ei.value.code == 2
 
 def _git_init(path: Path) -> None:
     subprocess.run(["git", "init", "-q", str(path)], check=True)
@@ -225,6 +330,18 @@ def test_bare_anchor_marker_inside_git_repo_still_found(tmp_path, monkeypatch, c
     _git_init(repo)
     monkeypatch.chdir(repo / "src" / "deep")
     _tty(monkeypatch, False)
+    anchor.main([])
+    assert f"already set up for Anchor at {repo.resolve()} " in capsys.readouterr().out
+
+
+def test_bare_anchor_empty_folder_inside_a_git_repo_is_a_subfolder(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "app"
+    (repo / ".plans" / "features").mkdir(parents=True)
+    (repo / "newdir").mkdir()
+    _git_init(repo)
+    monkeypatch.chdir(repo / "newdir")
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
     anchor.main([])
     assert f"already set up for Anchor at {repo.resolve()} " in capsys.readouterr().out
 
@@ -1586,6 +1703,7 @@ def test_bare_anchor_non_tty_names_the_upgrade_and_writes_nothing(tmp_path, monk
     project = _drifted_project(tmp_path, monkeypatch)
     sub = project / "src"
     sub.mkdir()
+    (sub / "app.py").write_text("", encoding="utf-8")
     monkeypatch.chdir(sub)
     _tty(monkeypatch, False)
     monkeypatch.setattr("builtins.input", _no_input)

@@ -80,7 +80,7 @@ git repository's root (when git cannot name that root, the search is not bounded
 by it). A marker in your home folder counts only when you run `anchor` there. A
 linked git worktree with an empty or missing `.plans/` reports its primary
 checkout when that checkout's `.plans/` holds plans (a primary with only an
-untracked manifest is not found from such a worktree). Outside a project on a
+untracked manifest is not found from such a worktree). An empty folder (only hidden entries) outside any git repository is a new project, not a subfolder: there bare `anchor` prints `inside the Anchor project at <parent>` and then offers `anchor init` as it does outside a project, and a flag-only scaffold such as `anchor --yes` is not refused there. `anchor work`, `plans` and `draft` still use the parent project. Outside a project on a
 terminal it asks `Initialize it now? [y/N]`: yes runs the `anchor init` flow; no,
 an empty reply, end-of-input or Ctrl-C (exit 130) writes nothing. Without a
 terminal it never prompts or writes: it names `anchor init` and exits 2. A verb

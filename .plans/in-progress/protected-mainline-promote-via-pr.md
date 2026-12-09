@@ -169,11 +169,11 @@ never a local merge.
 - [x] Step 1: merge main into dev (gated) — f84804b, gate green
 - [x] Step 2: back up and restore local main to origin/main — backup at e1c62b2; fetch via HTTPS + gh credential helper
 - [x] Step 3: push dev, open the dev → main PR — https://github.com/carefreeinv/anchor/pull/27 (squash)
-- [ ] Step 4: protection lookup (config + host)
-- [ ] Step 5: enforce in promote, watch and release
-- [ ] Step 6: tests with a bare remote and stubbed gh
-- [ ] Step 7: skills and CLAUDE.md
-- [ ] Step 8: docs and CHANGELOG
+- [x] Step 4: protection lookup (config + host) — 97eb461
+- [x] Step 5: enforce in promote, watch and release
+- [x] Step 6: tests with a bare remote and stubbed gh (21 tests)
+- [x] Step 7: skills and CLAUDE.md
+- [x] Step 8: docs and CHANGELOG — gate green (2173 passed)
 - [ ] Step 9: critic + /review, land through a PR
 - [ ] Done when holds
 
@@ -246,3 +246,28 @@ changes:
     why: "Changed entry for protected mainline handling"
     steps: [8]
 ```
+
+## Handoff
+handed to /review 2026-12-08
+
+## Review notes (/review Needs Work, 2026-12-09)
+Critic REVISE on feature/protected-mainline-promote-via-pr @ 97eb461. Fix R1–R3 together, then re-run the full gate:
+- **R1 (high)** `op_release_ship` (`scripts/anchor_ops.py`, ~4160–4185) still runs `_commit_release` and `git tag` on a
+  protected base (`--yes`; base falls back to `main` without dev, or `--base main`). Check protection *before*
+  `_commit_release`; refuse with a CliError naming "release from the integration branch (tag on dev)". Update the
+  `/release` skill (Claude + Grok + docs) to say it never commits or tags on a protected base.
+- **R2 (medium)** No bare-remote test of the release path (Done when). Add CLI tests with a bare remote for
+  `release --push` and `watch --release --push` asserting remote and local `main` unchanged. Decide and state: push
+  tag only, or tag + integration branch (Step 5 said both). Fix the note "land {base} through a pull request" when
+  base is the mainline itself.
+- **R3 (medium)** `_unpushed_release` (~3703) hints `git push --atomic origin <tag>^{commit}:refs/heads/<base> <tag>`
+  for a protected base, and after a tag-only release reports "not pushed" every tick (released commit on no remote
+  head). When base is protected, treat "tag on origin" as published and drop the `refs/heads/<base>` hint.
+- Deferred (or to `cli-git-operation-policy`): R4 SSH host aliases / `www.github.com` / GHE origins read as non-GitHub
+  (consider `gh repo view --json nameWithOwner`); R5 don't cache a failed (`None`) host lookup for the watcher's
+  lifetime (or add a TTL); R6 `_promote_hint` from `review.list` can wait up to 2×20 s on gh (config first, shorter
+  timeout); R7 check `is_protected(integ)` before pushing integration in `_promote_via_pull_request`; R8 CHANGELOG: say
+  plainly that GitHub-origin repos without `gh` now get the PR route; R9 `--no-host` sets `host_checked=True` (should
+  be False); R10 YAML reader matches nested `protected:` keys.
+- Merging into dev will conflict-check against the empty-folder merge (CHANGELOG, `anchor/cli.md`,
+  `docs/docs/tooling/plan-verbs.md`, `scripts/anchor.py`).
