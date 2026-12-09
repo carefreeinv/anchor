@@ -175,6 +175,7 @@ never a local merge.
 - [x] Step 7: skills and CLAUDE.md
 - [x] Step 8: docs and CHANGELOG — gate green (2173 passed)
 - [ ] Step 9: critic + /review, land through a PR
+- [x] Rework after Needs Work (2026-12-09): R1–R3 fixed on feature/protected-mainline-promote-via-pr @ d7c6eaa (dev merged in at 2a7e30a), gate green (2187 passed). R2 decision: a release never commits, tags or pushes a protected base — `anchor release` refuses it and `watch --release` skips it (`base-protected`); release from dev. A tag-only release on a protected base counts as published and recovery pushes only the tag. Bare-remote tests assert origin and local main unchanged. R8 (CHANGELOG wording) done; R4–R7, R9, R10 still deferred.
 - [ ] Done when holds
 
 ## Change map
