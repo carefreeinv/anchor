@@ -141,3 +141,9 @@ changes:
 
 ## Handoff
 handed to /review 2026-12-08
+
+## Review notes (2026-12-08)
+- /review Approve. Critic ACCEPT; low: `_empty_folder_below` docstring overstates git bounding for the
+  flag-only path (`anchor --yes` in a fresh `git init` folder under a non-git parent is still refused;
+  predates this plan, separate plan if wanted). Nits: test blank lines, unwrapped docs sentence.
+- Covers non-git parents only; an empty folder inside a git-repo Anchor project still reports the parent.
