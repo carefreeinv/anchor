@@ -70,7 +70,7 @@ a protected branch, the protection lookup stops misreading some GitHub origins a
 Python, plain functions + small dataclasses (as `branch_protection.Protection`); subprocess via the existing
 `_git_c` / `_gh_json` helpers. SOLID; no inheritance.
 
-## Decisions (recommended defaults — confirm or change at `/work`)
+## Decisions (operator confirmed all four defaults at `/work`, 2026-12-09)
 1. **Step 2:** `release --yes` refuses when the base names no local branch (tag, SHA, `origin/main`, detached `HEAD`),
    before any commit. Detached-HEAD releases, which today commit on no branch and push only the tag, become refused.
    *Alternative:* allow detached `HEAD` only.
