@@ -210,3 +210,6 @@ handed to /review 2026-12-09
 - **Nits:** Done-when line 6 should name the bare empty-queue `anchor review`, not `review --list`; CHANGELOG `--no-host` sentence (true on any project) and the "five gaps" count; test_watch_release_skips_a_detached_head deletes `main` twice; `_explicit_refspecs` decides tag vs branch by name only.
 
 Round 2 (/work 2026-12-09): M1, m1, m2, m3 and the nits fixed at d2e2c19 on the feature branch (gate green: 2228 passed); 15 more tests, 9 fail on a5936cb (the rest are guards).
+
+## Handoff
+handed to /review 2026-12-09 (round 2)
