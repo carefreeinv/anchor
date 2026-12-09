@@ -126,11 +126,11 @@ A plan may end with a [`## Change map`](/tooling/scripts) block naming the files
 
 ## Before a run
 
-`/work` takes the plan from the CLI, never from its own pick. `anchor work --next --json` reports `result.next`: the plan a bare `anchor work` with the same flags would claim, chosen by the same executor probe and picker as the claim. With no `--tier`, fit is judged at the tier of the best executor the machine can reach. Before it runs anything, the session says in one line which plan that is and the exact command (`next.command`, for example `anchor work fix-login`), then runs that command. When nothing fits, `next.slug` is `null` and the session stops. When no model can run the plan, `next.cannot_delegate` says why and `next.command` is the `--no-run` claim.
+`/work` takes the plan from the CLI, never from its own pick. `anchor work --next --json` reports `result.next`: the plan a bare `anchor work` with the same flags would claim, chosen by the same executor probe and picker as the claim. With no `--tier`, fit is judged at the tier of the best executor the machine can reach. Before it runs anything, the session says in one line which plan that is and the exact command (`next.command`, for example `anchor work fix-login`; it repeats the flags that change the claim or its holder, such as `--agent-id`, `--registry` and `--root`), then runs that command. When nothing fits, `next.slug` is `null` and the session stops. When no model can run the plan, `next.cannot_delegate` says why and `next.command` is the `--no-run` claim.
 
 **Stale-plan check.** Before claiming, an interactive session checks for three signs, and only these:
 
-- the plan's `feature/<slug>` branch is already on `dev`;
+- the plan's `feature/<slug>` branch is already on `dev`: it has commits of its own and none outside `dev` (a branch that never got a commit does not count);
 - its change map names a file or symbol that no longer exists;
 - a path in its Steps `Touches` column is gone and no step creates it.
 

@@ -634,7 +634,7 @@ def bare_candidates(
     """Ready plans a bare claim would try, best first.
 
     The one source of truth for a bare pick: ``pick_claim_one`` claims the first
-    candidate it can lease, and ``anchor work --list`` reports the first as
+    candidate it can lease, and ``anchor work --next`` reports the first as
     ``next``, so a preview and the claim cannot disagree. Skips duplicated slugs,
     unmet dependencies and (unless ``args.no_fit_check``) plans outside the
     worker's fit. A candidate the caller fails to claim is skipped on resume.

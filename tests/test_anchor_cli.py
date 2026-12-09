@@ -553,7 +553,7 @@ def test_work_next_names_what_a_small_fleet_run_claims(project, monkeypatch):
                         lambda **_kw: anchor_cli.ExecutorCheck(fit_tier="small"))
     nxt = _list_next(project)
     assert nxt["slug"] == "tiny" and nxt["worker_tier"] == "small"
-    assert nxt["command"] == "anchor work tiny"
+    assert nxt["command"] == f"anchor work tiny --agent-id a1 --root {project}"
     assert (project / ".plans" / "features" / "tiny.md").is_file()  # nothing claimed
     code, doc = _small_fleet_run(project, monkeypatch)
     assert doc["result"]["plan"] == "review-needed/tiny.md"
@@ -565,9 +565,10 @@ def test_work_next_keeps_the_callers_flags(project, monkeypatch):
                         lambda **_kw: anchor_cli.ExecutorCheck(fit_tier="small"))
     nxt = _list_next(project, ["--tier", "mid", "--model", "Some Model"])
     assert nxt["slug"] == "needs-mid" and nxt["worker_tier"] == "mid"
-    assert nxt["command"] == "anchor work needs-mid --tier mid --model 'Some Model'"
+    assert nxt["command"] == (
+        f"anchor work needs-mid --tier mid --model 'Some Model' --agent-id a1 --root {project}")
     assert _list_next(project, ["--no-fit-check"])["command"] == (
-        "anchor work needs-mid --no-fit-check")
+        f"anchor work needs-mid --agent-id a1 --root {project} --no-fit-check")
 
 
 def test_work_next_without_an_executor_names_the_no_run_claim(project, monkeypatch):
@@ -576,7 +577,41 @@ def test_work_next_without_an_executor_names_the_no_run_claim(project, monkeypat
                         lambda **_kw: anchor_cli.ExecutorCheck(blocker="no reachable executor"))
     nxt = _list_next(project, ["--tier", "mid"])
     assert nxt["cannot_delegate"] == "no reachable executor"
-    assert nxt["command"] == "anchor work --no-run b1 --tier mid"
+    assert nxt["command"] == f"anchor work --no-run b1 --tier mid --agent-id a1 --root {project}"
+
+
+def test_work_next_command_claims_as_the_caller(project, monkeypatch, tmp_path):
+    """Run verbatim, the command keeps the lease identity, registry and project."""
+    write(project, "bugs", "b1")
+    registry = tmp_path / "my fleet.yaml"
+    registry.write_text(
+        "endpoints:\n  - name: box\n    tier: executor\n"
+        "    base_url: http://127.0.0.1:8000/v1\n    model: local-model\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(anchor_cli, "executor_blocker",
+                        lambda **_kw: anchor_cli.ExecutorCheck(fit_tier="mid"))
+    monkeypatch.chdir(project)
+    code, doc = cli(["work", "--next", "--agent-id", "me 2", "--endpoint", "box",
+                     "--registry", str(registry)])
+    assert code == 0, doc
+    assert doc["result"]["next"]["command"] == (
+        f"anchor work b1 --endpoint box --registry '{registry}' --agent-id 'me 2'")
+
+
+def test_work_next_no_run_previews_the_no_run_claim(project, monkeypatch):
+    """`--next --no-run` neither probes nor derives a tier, like the claim it names."""
+    _plan_with_preferred(project, "bugs", "needs-mid", "mid", priority="P1")
+    _plan_with_preferred(project, "features", "tiny", "small", priority="P3")
+    monkeypatch.setattr(anchor_cli, "executor_blocker",
+                        lambda **_kw: pytest.fail("--no-run must not probe the fleet"))
+    monkeypatch.chdir(project)
+    code, doc = cli(["work", "--next", "--no-run"])
+    assert code == 0, doc
+    nxt = doc["result"]["next"]
+    assert nxt["slug"] == "needs-mid" and nxt["command"] == "anchor work --no-run needs-mid"
+    code, doc = cli(["work", "--no-run"])
+    assert doc["result"]["plan"] == "in-progress/needs-mid.md"
 
 
 def test_work_next_is_empty_when_nothing_fits(project, monkeypatch):

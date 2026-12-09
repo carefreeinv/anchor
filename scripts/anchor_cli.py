@@ -708,7 +708,8 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
             return run("work.list", WorkListParams(root=args.root, **worker), answers, ctx)
         if args.preview_next:
             return run("work.next", WorkListParams(
-                root=args.root, no_fit_check=args.no_fit_check, **worker), answers, ctx)
+                root=args.root, no_fit_check=args.no_fit_check, run=not args.no_run,
+                agent_id=args.agent_id, **worker), answers, ctx)
         if args.heartbeat:
             return run("work.heartbeat", WorkSlugParams(root=args.root, slug=args.heartbeat), answers, ctx)
         if args.finish:

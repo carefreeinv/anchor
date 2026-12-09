@@ -527,8 +527,11 @@ as usual.
 Check the plan you are about to claim (the `result.next` plan, or the one named)
 for these signs, and only these; anything else is not a reason to stop:
 
-- its `feature/<slug>` branch is already on the integration branch
-  (`git merge-base --is-ancestor feature/<slug> dev`);
+- its `feature/<slug>` branch is already on the integration branch: it has
+  commits of its own and none outside `dev` (`git rev-list dev..feature/<slug>`
+  prints nothing, and `git reflog show feature/<slug>` lists more than its
+  creation). A branch that never got a commit is also "on `dev`"; that is not
+  merged work;
 - its change map fails `python scripts/plan_changes.py <plan> --root .` because a
   file or symbol it names no longer exists;
 - a path in its Steps `Touches` column no longer exists and no step creates it.

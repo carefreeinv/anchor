@@ -261,6 +261,8 @@ class WorkListParams:
     endpoint: str | None = None
     registry: str | None = None
     no_fit_check: bool = False
+    run: bool = True  # work.next: preview a run (probe the fleet) or a --no-run claim
+    agent_id: str | None = None  # work.next: an explicit --agent-id to repeat
 
 
 @dataclass(frozen=True)
@@ -705,20 +707,28 @@ def _preview_next(plans: Path, params: WorkListParams, ctx: Ctx) -> dict:
     Same executor probe, same tier derivation and the same candidate order as
     ``op_work_claim``, so the plan named here is the plan a run takes. With no
     reachable executor the run would stop (exit 4) and the caller claims with
-    ``--no-run`` at its own tier: the preview says so and picks for that.
+    ``--no-run`` at its own tier: the preview says so and picks for that. A
+    ``--no-run`` preview neither probes nor derives a tier, as that claim does.
+
+    ``command`` repeats every flag that changes what the claim does or who holds
+    it (``--agent-id``, ``--registry``, ``--root``), so running it verbatim
+    claims this plan under the identity a later ``--finish`` uses.
     """
     import argparse
 
     from work_once import bare_candidates
 
-    check = _probe_executors(params, ctx)
-    derived = _derived_tier(params, check)
+    check = _probe_executors(params, ctx) if params.run else ExecutorCheck()
+    derived = _derived_tier(params, check) if params.run else None
     if derived:
         params = replace(params, tier=derived)
+    root = params.root if Path(params.root).resolve() != Path.cwd().resolve() else None
     flags = "".join(
         f" {flag} {shlex.quote(value)}" for flag, value in (
             ("--tier", None if derived else params.tier), ("--model", params.model),
             ("--effort", params.effort), ("--endpoint", params.endpoint),
+            ("--registry", params.registry), ("--agent-id", params.agent_id),
+            ("--root", root),
         ) if value
     ) + (" --no-fit-check" if params.no_fit_check else "")
     ns = argparse.Namespace(no_fit_check=params.no_fit_check, no_dep_check=False,
@@ -730,7 +740,7 @@ def _preview_next(plans: Path, params: WorkListParams, ctx: Ctx) -> dict:
     if rec is None:
         out.update(slug=None, rel=None, command=None)
         return out
-    verb = "anchor work --no-run" if check.blocker else "anchor work"
+    verb = "anchor work --no-run" if check.blocker or not params.run else "anchor work"
     out.update(slug=rec.slug, rel=rec.rel, fit=rec.fit.value,
                command=f"{verb} {rec.slug}{flags}")
     return out
