@@ -272,3 +272,22 @@ Critic REVISE on feature/protected-mainline-promote-via-pr @ 97eb461. Fix R1–R
   be False); R10 YAML reader matches nested `protected:` keys.
 - Merging into dev will conflict-check against the empty-folder merge (CHANGELOG, `anchor/cli.md`,
   `docs/docs/tooling/plan-verbs.md`, `scripts/anchor.py`).
+
+## Review notes (/review Needs Work #2, 2026-12-09)
+Critic REVISE on feature/protected-mainline-promote-via-pr @ d7c6eaa. R2, R3 and R8 hold; R1 is incomplete. Fix F1–F2 (high) with tests, then F3–F5:
+- **F1 (high)** The protection check uses the raw `--base` string: `anchor release --yes --push --base HEAD` (or
+  `--base refs/heads/main`) on a protected `main` commits, tags and pushes main to origin. Resolve the base to a
+  short branch name first (`HEAD` → `git symbolic-ref --short HEAD`, strip `refs/heads/`) in `_release_base`
+  (`scripts/anchor_ops.py` ~3575), then check protection (~4170). Test both spellings with a bare remote.
+- **F2 (high)** `_commit_release` commits on the checked-out branch, not the base. With dev == main and protected
+  `main` checked out, the default base `dev` passes the check and local `main` gets the Release commit + tag (push then
+  aborts). `watch_release_idle_reason` (~3630) has the same hole. Refuse when the checked-out branch is protected or is
+  not the base, in both `op_release_ship` and the idle reason; a test for each.
+- **F3 (medium)** No test for `watch_release_recover` on a protected base (~3785): assert origin main unchanged and
+  only the tag pushed.
+- **F4 (low)** `watch --release` `{"skipped": "protection-config"}` drops the ConfigError text (~3637); include
+  `error` as `_watch_promote` does.
+- **F5 (low)** `release --dry-run` on a protected base says "would suggest vX on main"; add the refusal as a note.
+- Critic repro scripts (scratch, may be gone): /tmp/claude-1000/s/735056764492/scratchpad/crit/test_bypass.py,
+  test_same.py (`PYTHONPATH=tests:scripts python3 -m pytest -s <file>` from the worktree).
+- R4–R7, R9, R10 stay deferred.
