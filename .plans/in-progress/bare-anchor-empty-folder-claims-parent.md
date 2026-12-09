@@ -48,6 +48,9 @@ so a user starting a new project under a parent folder cannot start it with bare
    `anchor work` / `anchor plans` / `anchor draft` keep finding the parent through
    `plan_store.discover_project_root()`; an empty folder is not a project yet.
 
+**Decided (operator, 2026-12-08):** 1 only hidden entries count as empty; 2 name the parent,
+then offer init (non-TTY: parent line + `anchor init` hint, exit 2); 3 bare `anchor` and flag-only only.
+
 ## Constraints
 
 - Non-empty subfolders of an Anchor project keep reporting the parent exactly as today.
