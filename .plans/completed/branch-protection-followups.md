@@ -213,3 +213,5 @@ Round 2 (/work 2026-12-09): M1, m1, m2, m3 and the nits fixed at d2e2c19 on the 
 
 ## Handoff
 handed to /review 2026-12-09 (round 2)
+
+/review 2026-12-09 round 2 — Approve (critic ACCEPT); merged to dev at 1bb3ce9. Follow-up left open: `_HOSTED_URL` host class lacks `_` (SSH aliases like `github_work` read as non-GitHub, as on dev before); `file://localhost/...` costs one gh call; comma splice in the Protected branches paragraph.
