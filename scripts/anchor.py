@@ -2097,18 +2097,18 @@ def _inside_current_repo(cwd: Path, root: Path) -> bool:
     return True
 
 
-def _empty_folder_below(cwd: Path, root: Path) -> bool:
-    """True when ``cwd`` is a folder below project ``root`` holding only hidden entries.
+def _own_folder_below(cwd: Path, root: Path) -> bool:
+    """True when ``cwd`` is a folder below project ``root`` and outside any git repository.
 
-    Such a folder is a new project being started under a parent, not a
-    subfolder of the parent's code, so bare ``anchor`` offers to set it up.
-    Inside a git repository an empty folder is just a subfolder (a separate
-    repository is already bounded by :func:`anchor_project_root`).
+    Outside git there is no repository boundary to say where a project ends, so a
+    folder under a parent project (``~/work/<parent>/<new-project>``) is taken as
+    its own project: bare ``anchor`` names the parent and offers to set the folder
+    up, whatever it holds. Inside a git repository a folder is just a subfolder
+    (a separate repository is already bounded by :func:`anchor_project_root`).
+    Verbs such as ``anchor work`` still resolve to the parent.
     """
     try:
-        if cwd.resolve() == root.resolve() or _git_toplevel(cwd) is not None:
-            return False
-        return not any(not e.name.startswith(".") for e in cwd.iterdir())
+        return cwd.resolve() != root.resolve() and _git_toplevel(cwd) is None
     except OSError:
         return False
 
@@ -2117,7 +2117,7 @@ def _bare_anchor() -> None:
     """Empty ``anchor``: report an existing setup, or offer ``anchor init`` on a TTY."""
     cwd = Path.cwd()
     root = anchor_project_root(cwd)
-    if root is not None and _empty_folder_below(cwd, root):
+    if root is not None and _own_folder_below(cwd, root):
         print(f"inside the Anchor project at {root}")
         root = None
     if root is not None:
@@ -2169,7 +2169,7 @@ def _refuse_bare_scaffold_inside_plans_tree(argv: list[str]) -> None:
     import plan_store
 
     found = plan_store.discover_project_root(Path.cwd())
-    if found is None or _empty_folder_below(Path.cwd(), found):
+    if found is None or _own_folder_below(Path.cwd(), found):
         return
     print(
         f"this tree already has .plans/ at {found}; "

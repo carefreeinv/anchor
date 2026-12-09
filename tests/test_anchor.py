@@ -23,9 +23,10 @@ def test_bare_anchor_inside_plans_tree_says_already_set_up(
     tmp_path, monkeypatch, capsys, is_tty,
 ):
     (tmp_path / ".plans" / "features").mkdir(parents=True)
+    _git_init(tmp_path)  # inside a git repo a folder is a subfolder of its project
     sub = tmp_path / "src" / "pkg"
     sub.mkdir(parents=True)
-    (sub / "mod.py").write_text("", encoding="utf-8")  # a real subfolder, not an empty one
+    (sub / "mod.py").write_text("", encoding="utf-8")
     monkeypatch.chdir(sub)
     _tty(monkeypatch, is_tty)
     monkeypatch.setattr("builtins.input", _no_input)
@@ -38,6 +39,7 @@ def test_bare_anchor_inside_plans_tree_says_already_set_up(
 
 def test_bare_anchor_with_manifest_only_says_already_set_up(tmp_path, monkeypatch, capsys):
     (tmp_path / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
+    _git_init(tmp_path)
     sub = tmp_path / "docs"
     sub.mkdir()
     (sub / "index.md").write_text("", encoding="utf-8")
@@ -94,6 +96,7 @@ def test_bare_anchor_tty_yes_runs_init_flow(tmp_path, monkeypatch, reply):
 def test_bare_anchor_nearest_marker_wins(tmp_path, monkeypatch, capsys):
     # Manifest-only subproject B inside a .plans/ project A reports B.
     (tmp_path / ".plans" / "features").mkdir(parents=True)
+    _git_init(tmp_path)
     sub = tmp_path / "vendor" / "b"
     (sub / "src").mkdir(parents=True)
     (sub / anchor.MANIFEST_NAME).write_text("{}\n", encoding="utf-8")
@@ -191,18 +194,35 @@ def test_bare_anchor_empty_folder_yes_scaffolds_the_folder(tmp_path, monkeypatch
     assert calls == [[]]
 
 
-def test_bare_anchor_folder_with_a_visible_file_still_reports_parent(
-    tmp_path, monkeypatch, capsys,
+@pytest.mark.parametrize("marker", ["manifest", "plans"])
+def test_bare_anchor_non_git_folder_with_files_is_its_own_project(
+    tmp_path, monkeypatch, capsys, marker,
 ):
-    _parent_project(tmp_path, "plans")
-    sub = tmp_path / "notes"
-    sub.mkdir()
-    (sub / "todo.txt").write_text("", encoding="utf-8")
+    # Outside git nothing bounds a project, so a folder with its own files under a
+    # parent project (~/work/<parent>/<project>) is offered init, not the parent.
+    _parent_project(tmp_path, marker)
+    sub = tmp_path / "device-arm"
+    (sub / "src").mkdir(parents=True)
+    (sub / "README.md").write_text("x\n", encoding="utf-8")
     monkeypatch.chdir(sub)
     _tty(monkeypatch, False)
     monkeypatch.setattr("builtins.input", _no_input)
-    anchor.main([])
-    assert f"already set up for Anchor at {tmp_path.resolve()}" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as ei:
+        anchor.main([])
+    assert ei.value.code == 2
+    captured = capsys.readouterr()
+    assert f"inside the Anchor project at {tmp_path.resolve()}" in captured.out
+    assert "already set up" not in captured.out
+    assert "anchor init" in captured.err
+    assert sorted(p.name for p in sub.iterdir()) == ["README.md", "src"]
+
+
+def test_bare_anchor_non_git_folder_verbs_still_find_the_parent(tmp_path, monkeypatch):
+    _parent_project(tmp_path, "manifest")
+    sub = tmp_path / "device-arm"
+    sub.mkdir()
+    (sub / "README.md").write_text("x\n", encoding="utf-8")
+    assert anchor.anchor_project_root(sub) == tmp_path.resolve()
 
 
 def test_bare_anchor_in_the_project_root_itself_is_unchanged(tmp_path, monkeypatch, capsys):
@@ -224,7 +244,9 @@ def test_flag_only_anchor_in_an_empty_folder_is_not_refused_as_a_verb(tmp_path, 
     sub.mkdir()
     (sub / "todo.txt").write_text("", encoding="utf-8")
     monkeypatch.chdir(sub)
-    with pytest.raises(SystemExit) as ei:
+    anchor._refuse_bare_scaffold_inside_plans_tree(["--yes"])  # files outside git: still no refusal
+    _git_init(tmp_path)
+    with pytest.raises(SystemExit) as ei:  # inside git it is a subfolder of the project
         anchor._refuse_bare_scaffold_inside_plans_tree(["--yes"])
     assert ei.value.code == 2
 
@@ -1701,6 +1723,7 @@ def test_bare_anchor_ctrl_c_at_update_prompt_exits_130(tmp_path, monkeypatch):
 
 def test_bare_anchor_non_tty_names_the_upgrade_and_writes_nothing(tmp_path, monkeypatch, capsys):
     project = _drifted_project(tmp_path, monkeypatch)
+    _git_init(project)
     sub = project / "src"
     sub.mkdir()
     (sub / "app.py").write_text("", encoding="utf-8")
