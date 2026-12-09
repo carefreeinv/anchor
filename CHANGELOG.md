@@ -8,6 +8,7 @@ Newest first.
 
 ### Fixed
 
+- **Bare `anchor` in an empty folder offers to set it up, even under an Anchor project.** In a new folder (only hidden entries, not in a git repository) below a folder that has `.plans/` or an Anchor manifest, bare `anchor` reported the parent as already set up, and `anchor --yes` was refused as "this tree already has .plans/". It now prints `inside the Anchor project at <parent>` and offers `anchor init` for the folder on a terminal (without one it names `anchor init` and exits 2). Folders with files, folders inside a git repository, and `anchor work` / `plans` / `draft` keep using the parent project.
 - **`mqtt_load_publish` reports a missing broker or topic before a missing `paho-mqtt`.** Without a broker URL, the publisher said `needs paho-mqtt` on machines without the library and `no broker` on machines with it. It now checks `ANCHOR_MQTT_URL` and the topic first, so the same configuration gets the same answer everywhere; `paho-mqtt` is still required to actually publish.
 
 ## [0.6.0] - 2026-12-08
