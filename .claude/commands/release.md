@@ -134,7 +134,9 @@ concern is recorded rather than discovered later.
    **Protected base** (`python scripts/branch_protection.py <base>`): do not
    release there at all — no version commit, no tag, no push. Release from the
    integration branch (`--base dev`) and land it on the protected branch through
-   a pull request. `anchor release` and `watch --release` refuse it themselves.
+   a pull request. The release commit lands on the **checked-out** branch, so
+   check that one too: with `main` checked out at `dev`'s commit, check out `dev`
+   first. `anchor release` and `watch --release` refuse both cases themselves.
 6. Print verify steps: `git describe --tags`, the list of unmerged work this
    release deliberately excludes, and the release URL if one was created.
 

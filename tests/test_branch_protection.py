@@ -315,11 +315,105 @@ def test_watch_release_skips_a_protected_base(git_repo, tmp_path):
 
     _, doc = _watch_release(git_repo, "--push")
 
-    assert doc["result"]["release"] == {"ok": False, "skipped": "base-protected"}
+    release = doc["result"]["release"]
+    assert release["skipped"] == "base-protected" and release["ok"] is False
+    assert "never commits, tags or pushes a protected branch" in release["note"]
     assert _git(git_repo, "rev-parse", "main") == head
     assert _tag_list(git_repo) == ["v0.1.0"]
     assert _remote_sha(bare, "main") == head
     assert _tag_list(bare) == []
+
+
+@pytest.mark.parametrize("alias", ["HEAD", "refs/heads/main"])
+def test_release_resolves_a_base_alias_before_the_protection_check(git_repo, tmp_path, alias):
+    bare = _protected_release_repo(git_repo, tmp_path)
+    head = _git(git_repo, "rev-parse", "main")
+
+    code, doc = cli(["release", "--yes", "--push", "--base", alias, "--tag", "v0.1.1",
+                     "--no-delegate", "--json", "--root", str(git_repo)], interactive=True)
+
+    assert code != 0, doc
+    assert "never commits, tags or pushes a protected branch" in doc["error"]
+    assert _git(git_repo, "rev-parse", "main") == head
+    assert _tag_list(git_repo) == ["v0.1.0"]
+    assert _remote_sha(bare, "main") == head
+    assert _tag_list(bare) == []
+
+
+def _protected_main_checked_out_at_dev(repo: Path, tmp_path: Path) -> Path:
+    """dev and main at one commit, protected main checked out: the state after a promote."""
+    bare = _protected_release_repo(repo, tmp_path)
+    _git(repo, "branch", "dev")
+    _git(repo, "checkout", "-q", "main")
+    return bare
+
+
+def test_release_refuses_when_the_checked_out_branch_is_protected(git_repo, tmp_path):
+    bare = _protected_main_checked_out_at_dev(git_repo, tmp_path)
+    head = _git(git_repo, "rev-parse", "main")
+
+    code, doc = cli(["release", "--yes", "--push", "--tag", "v0.1.1", "--no-delegate",
+                     "--json", "--root", str(git_repo)], interactive=True)
+
+    assert code != 0, doc
+    assert "checked-out branch main" in doc["error"]
+    assert _git(git_repo, "rev-parse", "main") == head
+    assert _git(git_repo, "rev-parse", "dev") == head
+    assert _tag_list(git_repo) == ["v0.1.0"]
+    assert _remote_sha(bare, "main") == head
+    assert _tag_list(bare) == []
+
+
+def test_watch_release_skips_when_the_checked_out_branch_is_protected(git_repo, tmp_path):
+    bare = _protected_main_checked_out_at_dev(git_repo, tmp_path)
+    head = _git(git_repo, "rev-parse", "main")
+
+    _, doc = _watch_release(git_repo, "--push")
+
+    release = doc["result"]["release"]
+    assert release["skipped"] == "base-protected"
+    assert "checked-out branch main" in release["note"]
+    assert _git(git_repo, "rev-parse", "main") == head
+    assert _tag_list(git_repo) == ["v0.1.0"]
+    assert _tag_list(bare) == []
+
+
+def test_watch_release_reports_the_protection_config_error(git_repo, tmp_path):
+    _protected_release_repo(git_repo, tmp_path)
+    (git_repo / "ANCHOR.yml").write_text("branches:\n  protected: main\n", encoding="utf-8")
+    _git(git_repo, "commit", "-q", "-am", "scalar protected")
+
+    _, doc = _watch_release(git_repo, "--push")
+
+    release = doc["result"]["release"]
+    assert release["skipped"] == "protection-config"
+    assert "protected" in release["error"]
+    assert _tag_list(git_repo) == ["v0.1.0"]
+
+
+def test_release_dry_run_names_the_protected_base_refusal(git_repo, tmp_path):
+    _protected_release_repo(git_repo, tmp_path)
+
+    _, doc = cli(["release", "--dry-run", "--no-delegate", "--json", "--root", str(git_repo)])
+
+    assert any("a real release would refuse" in n and "protected" in n for n in doc["notes"]), doc
+
+
+def test_watch_release_recovery_on_a_protected_base_pushes_the_tag_only(git_repo, tmp_path):
+    bare = _protected_release_repo(git_repo, tmp_path)
+    before = _remote_sha(bare, "main")
+    # A ship stopped after commit + tag, before the push.
+    _git(git_repo, "commit", "-q", "--allow-empty", "-m", "Release v0.1.1")
+    _git(git_repo, "tag", "-a", "v0.1.1", "-m", "Release v0.1.1")
+
+    out = ops.watch_release_recover(git_repo, True)
+
+    assert out and out["exit_code"] == ops.EXIT_OK, out
+    assert out["pushed"] == ["v0.1.1"]
+    assert "main itself is never pushed" in out["note"]
+    assert _remote_sha(bare, "main") == before
+    assert _tag_list(bare) == ["v0.1.1"]
+    assert ops.watch_release_recover(git_repo, True) is None  # published: nothing left
 
 
 def test_tag_only_release_on_a_protected_base_counts_as_published(git_repo, tmp_path):

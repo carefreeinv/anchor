@@ -3217,6 +3217,14 @@ def _watch_release(
     if idle:
         res.data["release"] = {"ok": False, "skipped": idle}
         return
+    try:
+        refusal = _protected_base_refusal(root, _release_base(root, None))
+    except CliError as exc:
+        res.data["release"] = {"ok": False, "skipped": "protection-config", "error": str(exc)}
+        return
+    if refusal:
+        res.data["release"] = {"ok": False, "skipped": "base-protected", "note": refusal}
+        return
     _watch_status(ctx, params, "release starting")
     ship = op_release_ship(
         ReleaseParams(
@@ -3573,13 +3581,27 @@ def _release_base(root: Path, override: str | None) -> str:
     import pending_merges as pm
 
     if override:
-        return override
+        return _branch_name(root, override)
     branches = set(pm.local_branches(root))
     return (
         pm._first_existing(pm.INTEGRATION_ORDER, branches)
         or pm._first_existing(pm.MAINLINE_ORDER, branches)
         or "HEAD"
     )
+
+
+def _checked_out_branch(root: Path) -> str | None:
+    p = _git_c(root, "symbolic-ref", "-q", "--short", "HEAD")
+    if p.returncode != 0:
+        return None  # detached HEAD
+    return p.stdout.strip() or None
+
+
+def _branch_name(root: Path, ref: str) -> str:
+    """The short branch name *ref* spells (``HEAD``, ``refs/heads/x``), else *ref* as given."""
+    if ref == "HEAD":
+        return _checked_out_branch(root) or ref
+    return ref.removeprefix("refs/heads/")
 
 
 def _unreleased_has_bullets(root: Path) -> bool:
@@ -3627,15 +3649,9 @@ def watch_release_idle_reason(root: Path) -> str | None:
     if _changelog_has_section(root, _next_release_tag(root)):
         # Folding would fail, so the release would tag without moving its bullets.
         return "changelog-has-next-version"
-    base_name = _release_base(root, None)
-    base = _git_c(root, "rev-parse", "-q", "--verify", base_name)
+    base = _git_c(root, "rev-parse", "-q", "--verify", _release_base(root, None))
     if base.returncode == 0 and base.stdout != _git_c(root, "rev-parse", "HEAD").stdout:
         return "head-not-release-base"
-    try:
-        if _base_protection(root, base_name).protected:
-            return "base-protected"
-    except CliError:
-        return "protection-config"
     return None
 
 
@@ -3665,8 +3681,23 @@ def _base_protection(root: Path, base: str):
 
 
 def _protected_base_refusal(root: Path, base: str) -> str | None:
-    """Why a release must not run on *base*, or None when it is not protected."""
+    """Why a release must not run on *base*, or None when it may.
+
+    The release commit lands on the checked-out branch, so that branch is checked
+    too: with ``main`` checked out at ``dev``'s commit, releasing ``dev`` would
+    otherwise commit and tag ``main``.
+    """
+    base = _branch_name(root, base)
     prot = _base_protection(root, base)
+    current = _checked_out_branch(root)
+    if not prot.protected and current and current != base:
+        prot = _base_protection(root, current)
+        if prot.protected:
+            return (
+                f"{prot.note}: the release commit would land on the checked-out "
+                f"branch {current}, and a release never commits, tags or pushes a "
+                f"protected branch; check out {base} and release from there"
+            )
     if not prot.protected:
         return None
     import pending_merges as pm
@@ -3993,8 +4024,10 @@ def op_release_report(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Res
         )
         return res
     if params.dry_run:
+        refusal = _protected_base_refusal(Path(params.root), data["base"])
         res.notes.append(
-            f"dry-run: would suggest {data['suggested_tag']} on {data['base']}"
+            f"dry-run: a real release would refuse: {refusal}" if refusal
+            else f"dry-run: would suggest {data['suggested_tag']} on {data['base']}"
         )
         return res
     res.need(
