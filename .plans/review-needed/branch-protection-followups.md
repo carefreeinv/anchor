@@ -197,3 +197,6 @@ changes:
     why: "Fixed entry for the shipped changes"
     steps: [9]
 ```
+
+## Handoff
+handed to /review 2026-12-09
