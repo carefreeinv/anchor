@@ -1331,7 +1331,9 @@ def merge_critic_verdicts(first: str, second: str) -> str:
 _LIST_GH_TIMEOUT = 5  # seconds per gh call on listing paths
 
 
-def _promote_hint(root: str) -> tuple[str, str, int] | None:
+def _promote_hint(
+    root: str, *, gh_timeout: float | None = None,
+) -> tuple[str, str, int] | None:
     import branch_protection
     import pending_merges
 
@@ -1346,8 +1348,8 @@ def _promote_hint(root: str) -> tuple[str, str, int] | None:
     # integration "ahead" by ancestry forever: identical trees mean promoted.
     if _git_c(Path(root), "diff", "--quiet", main, integ).returncode == 0:
         try:
-            # `review --list` calls this too: bound the gh wait (config is read first).
-            if branch_protection.is_protected(root, main, timeout=_LIST_GH_TIMEOUT).protected:
+            timeout = branch_protection.HOST_TIMEOUT if gh_timeout is None else gh_timeout
+            if branch_protection.is_protected(root, main, timeout=timeout).protected:
                 return None
         except branch_protection.ConfigError:
             pass  # the promote path reports a bad config
@@ -1369,7 +1371,11 @@ def op_review_list(params: ReviewListParams, _answers: Answers, _ctx: Ctx) -> Re
     ]
     if refs:
         return res
-    promo = _promote_hint(params.root) if params.suggest_promote else None
+    # Only a hint on this path: bound the gh wait (promote keeps the full timeout).
+    promo = (
+        _promote_hint(params.root, gh_timeout=_LIST_GH_TIMEOUT)
+        if params.suggest_promote else None
+    )
     if promo:
         integ, main, n = promo
         res.exit_code = EXIT_ERROR
@@ -3757,11 +3763,13 @@ def _release_push_refs(root: Path, base: str, tag: str) -> tuple[list[str], str 
 
 
 def _explicit_refspecs(refs: list[str], tag: str) -> list[str]:
-    """Full ``src:dst`` refspecs, so ``remote.origin.push`` cannot redirect a release."""
-    return [
-        f"refs/tags/{r}:refs/tags/{r}" if r == tag else f"refs/heads/{r}:refs/heads/{r}"
-        for r in refs
-    ]
+    """Full ``src:dst`` refspecs, so ``remote.origin.push`` cannot redirect a release.
+
+    *refs* is ``_release_push_refs``'s list: branches first, the tag last. The
+    split is by position, so a branch that shares the tag's name stays a branch.
+    """
+    *branches, _tag = refs
+    return [f"refs/heads/{b}:refs/heads/{b}" for b in branches] + [f"refs/tags/{tag}:refs/tags/{tag}"]
 
 
 def _unpushed_release(root: Path) -> dict[str, Any] | None:

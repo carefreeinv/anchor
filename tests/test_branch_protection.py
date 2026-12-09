@@ -608,10 +608,9 @@ def test_release_yes_refuses_a_base_that_is_not_a_branch(git_repo, tmp_path, bas
 
 def test_watch_release_skips_a_detached_head(git_repo, tmp_path):
     _watch_release_repo(git_repo)
+    _git(git_repo, "checkout", "-q", "--detach")  # then no base branch is left at all
     for b in ("dev", "develop", "main", "master"):
         subprocess.run(["git", "-C", str(git_repo), "branch", "-D", b], capture_output=True)
-    _git(git_repo, "checkout", "-q", "--detach")
-    subprocess.run(["git", "-C", str(git_repo), "branch", "-D", "main"], capture_output=True)
 
     _, doc = _watch_release(git_repo, "--push")
 
@@ -635,3 +634,108 @@ def test_promote_never_pushes_a_protected_integration_branch(git_repo, tmp_path)
     assert "pushed" not in doc["result"]
     assert any("dev: protected" in n and "not pushed" in n for n in doc["notes"]), doc
     assert _remote_sha(bare, "dev") is None
+
+
+# --- follow-ups, review round 2 ------------------------------------------------------
+
+
+def _rules_then(tmp_path, monkeypatch, branches_body: str, rules: str = "echo '[]'") -> Path:
+    """A gh whose rulesets call runs *rules* and whose branches call runs *branches_body*."""
+    return _script_gh(tmp_path, monkeypatch, (
+        'case "$2" in\n'
+        f'  */rules/branches/*) {rules} ;;\n'
+        f'  */branches/*) {branches_body} ;;\n'
+        '  *) exit 1 ;;\nesac'
+    ))
+
+
+@pytest.mark.parametrize("branches_body", ["exit 1", "exec sleep 30", "echo '{}'"])
+def test_a_half_answered_host_lookup_is_unknown(git_repo, tmp_path, monkeypatch, branches_body):
+    _github_origin(git_repo)
+    _rules_then(tmp_path, monkeypatch, branches_body)
+
+    p = bp.is_protected(git_repo, "main", timeout=1)
+
+    assert (p.protected, p.source, p.host_checked) == (True, "default", False)
+    assert bp._HOST_CACHE == {}
+
+
+def test_unread_rulesets_never_mean_not_protected(git_repo, tmp_path, monkeypatch):
+    _github_origin(git_repo)
+    _rules_then(tmp_path, monkeypatch, "echo '{\"protected\": false}'", rules="exit 1")
+    assert bp.is_protected(git_repo, "main").source == "default"
+    _rules_then(tmp_path, monkeypatch, "echo '{\"protected\": false}'")  # both read now
+    p = bp.is_protected(git_repo, "main")
+    assert (p.protected, p.source) == (False, "host")
+
+
+def test_classic_protection_alone_is_definite(git_repo, tmp_path, monkeypatch):
+    _github_origin(git_repo)
+    _rules_then(tmp_path, monkeypatch, "echo '{\"protected\": true}'", rules="exit 1")
+    p = bp.is_protected(git_repo, "dev")
+    assert (p.protected, p.source) == (True, "host")
+
+
+def test_only_the_review_hint_shortens_the_gh_wait(git_repo, monkeypatch):
+    seen: list[float] = []
+
+    def fake(root, branch, *, host=True, timeout=bp.HOST_TIMEOUT):
+        seen.append(timeout)
+        return bp.Protection(branch, False, "none", host_checked=True)
+
+    monkeypatch.setattr(bp, "is_protected", fake)
+    _git(git_repo, "checkout", "-q", "-b", "dev")
+    _git(git_repo, "commit", "-q", "--allow-empty", "-m", "squash-merged: same tree as main")
+    (git_repo / ".plans" / "review-needed").mkdir(parents=True)
+
+    cli(["review", "--root", str(git_repo), "--json"])
+    cli(["review", "--promote", "--root", str(git_repo), "--json"], interactive=True, answers=["skip"])
+
+    assert seen[0] == 5
+    assert seen[1:] and set(seen[1:]) == {bp.HOST_TIMEOUT}
+
+
+def test_gh_answering_for_another_remote_is_not_taken(git_repo, tmp_path, monkeypatch):
+    _git(git_repo, "remote", "add", "origin", "git@gh-work:me/fork.git")
+    _script_gh(tmp_path, monkeypatch, (
+        'case "$1 $2" in\n'
+        '  "repo view") echo \'{"nameWithOwner": "acme/app", "url": "https://github.com/acme/app"}\' ;;\n'
+        '  *) exit 1 ;;\nesac'
+    ))
+    assert bp.github_remote(git_repo) is None
+
+
+def test_repo_view_waits_at_most_its_own_timeout(git_repo, tmp_path, monkeypatch):
+    import time
+
+    _git(git_repo, "remote", "add", "origin", "git@gh-work:acme/app.git")
+    _script_gh(tmp_path, monkeypatch, "exec sleep 30")
+    monkeypatch.setattr(bp, "REPO_VIEW_TIMEOUT", 1)
+
+    start = time.monotonic()
+    assert bp.github_remote(git_repo, timeout=bp.HOST_TIMEOUT) is None
+    assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize(("url", "asks_gh"), [
+    ("gh-work:acme/app.git", True),           # user from ~/.ssh/config
+    ("git@gh-work:acme/app.git", True),
+    ("ssh://git@ghe.corp.example/acme/app.git", True),
+    ("/srv/git/app.git", False),
+    ("../app.git", False),
+    ("file:///srv/git/app.git", False),
+])
+def test_which_origins_are_worth_asking_gh(git_repo, tmp_path, monkeypatch, url, asks_gh):
+    _git(git_repo, "remote", "add", "origin", url)
+    log = _script_gh(tmp_path, monkeypatch, "exit 1")
+    bp.github_remote(git_repo)
+    assert log.exists() is asks_gh
+
+
+def test_a_branch_named_like_the_tag_is_pushed_as_a_branch():
+    from anchor_ops import _explicit_refspecs
+
+    assert _explicit_refspecs(["v1.0.0", "v1.0.0"], "v1.0.0") == [
+        "refs/heads/v1.0.0:refs/heads/v1.0.0", "refs/tags/v1.0.0:refs/tags/v1.0.0",
+    ]
+    assert _explicit_refspecs(["v1.0.0"], "v1.0.0") == ["refs/tags/v1.0.0:refs/tags/v1.0.0"]

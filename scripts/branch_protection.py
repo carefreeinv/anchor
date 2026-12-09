@@ -47,11 +47,18 @@ _GITHUB_URL = re.compile(
     r"^(?:https?://(?:[^@/]+@)?(?:www\.)?github\.com/|(?:ssh://)?git@(?:www\.)?github\.com[:/])"
     r"(?P<owner>[^/]+)/(?P<repo>[^/]+?)(?:\.git)?/?$"
 )
-# A remote on some host (``user@host:path`` or ``scheme://host/path``), as opposed
-# to a local path: only those are worth asking ``gh`` about.
-_HOSTED_URL = re.compile(r"^(?:[a-z][a-z0-9+.-]*://[^/]+/|[^/:@\s]+@[^/:\s]+:)", re.I)
+# A remote on some host (``scheme://host/owner/repo``, or scp-like
+# ``[user@]host:owner/repo`` with the user optional, as an SSH alias whose
+# ``~/.ssh/config`` sets ``User``), as opposed to a local path: only those are
+# worth asking ``gh`` about. The path is captured to check gh's answer against.
+_HOSTED_URL = re.compile(
+    r"^(?:[a-z][a-z0-9+.-]*://[^/]+/|(?:[^/:@\s]+@)?[a-z0-9][a-z0-9.-]+:/?)"
+    r"(?P<path>[^/\s]+/[^/\s]+?)(?:\.git)?/?$",
+    re.I,
+)
 GITHUB_HOST = "github.com"
 HOST_TIMEOUT = 20  # seconds per gh call on promote and release paths
+REPO_VIEW_TIMEOUT = 5  # seconds for the gh repo view fallback, on every path
 _TIMED_OUT = object()  # _gh_json: gh did not answer within the timeout
 _HOST_CACHE: dict[tuple[str, str, str], bool] = {}
 _REMOTE_CACHE: dict[str, tuple[str, str, str]] = {}
@@ -147,7 +154,9 @@ def github_remote(root: Path | str, *, timeout: float = HOST_TIMEOUT) -> tuple[s
 
     A ``github.com`` URL is read directly. Any other hosted URL (an SSH alias
     such as ``git@gh-work:o/r``, a GitHub Enterprise server) is resolved with
-    ``gh repo view``; that answer is cached per URL, a failure is not.
+    ``gh repo view`` (at most ``REPO_VIEW_TIMEOUT`` seconds), and accepted only
+    when the repository it names is the one in the URL's path: gh may prefer an
+    ``upstream`` remote. That answer is cached per URL, a failure is not.
     """
     url = _origin_url(root)
     if not url:
@@ -157,9 +166,12 @@ def github_remote(root: Path | str, *, timeout: float = HOST_TIMEOUT) -> tuple[s
         return GITHUB_HOST, m.group("owner"), m.group("repo")
     if url in _REMOTE_CACHE:
         return _REMOTE_CACHE[url]
-    if not _HOSTED_URL.match(url):
+    hosted = _HOSTED_URL.match(url)
+    if not hosted:
         return None
-    found = _gh_repo_view(root, timeout)
+    found = _gh_repo_view(root, min(timeout, REPO_VIEW_TIMEOUT))
+    if found and f"{found[1]}/{found[2]}".lower() != hosted.group("path").lower():
+        found = None  # gh answered for another remote (an upstream, say)
     if found:
         _REMOTE_CACHE[url] = found
     return found
@@ -218,25 +230,33 @@ def host_protected(
 ) -> bool | None:
     """GitHub's answer for *branch*, or ``None`` when it could not be read.
 
-    Definite answers are cached; ``None`` is not, so a long-running watcher that
-    started offline reads the host once ``gh`` works again.
+    Protected is definite when either the rulesets or classic protection says
+    so; not protected only when both were read. Anything less is ``None``,
+    which is never cached, so a long-running watcher that started offline reads
+    the host once ``gh`` works again.
     """
     key = (hostname, f"{owner}/{repo}", branch)
     if key in _HOST_CACHE:
         return _HOST_CACHE[key]
-    answer: bool | None = None
     kw = {"timeout": timeout, "hostname": hostname}
     rules = _gh_json(f"repos/{owner}/{repo}/rules/branches/{branch}", **kw)
     if rules is _TIMED_OUT:
         return None  # a second call would wait as long again
-    if isinstance(rules, list):
-        answer = any(isinstance(r, dict) and r.get("type") in BLOCKING_RULES for r in rules)
-    if not answer:
+    if isinstance(rules, list) and any(
+        isinstance(r, dict) and r.get("type") in BLOCKING_RULES for r in rules
+    ):
+        answer = True
+    else:
         info = _gh_json(f"repos/{owner}/{repo}/branches/{branch}", **kw)
-        if isinstance(info, dict) and "protected" in info:
-            answer = bool(info["protected"]) or bool(answer)
-    if answer is not None:
-        _HOST_CACHE[key] = answer
+        if not (isinstance(info, dict) and isinstance(info.get("protected"), bool)):
+            return None  # classic protection unread: could not check
+        if info["protected"]:
+            answer = True
+        elif isinstance(rules, list):
+            answer = False
+        else:
+            return None  # rulesets unread: they might still block
+    _HOST_CACHE[key] = answer
     return answer
 
 
