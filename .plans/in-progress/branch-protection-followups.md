@@ -113,7 +113,7 @@ Python, plain functions + small dataclasses (as `branch_protection.Protection`);
 - `python scripts/branch_protection.py main --no-host --json` reports `"host_checked": false`.
 - A `protected:` key nested below a `branches:` child is ignored by `configured_protected`.
 - A failed `gh` lookup followed by a working one is read correctly within the same process.
-- `anchor review --list` with a `gh` that hangs returns in under 10 s.
+- An empty-queue `anchor review` (the promote hint; `review --list` never calls `gh`) with a `gh` that hangs returns in under 10 s.
 - `github_repo` returns `(owner, repo)` for `https://www.github.com/o/r.git`, and, with a stubbed `gh`, for an SSH host alias and a GHE URL.
 - `review --promote` with `dev` protected pushes nothing and prints the pull-request command.
 - New tests in `tests/test_branch_protection.py` cover each line above; full gate green.
@@ -208,3 +208,5 @@ handed to /review 2026-12-09
 - **m2:** the `gh repo view` fallback uses the caller's timeout (20 s on promote/release; Decision 4 says 5 s), and with no argument it picks gh's preferred remote (`upstream` > `github` > `origin`). Cap it at 5 s, and check the `nameWithOwner` it returns against the origin URL's path (or document the limit).
 - **m3:** `_HOSTED_URL` needs `user@` for scp-like URLs, so `gh-work:acme/app.git` (user from `~/.ssh/config`) never reaches the fallback. Accept a user-less `host:owner/repo` form (not a local path), or narrow the docs.
 - **Nits:** Done-when line 6 should name the bare empty-queue `anchor review`, not `review --list`; CHANGELOG `--no-host` sentence (true on any project) and the "five gaps" count; test_watch_release_skips_a_detached_head deletes `main` twice; `_explicit_refspecs` decides tag vs branch by name only.
+
+Round 2 (/work 2026-12-09): M1, m1, m2, m3 and the nits fixed at d2e2c19 on the feature branch (gate green: 2228 passed); 15 more tests, 9 fail on a5936cb (the rest are guards).
