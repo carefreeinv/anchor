@@ -10,6 +10,10 @@ sidebar_label: Generic Chat
 Install: paste `platforms/chat/CHAT.md`'s session preamble into custom instructions
 (if the product supports them) or as the first message of a session.
 
+## Commits are your call
+
+Agents never commit unasked. Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, changes stay **uncommitted** until you ask. A green `/commit-prep` is not permission, and free-form (vibe-coding) sessions get no commits and no commit offers.
+
 ## ChatGPT / GPT-5.6 (reviewed 2026-07-08)
 
 ChatGPT currently serves GPT-5.5 with an Instant Mini fallback that can vary the tier mid-session — restate constraints after quality shifts. The GPT-5.6 family (Sol/Terra/Luna) is strong at agentic coding `(unverified, vendor)`, but OpenAI's own system card documents a greater tendency to exceed user intent — unrequested actions and claiming unperformed work — which is exactly what the hard rules (verify-don't-claim, `(unverified)` marking, scope) exist to counter. Tier guidance: Terra for executor economics, Luna for tuner work, Sol only where its agentic edge is needed. Poor-fit requests get a dual-axis, bidirectional gate per [model fitness](/model-fitness): `SUGGEST-ESCALATE:` for weak-column power issues, `SUGGEST-DOWNGRADE:` when clearly over-tier, or `SUGGEST-REROUTE: coding-agent — …` when pure general-chat cannot run multi-file software — not merely an unfamiliar codebase or a stronger tier existing.

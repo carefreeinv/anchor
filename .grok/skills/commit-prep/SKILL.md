@@ -102,6 +102,10 @@ routing (`.anchor/capacity-routing.md`): checkpoint what's green, then reroute t
 the next model in priority order **that clears the task's fitness floor**, or wait
 for reset. Never finish a gate by weakening it — gates stay red until they pass.
 
+## Green is not permission to commit
+
+**Never commit unasked.** Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, leave changes **uncommitted** unless the user asks for a commit. A green `/commit-prep`, passing tests or a finished request is **not** permission. In free-form (vibe-coding) sessions let the user experiment: no commits, and no offer to commit after each change.
+
 ## Finish
 
 Summarize checks run/skipped, changelog path + entries, blog path (or why none),

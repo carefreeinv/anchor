@@ -9,6 +9,10 @@ sidebar_label: Grok Build
 
 Install: place `platforms/grok-build/GROK.md` at your repo root; paste its session preamble into custom instructions if your Grok Build environment supports them.
 
+## Commits are your call
+
+Agents never commit unasked. Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, changes stay **uncommitted** until you ask. A green `/commit-prep` is not permission, and free-form (vibe-coding) sessions get no commits and no commit offers.
+
 ## Grok's failure profile
 
 Fast, eager, terse: it acts before planning, compresses reasoning it should show, and over-trusts first drafts. In long sessions it weights recent instructions over early ones, so discipline set at session start decays.

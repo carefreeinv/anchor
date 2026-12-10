@@ -175,6 +175,8 @@ gates are green, follow **`/work`** / project rules: if plan work is complete,
 dictate `git add` / `git commit` on the **feature branch** (not main/dev);
 optional `git push -u origin HEAD`.
 
+**Never commit unasked.** Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, dictate no `git commit` and leave changes **uncommitted** unless the user asks for a commit. A green `/commit-prep`, passing tests or a finished request is **not** permission. In free-form (vibe-coding) sessions let the user experiment: no commits, and no offer to commit after each change.
+
 **Plans-only commits take the light path.** A commit whose paths are *entirely*
 under `.plans/` — a lane move, review notes, a `## Handoff` line — needs no
 CHANGELOG, no blog and no test run: a lane move cannot break a test. Say what

@@ -23,6 +23,8 @@ whichever branch the lane move exists on, including an integration branch. All
 three rearrange `.plans/`, so licensing only `/review` left the other two with no
 legal way to commit their own bookkeeping.
 
+**Never commit unasked.** Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, leave changes **uncommitted** unless the user asks for a commit. A green `/commit-prep`, passing tests or a finished request is **not** permission. In free-form (vibe-coding) sessions let the user experiment: no commits, and no offer to commit after each change.
+
 **Plans-only commits take the light path.** A commit whose paths are *entirely*
 under `.plans/` — a lane move, review notes, a `## Handoff` line — states what
 moved and why, then commits. No CHANGELOG, no blog, no test run: a lane move
