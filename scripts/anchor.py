@@ -75,6 +75,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -147,16 +148,21 @@ def conventions_path(project_dir: Path, *, for_write: bool = False) -> Path:
 # not collide with a project's own scripts/ or mcp/ trees.
 FLEET_FILES: list[str] = [
     "scripts/anchor_client.py",
+    "scripts/nvidia_build_probe.py",
+    "scripts/fleet_metrics.py",
     "scripts/orchestrate.py",
     "scripts/apply_executor_diff.py",
     "scripts/handoff.py",
     "scripts/work_once.py",
+    "scripts/step_ledger.py",
+    "scripts/work_report.py",
     "scripts/commit_prep.py",
     "scripts/plan_select.py",
     "scripts/plan_parse.py",
     "scripts/plan_changes.py",
     "scripts/plan_store.py",
     "scripts/anchor_ops.py",
+    "scripts/branch_protection.py",
     "scripts/plan_lease.py",
     "scripts/plan_finish_gate.py",
     "scripts/lease_branch.py",
@@ -970,14 +976,36 @@ def print_platform_list() -> None:
           "(.anchor/scripts/, .anchor/mcp/).")
 
 
-def survey() -> tuple[list[str], bool]:
-    """Interactive prompt. Returns (platform keys, want_fleet)."""
-    print("Which platform(s) should this project be optimized for?\n")
-    order = list(PLATFORMS)
+def offered_platforms(present: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """Platform keys a picker offers, leaving out those in ``present``.
+
+    ``local`` stays on offer while any local model is not in ``present``.
+    """
+    have = {k.strip().lower() for k in present}
+    offered: list[str] = []
+    for key in PLATFORMS:
+        if key == "local":
+            if any(f"local:{m}" not in have for m in LOCAL_MODEL_FILES):
+                offered.append(key)
+        elif key not in have:
+            offered.append(key)
+    return offered
+
+
+def pick_platforms(present: list[str] | tuple[str, ...] = (), *,
+                   allow_none: bool = False) -> list[str]:
+    """Ask for platform numbers (and local models), leaving out ``present``.
+
+    An empty reply aborts unless ``allow_none``, which returns ``[]`` instead.
+    """
+    have = {k.strip().lower() for k in present}
+    order = offered_platforms(present)
     for i, key in enumerate(order, 1):
         print(f"  {i}. {PLATFORMS[key]['label']}")
     raw = input("\nEnter numbers, comma-separated (e.g. 1,3): ").strip()
     if not raw:
+        if allow_none:
+            return []
         raise SystemExit("No selection made. Aborting.")
     chosen: list[str] = []
     for tok in raw.split(","):
@@ -989,17 +1017,25 @@ def survey() -> tuple[list[str], bool]:
     keys: list[str] = []
     for key in chosen:
         if key == "local":
-            print(f"\nWhich local model(s)? {', '.join(LOCAL_MODEL_FILES)}")
+            models = [m for m in LOCAL_MODEL_FILES if f"local:{m}" not in have]
+            print(f"\nWhich local model(s)? {', '.join(models)}")
             sub_raw = input("Enter names, comma-separated: ").strip()
             subs = [s.strip().lower() for s in sub_raw.split(",") if s.strip()]
             if not subs:
                 raise SystemExit("No local model selected. Aborting.")
             for s in subs:
-                if s not in LOCAL_MODEL_FILES:
+                if s not in models:
                     raise SystemExit(f"Unknown local model '{s}'.")
                 keys.append(f"local:{s}")
         else:
             keys.append(key)
+    return keys
+
+
+def survey() -> tuple[list[str], bool]:
+    """Interactive prompt. Returns (platform keys, want_fleet)."""
+    print("Which platform(s) should this project be optimized for?\n")
+    keys = pick_platforms()
 
     fleet_raw = input(
         "\nAlso include fleet/orchestration tooling (.anchor/scripts/, .anchor/mcp/)? [y/N]: "
@@ -1412,8 +1448,14 @@ def classify_project(project_dir: Path, manifest: dict) -> list[FileStatus]:
     return statuses
 
 
-def classify_new_scaffold_files(project_dir: Path, manifest: dict) -> list[FileStatus]:
-    """Files current plan_copy would add that are not in the manifest yet."""
+def classify_new_scaffold_files(
+    project_dir: Path, manifest: dict, *, existing: list[str] | None = None,
+) -> list[FileStatus]:
+    """Files current plan_copy would add that are not in the manifest yet.
+
+    A dest that already exists on disk is never claimed; when ``existing`` is
+    given, its path is appended there so a caller can report it.
+    """
     platforms = list(manifest.get("platforms") or [])
     if not platforms:
         return []
@@ -1432,7 +1474,10 @@ def classify_new_scaffold_files(project_dir: Path, manifest: dict) -> list[FileS
         if rel in known:
             continue
         if dest.exists():
-            continue  # user-owned / pre-existing — do not claim
+            # user-owned / pre-existing — do not claim
+            if existing is not None:
+                existing.append(rel)
+            continue
         text = _read_text_or_none(src)
         out.append(FileStatus(
             dest_rel=rel,
@@ -1548,6 +1593,88 @@ def diff_project(project_dir: Path) -> None:
             print()
 
 
+def scaffold_drift(project_dir: Path) -> dict[str, int] | None:
+    """What ``--upgrade`` would do in ``project_dir``, as counts. Never writes.
+
+    ``None`` when there is no readable manifest: a ``.plans/``-only project has
+    nothing to upgrade against. Keys: ``update`` (upstream updated or missing),
+    ``new`` (scaffold files the project does not have yet), ``moves`` (layout
+    migrations) and ``kept_local`` (locally modified files a safe upgrade keeps).
+    """
+    mpath = find_manifest_path(project_dir)
+    if mpath is None:
+        return None
+    try:
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    # A manifest this checkout cannot classify (an unknown platform, a malformed
+    # ``files`` map) means "no offer", never a crash: bare ``anchor`` must still
+    # print its one line and exit 0.
+    try:
+        statuses = classify_project(project_dir, manifest)
+        return {
+            "update": sum(s.state in {"upstream_updated", "missing"} for s in statuses),
+            "new": len(classify_new_scaffold_files(project_dir, manifest)),
+            "moves": len(detect_layout_moves(project_dir, manifest)),
+            "kept_local": sum(s.state == "locally_modified" for s in statuses),
+        }
+    except (Exception, SystemExit):
+        return None
+
+
+def drift_pending(drift: dict[str, int] | None) -> bool:
+    """True when a safe upgrade would change something."""
+    return bool(drift) and any(drift[k] for k in ("update", "new", "moves"))
+
+
+def format_drift_summary(drift: dict[str, int]) -> str:
+    line = (f"scaffold update available: {drift['update']} file(s) to update, "
+            f"{drift['new']} new, {drift['moves']} to move")
+    if drift["kept_local"]:
+        line += f"; {drift['kept_local']} locally modified file(s) would be kept"
+    return line
+
+
+def upgrade_hint(root: Path) -> str:
+    """The command that upgrades ``root`` from where the user is now."""
+    try:
+        here = Path.cwd().resolve() == root.resolve()
+    except OSError:
+        here = False
+    return "anchor --upgrade" if here else f"anchor init {shlex.quote(str(root))} --upgrade"
+
+
+def _interactive() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def offer_upgrade(root: Path) -> bool:
+    """Ask on a terminal to apply the safe upgrade to ``root``; True when it ran.
+
+    Defaults to no: an empty reply or end-of-input writes nothing; Ctrl-C exits
+    130. Yes runs ``upgrade_project(root, yes=True)``, which keeps locally
+    modified files (``--force`` is never implied).
+    """
+    not_updated = f"not updated; run `{upgrade_hint(root)}` when ready."
+    try:
+        answer = input(f"Update {root} to the current scaffold now? [y/N] ")
+    except EOFError:
+        answer = ""
+        print()
+    except KeyboardInterrupt:
+        print()
+        print(not_updated)
+        raise SystemExit(130) from None
+    if answer.strip().lower() in ("y", "yes"):
+        upgrade_project(root, yes=True)
+        return True
+    print(not_updated)
+    return False
+
+
 def _confirm_upgrade(*, yes: bool, dry_run: bool) -> bool:
     if dry_run:
         return False
@@ -1574,6 +1701,49 @@ def _upgrade_aider_gitignore(project_dir: Path, manifest: dict) -> None:
         print(f"  .gitignore: Aider machine-local config + session artifacts [{action}]")
 
 
+def _ask_settings(platforms: list[str], fleet: bool) -> tuple[list[str], bool]:
+    """On a terminal, ask whether to add platforms or fleet tooling.
+
+    Returns ``(platforms to add, add fleet)``. An empty reply or end-of-input
+    adds nothing; Ctrl-C exits 130 before anything is written.
+    """
+    print(f"platforms: {', '.join(platforms) or 'none'} · "
+          f"fleet tooling: {'on' if fleet else 'off'}")
+    try:
+        answer = input("Add a platform or fleet tooling? [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            return [], False
+        added: list[str] = []
+        if offered_platforms(platforms):
+            print("\nWhich platform(s) should be added? (empty for none)\n")
+            added = pick_platforms(platforms, allow_none=True)
+        add_fleet = False
+        if not fleet:
+            raw = input("\nAlso add fleet tooling (.anchor/scripts/, .anchor/mcp/)? [y/N] ")
+            add_fleet = raw.strip().lower() in ("y", "yes")
+        print()
+        return added, add_fleet
+    except EOFError:
+        print()
+        return [], False
+    except KeyboardInterrupt:
+        print()
+        print("not updated; nothing was written.")
+        raise SystemExit(130) from None
+
+
+def _new_platform_keys(present: list[str], wanted: list[str] | tuple[str, ...]) -> list[str]:
+    """``wanted`` minus what is already ``present``, validated, in order."""
+    have = {k.strip().lower() for k in present}
+    out: list[str] = []
+    for raw in wanted:
+        key = raw.strip().lower()
+        if key and key not in have and key not in out:
+            out.append(key)
+    resolve_selection(out)  # unknown platform / local model → SystemExit
+    return out
+
+
 def upgrade_project(
     project_dir: Path,
     *,
@@ -1581,6 +1751,9 @@ def upgrade_project(
     force: bool = False,
     dry_run: bool = False,
     add_new: bool = True,
+    add_platforms: list[str] | tuple[str, ...] = (),
+    add_fleet: bool = False,
+    ask_settings: bool = False,
 ) -> None:
     """Bring a scaffolded project toward current Anchor scaffold patterns.
 
@@ -1588,6 +1761,9 @@ def upgrade_project(
     - Content: take upstream for clean ``upstream_updated`` / restore ``missing``
     - Locally modified: keep unless ``force``
     - Optionally add newly introduced scaffold files for recorded platforms
+    - Settings: add platforms / fleet tooling (``add_platforms``, ``add_fleet``,
+      or, with ``ask_settings`` on a terminal without ``yes``/``dry_run``, by
+      asking); recorded in the manifest only when the plan is applied
     - Refresh manifest hashes / anchor_commit
     """
     mpath = find_manifest_path(project_dir)
@@ -1597,12 +1773,37 @@ def upgrade_project(
             "(scaffold with `anchor <dir>` first)."
         )
     manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    platforms = list(manifest.get("platforms") or [])
+    fleet = bool(manifest.get("fleet"))
+    new_keys = _new_platform_keys(platforms, add_platforms)
+    enable_fleet = add_fleet and not fleet
     _print_scaffold_banner(project_dir, manifest)
     _notes_var_layout(project_dir)
 
+    if ask_settings and not (yes or dry_run) and _interactive():
+        asked_keys, asked_fleet = _ask_settings(platforms, fleet)
+        new_keys = _new_platform_keys(platforms, [*new_keys, *asked_keys])
+        enable_fleet = enable_fleet or (asked_fleet and not fleet)
+    settings_changed = bool(new_keys) or enable_fleet
+    if settings_changed:
+        before = {str(d.relative_to(project_dir)).replace("\\", "/")
+                  for _s, d in plan_copy(project_dir, platforms, fleet)}
+        manifest = {**manifest, "platforms": platforms + new_keys,
+                    "fleet": fleet or enable_fleet}
+
     moves = detect_layout_moves(project_dir, manifest)
     statuses = classify_project(project_dir, manifest)
-    news = classify_new_scaffold_files(project_dir, manifest) if add_new else []
+    existing: list[str] = []
+    news = (classify_new_scaffold_files(project_dir, manifest, existing=existing)
+            if add_new or settings_changed else [])
+    if settings_changed:
+        # Only the files the new settings bring are reported; a file the current
+        # selection already skips is not news.
+        skipped = sorted(r for r in existing if r not in before)
+        if not add_new:
+            news = [s for s in news if s.dest_rel not in before]
+    else:
+        skipped = []
 
     actionable_content = [
         s for s in statuses
@@ -1613,6 +1814,12 @@ def upgrade_project(
     skip_local = [s for s in statuses if s.state == "locally_modified" and not force]
 
     print("## Upgrade plan\n")
+    if settings_changed:
+        print("Settings:")
+        for key in new_keys:
+            print(f"  ADD     platform {key}")
+        if enable_fleet:
+            print("  ENABLE  fleet tooling")
     if moves:
         print("Layout:")
         for m in moves:
@@ -1634,10 +1841,15 @@ def upgrade_project(
         print("Keep (locally modified; pass --force to overwrite):")
         for s in skip_local:
             print(f"  KEEP  {s.dest_rel}")
+    if skipped:
+        print("Skip (exists, not managed by Anchor):")
+        for rel in skipped:
+            print(f"  SKIP  {rel}")
+        print("  (yours is kept; move it aside and re-run to take Anchor's copy)")
     unchanged = sum(1 for s in statuses if s.state == "unchanged")
     print(f"\nUnchanged managed files: {unchanged}")
 
-    if not moves and not actionable_content and not news:
+    if not moves and not actionable_content and not news and not settings_changed:
         print("\nNothing to do — project matches current scaffold for managed files.")
         # Still ensure var/ and (for Aider projects) the local-file ignore rules:
         # both are .gitignore state, not managed files, so a project can be
@@ -1676,7 +1888,13 @@ def upgrade_project(
     # Re-classify after moves
     manifest["files"] = files_map
     statuses = classify_project(project_dir, manifest)
-    news = classify_new_scaffold_files(project_dir, manifest) if add_new else []
+    if add_new:
+        news = classify_new_scaffold_files(project_dir, manifest)
+    elif settings_changed:
+        news = [s for s in classify_new_scaffold_files(project_dir, manifest)
+                if s.dest_rel not in before]
+    else:
+        news = []
 
     def write_upstream(st: FileStatus) -> None:
         if st.upstream_text is None:
@@ -1721,6 +1939,12 @@ def main(argv: list[str] | None = None) -> None:
     import anchor_cli
 
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in _HELP_WORDS:
+        _print_help()
+        return
+    if argv and argv[0] in _VERSION_WORDS:
+        print(f"anchor {anchor_version()}")
+        return
     if argv and argv[0] == "init":
         # Scaffolder selector, not an ops verb — init creates `.plans/`.
         scaffold_main(argv[1:])
@@ -1734,9 +1958,203 @@ def main(argv: list[str] | None = None) -> None:
         except ImportError:
             pass
         raise SystemExit(anchor_cli.main(argv))
+    if not argv:
+        _bare_anchor()
+        return
+    _refuse_near_verb(argv)
     _refuse_bare_scaffold_inside_plans_tree(argv)
-    _refuse_empty_argv(argv)
     scaffold_main(argv)
+
+
+_HELP_WORDS = ("help", "-h", "--help")
+_VERSION_WORDS = ("version", "--version", "-V")
+_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"', re.M)
+_CHANGELOG_RELEASE_RE = re.compile(r"^## \[(\d[^\]]*)\]", re.M)
+
+
+def anchor_version() -> str:
+    """This checkout's version: ``pyproject.toml``, else the newest CHANGELOG release."""
+    for rel, pattern in (("pyproject.toml", _VERSION_RE), ("CHANGELOG.md", _CHANGELOG_RELEASE_RE)):
+        try:
+            m = pattern.search((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if m:
+            return m.group(1)
+    return "unknown"
+
+
+def _print_help() -> None:
+    import anchor_cli
+
+    anchor_cli.build_parser().print_help()
+    print("\nScaffold a project: anchor <project-dir> [flags]   (anchor init --help for flags)")
+
+
+def _edit_distance(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _near_verb(word: str) -> str | None:
+    """The verb a bare, missing word is a likely typo of (edit distance ≤ 2)."""
+    import anchor_ops
+
+    if not word or word.startswith((".", "-", "~")) or "/" in word or os.sep in word:
+        return None
+    if Path(word).exists():
+        return None
+    best = min((*anchor_ops.VERBS, "init", "help", "version"),
+               key=lambda v: _edit_distance(word.lower(), v))
+    return best if _edit_distance(word.lower(), best) <= 2 else None
+
+
+def _refuse_near_verb(argv: list[str]) -> None:
+    """``anchor plan`` / ``anchor reveiw`` is a typo, not a project to scaffold."""
+    verb = _near_verb(argv[0])
+    if verb is None:
+        return
+    print(f"did you mean `anchor {verb}`? To scaffold a new directory named "
+          f"{argv[0]!r}, run `anchor ./{argv[0]}`.", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def _git_toplevel(path: Path) -> Path | None:
+    """Root of the git working tree containing ``path``, or None outside git."""
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = r.stdout.strip()
+    return Path(out).resolve() if r.returncode == 0 and out else None
+
+
+def anchor_project_root(start: Path) -> Path | None:
+    """Nearest ancestor of ``start`` set up for Anchor: a ``.plans/`` tree or a manifest.
+
+    Both markers are checked at every level, so the deeper one wins. Inside a
+    git repository the search stops at the repository root: a marker above it
+    belongs to another project. When git cannot name the root (not installed,
+    timed out, run inside ``.git/``) the search is not bounded by it. A marker
+    in ``$HOME`` counts only when ``start`` is ``$HOME`` itself, so a stray
+    ``~/.plans/`` or manifest does not claim every folder below it. A linked
+    worktree whose ``.plans/`` is empty, or missing, binds to its primary
+    checkout when the primary's ``.plans/`` holds plans; a primary with only an
+    untracked manifest is not found from such a worktree.
+    """
+    import plan_store
+
+    try:
+        cur = start.expanduser().resolve()
+    except OSError:
+        return None
+    try:
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        home = None
+    below_home = home is not None and cur != home
+    top = _git_toplevel(cur)
+    primary = (
+        plan_store.linked_worktree_primary_with_plans(top) if top is not None else None
+    )
+    for candidate in (cur, *cur.parents):
+        if below_home and candidate == home:
+            break
+        if find_manifest_path(candidate) is not None:
+            return candidate
+        plans = candidate / plan_store.PLANS_DIRNAME
+        if plan_store.looks_like_plans_tree(plans):
+            if not plan_store.plans_tree_has_plan_files(plans):
+                return primary or candidate
+            return candidate
+        if candidate == top:
+            break
+    return primary
+
+
+def _inside_current_repo(cwd: Path, root: Path) -> bool:
+    """False when ``root`` lies outside the git repository ``cwd`` is in.
+
+    From a linked worktree, :func:`anchor_project_root` can name the primary
+    checkout; bare ``anchor`` then only prints the upgrade command rather than
+    offering to rewrite a checkout the user is not standing in.
+    """
+    top = _git_toplevel(cwd)
+    if top is None:
+        return True
+    try:
+        root.resolve().relative_to(top)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _own_folder_below(cwd: Path, root: Path) -> bool:
+    """True when ``cwd`` is a folder below project ``root`` and outside any git repository.
+
+    Outside git there is no repository boundary to say where a project ends, so a
+    folder under a parent project (``~/work/<parent>/<new-project>``) is taken as
+    its own project: bare ``anchor`` names the parent and offers to set the folder
+    up, whatever it holds. Inside a git repository a folder is just a subfolder
+    (a separate repository is already bounded by :func:`anchor_project_root`).
+    The project's own ``.plans/`` tree is part of it, never a project of its own.
+    Verbs such as ``anchor work`` still resolve to the parent.
+    """
+    try:
+        here, top = cwd.resolve(), root.resolve()
+        if here == top or ".plans" in here.relative_to(top).parts:
+            return False
+        return _git_toplevel(cwd) is None
+    except (OSError, ValueError):
+        return False
+
+
+def _bare_anchor() -> None:
+    """Empty ``anchor``: report an existing setup, or offer ``anchor init`` on a TTY."""
+    cwd = Path.cwd()
+    root = anchor_project_root(cwd)
+    if root is not None and _own_folder_below(cwd, root):
+        print(f"inside the Anchor project at {root}")
+        root = None
+    if root is not None:
+        print(
+            f"already set up for Anchor at {root} — next: "
+            "`anchor work`, `anchor plans`, `anchor draft`"
+        )
+        drift = scaffold_drift(root)
+        if not drift_pending(drift):
+            return
+        print(format_drift_summary(drift))
+        if _interactive() and _inside_current_repo(cwd, root):
+            offer_upgrade(root)
+        else:
+            print(f"run `{upgrade_hint(root)}` to update")
+        return
+    if not _interactive():
+        _refuse_empty_argv()
+    try:
+        answer = input(
+            f"{cwd} isn't set up for Anchor. Initialize it now? [y/N] "
+        )
+    except EOFError:
+        answer = ""
+        print()
+    except KeyboardInterrupt:
+        print()
+        print("not initialized; run `anchor init` when ready.")
+        raise SystemExit(130) from None
+    if answer.strip().lower() in ("y", "yes"):
+        scaffold_main([])
+        return
+    print("not initialized; run `anchor init` when ready.")
 
 
 _SCAFFOLD_OK_WITHOUT_PATH = (
@@ -1755,7 +2173,7 @@ def _refuse_bare_scaffold_inside_plans_tree(argv: list[str]) -> None:
     import plan_store
 
     found = plan_store.discover_project_root(Path.cwd())
-    if found is None:
+    if found is None or _own_folder_below(Path.cwd(), found):
         return
     print(
         f"this tree already has .plans/ at {found}; "
@@ -1765,13 +2183,10 @@ def _refuse_bare_scaffold_inside_plans_tree(argv: list[str]) -> None:
     raise SystemExit(2)
 
 
-def _refuse_empty_argv(argv: list[str]) -> None:
-    """Empty ``anchor`` never writes a scaffold; operators run ``anchor init``."""
-    if argv:
-        return
+def _refuse_empty_argv() -> None:
+    """Non-interactive empty ``anchor`` outside a project never writes; name ``anchor init``."""
     print(
-        "nothing to do: run `anchor init` to scaffold this directory "
-        "(or `anchor work` / `anchor plans` in a project that already has .plans/).",
+        "nothing to do: run `anchor init` to scaffold this directory.",
         file=sys.stderr,
     )
     raise SystemExit(2)
@@ -1784,7 +2199,12 @@ def scaffold_main(argv: list[str] | None = None) -> None:
                          "A directory named init: `anchor init ./init` or `anchor ./init`")
     ap.add_argument("--platform", help="comma-separated platform keys, e.g. claude,local:qwen3 "
                                         "(skips the interactive survey)")
-    ap.add_argument("--fleet", action="store_true", help="also copy orchestrator/fleet tooling")
+    ap.add_argument("--fleet", action="store_true",
+                    help="also copy orchestrator/fleet tooling; with --upgrade, turn it on "
+                         "for an existing project")
+    ap.add_argument("--add-platform", metavar="KEYS",
+                    help="with --upgrade/--update: comma-separated platform keys to add, "
+                         "e.g. claude or local:qwen3 (skips the settings question)")
     ap.add_argument("--framework", help="language/framework to optimize code conventions for (e.g. node, "
                                          "python, rust); skips detection and the prompt")
     ap.add_argument("--orchestrator",
@@ -1849,6 +2269,8 @@ def scaffold_main(argv: list[str] | None = None) -> None:
     mode_count = sum(bool(x) for x in (args.check, args.diff, args.upgrade, args.update))
     if mode_count > 1:
         raise SystemExit("Use only one of --check, --diff, --upgrade/--update.")
+    if args.add_platform is not None and not (args.upgrade or args.update):
+        ap.error("--add-platform needs --upgrade (or --update)")
 
     if args.check:
         check_project(project_dir)
@@ -1857,22 +2279,36 @@ def scaffold_main(argv: list[str] | None = None) -> None:
         diff_project(project_dir)
         return
     if args.upgrade or args.update:
+        add_keys = [k for k in (args.add_platform or "").split(",") if k.strip()]
         upgrade_project(
             project_dir,
             yes=args.yes,
             force=args.force,
             dry_run=args.dry_run,
             add_new=True,
+            add_platforms=add_keys,
+            add_fleet=args.fleet,
+            ask_settings=args.add_platform is None and not args.fleet,
         )
         return
 
-    if not project_dir.exists():
-        if sys.stdin.isatty():
-            create = input(f"'{project_dir}' does not exist. Create it? [y/N]: ").strip().lower()
-            if create not in {"y", "yes"}:
-                raise SystemExit("Aborted.")
-        print(f"Creating '{project_dir}'.")
-        project_dir.mkdir(parents=True)
+    # Already scaffolded: on a terminal, offer the safe upgrade before anything
+    # else (the platform survey included); a no refuses as the conflict check would.
+    if (not args.dry_run and not args.yes and _interactive()
+            and find_manifest_path(project_dir) is not None):
+        drift = scaffold_drift(project_dir)
+        if drift_pending(drift):
+            print(f"'{project_dir}' is already set up for Anchor.")
+            print(format_drift_summary(drift))
+            if offer_upgrade(project_dir):
+                return
+            raise SystemExit(1)
+
+    # A missing directory is created with the files, under the same confirmation:
+    # a dry run or an unconfirmed run leaves nothing on disk.
+    create_dir = not project_dir.exists()
+    if create_dir:
+        print(f"'{project_dir}' does not exist; it will be created with the files below.")
     elif not project_dir.is_dir():
         raise SystemExit(f"'{project_dir}' is not a directory.")
 
@@ -1917,6 +2353,10 @@ def scaffold_main(argv: list[str] | None = None) -> None:
             print(f"  {c}", file=sys.stderr)
         print("\nResolve these (move, rename, or remove) and re-run. Nothing was written.",
               file=sys.stderr)
+        if find_manifest_path(project_dir) is not None:
+            print(f"This project is already set up for Anchor: `{upgrade_hint(project_dir)}` "
+                  "updates it to the current scaffold (`--check` previews).",
+                  file=sys.stderr)
         raise SystemExit(1)
 
     print(format_scaffold_findings(
@@ -1932,12 +2372,15 @@ def scaffold_main(argv: list[str] | None = None) -> None:
     ), end="")
 
     if args.dry_run:
-        print("(dry run — nothing written)")
+        print(f"(dry run — nothing written{'; would create ' + str(project_dir) if create_dir else ''})")
         return
 
     if not confirm_scaffold_write(yes=args.yes):
         raise SystemExit("Aborted — nothing written.")
 
+    if create_dir:
+        print(f"Creating '{project_dir}'.")
+        project_dir.mkdir(parents=True, exist_ok=True)
     print(f"\nWriting into '{project_dir}':")
     apply_copy(plan)
     for _, dest in plan:

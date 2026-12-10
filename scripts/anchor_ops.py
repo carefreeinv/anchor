@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable
@@ -25,6 +26,10 @@ from typing import Any, Protocol, TextIO
 import plan_finish_gate
 import plan_lease
 import plan_store
+import step_ledger
+import work_report
+from incident_plan import file_run_report
+from worktree_for_agent import FileLock, RepoBusy, locks_dir, repo_lock, safe_agent_id
 
 SCHEMA_VERSION = 1
 VERBS = ("plans", "work", "review", "draft", "fleet-watch", "models", "release", "watch")
@@ -33,6 +38,8 @@ EXIT_OK = 0
 EXIT_NOTHING = 1
 EXIT_ERROR = 2
 EXIT_NEEDS_OPERATOR = 3
+# `anchor work --run` found no model to run the plan, before claiming anything.
+EXIT_CANNOT_DELEGATE = 4
 
 NEEDS_MODEL = "model"
 NEEDS_OPERATOR = "operator"
@@ -44,6 +51,8 @@ MYTHOS_CORE = "anchor/system-prompts/mythos-core.md"
 
 DelegateFn = Callable[[str, str, str | None, str], tuple[str, str]]
 RunOrchFn = Callable[[Path, list[str]], int]
+# Probe of the executors `anchor work --run` could use. Must be quick.
+ExecutorCheckFn = Callable[["WorkClaimParams"], "ExecutorCheck"]
 DisplayFn = Callable[[str], None]
 
 
@@ -189,6 +198,7 @@ class Ctx:
     delegate: DelegateFn | None = None
     run_orchestrate: RunOrchFn | None = None
     display: DisplayFn | None = None
+    check_executor: ExecutorCheckFn | None = None
 
 
 @dataclass(frozen=True)
@@ -250,6 +260,9 @@ class WorkListParams:
     effort: str | None = None
     endpoint: str | None = None
     registry: str | None = None
+    no_fit_check: bool = False
+    run: bool = True  # work.next: preview a run (probe the fleet) or a --no-run claim
+    agent_id: str | None = None  # work.next: an explicit --agent-id to repeat
 
 
 @dataclass(frozen=True)
@@ -263,11 +276,13 @@ class WorkClaimParams:
     no_finish: bool = False
     no_commit: bool = False
     no_resume: bool = False
+    fresh_steps: bool = False
     tier: str | None = None
     model: str | None = None
     effort: str | None = None
     endpoint: str | None = None
     registry: str | None = None
+    lease_ttl: int = plan_lease.DEFAULT_TTL_SECONDS  # renewed while a run is active
 
 
 @dataclass(frozen=True)
@@ -448,13 +463,62 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def commit_lane_move(root: str | Path, slug: str, lane: str, why: str) -> dict[str, Any]:
     """Light-path commit of a lane move. Never a bare ``git commit``.
 
+    Only the moved plan's own paths are committed (any lane, tracked or
+    ``.local.md``, with or without a date prefix), so other plans waiting in
+    ``.plans/`` stay as they were.
+
     Outcomes: ``committed``, ``untracked``, ``refused-merge-in-progress``,
-    ``refused-foreign-staged``.
+    ``refused-foreign-staged``, ``refused-protected-branch`` (a protected
+    mainline is checked out), ``busy`` (another process held the repository
+    lock past the wait) and ``failed`` (git refused, e.g. a foreign
+    ``index.lock``). None of these raises: the move is on disk, uncommitted,
+    for the caller to commit.
     """
     root = Path(root).expanduser().resolve()
     msg = f"Plans: {slug} → {lane} ({why})"
     if _git(root, "rev-parse", "--is-inside-work-tree").returncode != 0:
         return {"outcome": "untracked", "message": msg}
+    try:
+        with repo_lock(root):
+            return _commit_plans(root, slug, msg)
+    except RepoBusy as exc:
+        return {"outcome": "busy", "message": msg, "error": str(exc)}
+
+
+def _moved_plan_paths(root: Path, slug: str) -> list[tuple[str, str]]:
+    """``(status, path)`` for each changed ``.plans/`` file that is plan *slug*."""
+    out = _git(
+        root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
+        "--", ".plans/",
+    ).stdout
+    name = re.compile(rf"(\d{{4}}-\d{{2}}-\d{{2}}-)?{re.escape(slug)}(\.local)?\.md")
+    return [
+        (entry[:2], entry[3:])
+        for entry in out.split("\0")
+        if entry and name.fullmatch(entry.rsplit("/", 1)[-1])
+    ]
+
+
+def _protected_mainline(root: Path) -> str | None:
+    """Why the checked-out branch takes no commit, when it is a protected mainline."""
+    import branch_protection
+
+    branch = _git(root, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
+    if not branch:
+        return None
+    try:
+        mainline = branch in branch_protection.DEFAULT_PROTECTED
+        if not mainline and branch not in branch_protection.configured_protected(root):
+            return None
+        prot = branch_protection.is_protected(root, branch, timeout=_LIST_GH_TIMEOUT)
+    except branch_protection.ConfigError as exc:
+        return str(exc)
+    if not prot.protected:
+        return None
+    return f"{prot.note}; commit the move on the integration branch"
+
+
+def _commit_plans(root: Path, slug: str, msg: str) -> dict[str, Any]:
     if _git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0:
         return {"outcome": "refused-merge-in-progress", "message": msg}
     staged = [
@@ -467,20 +531,24 @@ def commit_lane_move(root: str | Path, slug: str, lane: str, why: str) -> dict[s
             "message": msg,
             "paths": foreign,
         }
-    add = _git(root, "add", "--", ".plans/")
-    if add.returncode != 0:
+    moved = _moved_plan_paths(root, slug)
+    if not moved:
         return {"outcome": "untracked", "message": msg}
-    cached = [
-        p for p in _git(root, "diff", "--cached", "--name-only", "--", ".plans/").stdout.splitlines()
-        if p
-    ]
-    if not cached:
-        return {"outcome": "untracked", "message": msg}
-    commit = _git(root, "commit", "-m", msg, "--", ".plans/")
+    blocked = _protected_mainline(root)
+    if blocked:
+        return {"outcome": "refused-protected-branch", "message": msg, "error": blocked}
+    paths = [path for _, path in moved]
+    # A change already staged (``git mv``'s old path) has nothing left to add.
+    unstaged = [path for status, path in moved if status[1] != " "]
+    if unstaged:
+        add = _git(root, "add", "-A", "--", *unstaged)
+        if add.returncode != 0:
+            why = (add.stderr or add.stdout).strip() or str(add.returncode)
+            return {"outcome": "failed", "message": msg, "error": why}
+    commit = _git(root, "commit", "-m", msg, "--", *paths)
     if commit.returncode != 0:
-        raise CliError(
-            f"plans-only commit failed: {(commit.stderr or commit.stdout).strip() or commit.returncode}"
-        )
+        why = (commit.stderr or commit.stdout).strip() or str(commit.returncode)
+        return {"outcome": "failed", "message": msg, "error": f"plans-only commit failed: {why}"}
     sha = _git(root, "rev-parse", "HEAD").stdout.strip()
     return {"outcome": "committed", "message": msg, "sha": sha}
 
@@ -494,7 +562,8 @@ def _record_lane_commit(res: Result, root: str, slug: str, lane: str, why: str) 
     if outcome == "untracked":
         res.notes.append("lane move (untracked)")
         return
-    res.notes.append(f"lane move not committed: {outcome}")
+    detail = f" ({out['error']})" if out.get("error") else ""
+    res.notes.append(f"lane move not committed: {outcome}{detail}")
 
 
 def _worker(params: WorkListParams | WorkClaimParams):
@@ -533,6 +602,7 @@ def op_plans_list(params: PlansListParams, _answers: Answers, _ctx: Ctx) -> Resu
         for r in plan_store.list_lanes(plans, lanes)
     ]
     res.data["counts"] = {lane: plan_store.count(plans, lane) for lane in lanes}
+    res.notes.extend(plan_store.duplicate_notes(plans))
     return res
 
 
@@ -656,9 +726,78 @@ def op_work_list(params: WorkListParams, _answers: Answers, ctx: Ctx) -> Result:
         }
         for r in records
     ]
+    res.notes.extend(plan_store.duplicate_notes(plans))
     if not records:
         res.exit_code = EXIT_NOTHING
     return res
+
+
+@_op("work.next", mutates=False, requires=None)
+def op_work_next(params: WorkListParams, _answers: Answers, ctx: Ctx) -> Result:
+    """Preview a bare claim. Kept out of ``--list``, which never touches the network."""
+    res = Result("work", "next")
+    res.data["next"] = _preview_next(plans_root(params.root), params, ctx)
+    if res.data["next"]["slug"] is None:
+        res.exit_code = EXIT_NOTHING
+    return res
+
+
+def _preview_next(plans: Path, params: WorkListParams, ctx: Ctx) -> dict:
+    """The plan bare ``anchor work`` (same flags) would claim now; claims nothing.
+
+    Same executor probe, same tier derivation and the same candidate order as
+    ``op_work_claim``, so the plan named here is the plan a run takes. With no
+    reachable executor the run would stop (exit 4) and the caller claims with
+    ``--no-run`` at its own tier: the preview says so and picks for that. A
+    ``--no-run`` preview neither probes nor derives a tier, as that claim does.
+
+    ``command`` repeats every flag that changes what the claim does or who holds
+    it (``--agent-id``, ``--registry``, ``--root``), so running it verbatim
+    claims this plan under the identity a later ``--finish`` uses.
+    """
+    import argparse
+
+    from work_once import bare_candidates
+
+    check = _probe_executors(params, ctx) if params.run else ExecutorCheck()
+    derived = _derived_tier(params, check) if params.run else None
+    if derived:
+        params = replace(params, tier=derived)
+    root = params.root if Path(params.root).resolve() != Path.cwd().resolve() else None
+    flags = "".join(
+        f" {flag} {shlex.quote(value)}" for flag, value in (
+            ("--tier", None if derived else params.tier), ("--model", params.model),
+            ("--effort", params.effort), ("--endpoint", params.endpoint),
+            ("--registry", params.registry), ("--agent-id", params.agent_id),
+            ("--root", root),
+        ) if value
+    ) + (" --no-fit-check" if params.no_fit_check else "")
+    ns = argparse.Namespace(no_fit_check=params.no_fit_check, no_dep_check=False,
+                            agent_id=params.agent_id or ctx.agent_id)
+    rec = next(bare_candidates(plans, _worker(params), ns), None)
+    out: dict = {"worker_tier": params.tier}
+    if check.blocker:
+        out["cannot_delegate"] = check.blocker
+    if rec is None:
+        out.update(slug=None, rel=None, command=None)
+        return out
+    verb = "anchor work --no-run" if check.blocker or not params.run else "anchor work"
+    out.update(slug=rec.slug, rel=rec.rel, fit=rec.fit.value,
+               command=f"{verb} {rec.slug}{flags}")
+    return out
+
+
+def _derived_tier(params: WorkListParams | WorkClaimParams, check: ExecutorCheck) -> str | None:
+    """Fit tier taken from the best reachable executor, as a bare run judges fit.
+
+    Only when the caller named no tier, endpoint or ``--no-fit-check``: with only
+    small executors reachable, a mid plan is never claimed.
+    """
+    if check.blocker or not check.fit_tier:
+        return None
+    if params.tier or params.endpoint or params.no_fit_check:
+        return None
+    return check.fit_tier
 
 
 @_op("work.heartbeat", mutates=True, requires=None)
@@ -691,6 +830,8 @@ def op_work_finish(params: WorkSlugParams, _answers: Answers, ctx: Ctx) -> Resul
             "(stay in-progress; operator exception in ## Handoff to override)"
         )
     dest = plan_lease.finish_to_review(plans, rel, ctx.agent_id)
+    # A plan sent back after review must start its steps over, not resume them.
+    step_ledger.clear(git_dir, params.slug)
     ref = plan_store.ref_for_path(plans, dest)
     res = Result("work", "finish")
     res.data.update(plan=ref.rel if ref else str(dest), agent_id=ctx.agent_id)
@@ -743,6 +884,22 @@ def op_work_return(params: WorkSlugParams, _answers: Answers, ctx: Ctx) -> Resul
     return res
 
 
+@dataclass(frozen=True)
+class ExecutorCheck:
+    """What ``--run`` can reach before it claims: why not (``blocker``), else the
+    best fit tier (``small`` … ``frontier``) among the reachable executors."""
+
+    blocker: str | None = None
+    fit_tier: str | None = None
+
+
+def _probe_executors(params: WorkClaimParams, ctx: Ctx) -> ExecutorCheck:
+    """Checked before any claim."""
+    if params.registry and not Path(params.registry).is_file():
+        return ExecutorCheck(blocker=f"registry not found: {params.registry}")
+    return ctx.check_executor(params) if ctx.check_executor is not None else ExecutorCheck()
+
+
 @_op("work.claim", mutates=True, requires=NEEDS_MODEL)
 def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Result:
     import argparse
@@ -753,6 +910,9 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
     plans = plans_root(params.root)
     res = Result("work", "claim")
     if params.recover and params.slug:
+        dupes = plan_store.duplicate_slugs(plans).get(params.slug.lower())
+        if dupes:
+            raise CliError(plan_store.duplicate_message(dupes))
         rec = _one(plans, "in-progress", params.slug)
         lease, dest = plan_lease.claim_and_move(
             plans, rec.rel, ctx.agent_id, recover=True,
@@ -765,12 +925,26 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
         slug=params.slug, path=None, no_fit_check=params.no_fit_check,
         no_dep_check=params.no_dep_check, recover=params.recover,
         allow_assigned=False, agent_id=ctx.agent_id,
-        lease_ttl=plan_lease.DEFAULT_TTL_SECONDS,
+        lease_ttl=params.lease_ttl,
     )
-    if params.run and params.registry:
-        reg = Path(params.registry)
-        if not reg.is_file():
-            raise CliError(f"registry not found: {reg}")
+    derived_tier: str | None = None
+    if params.run and ctx.run_orchestrate is not None:
+        check = _probe_executors(params, ctx)
+        why = check.blocker
+        if why:
+            res.exit_code = EXIT_CANNOT_DELEGATE
+            res.error = f"cannot delegate: {why}; no plan was claimed"
+            res.data["cannot_delegate"] = why
+            res.need(
+                "execute", NEEDS_HARNESS,
+                "no model can run the plan: the calling agent works it itself, "
+                "or fix the fleet and run `anchor work` again",
+            )
+            return res
+        derived_tier = _derived_tier(params, check)
+        if derived_tier:
+            params = replace(params, tier=derived_tier)
+            res.data["worker_tier"] = derived_tier
     try:
         dest = pick_claim_one(plans, _worker(params), ns)
     except ValueError as exc:
@@ -778,6 +952,13 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
     if dest is None:
         res.exit_code = EXIT_NOTHING
         res.notes.append("nothing claimed (see stderr for why)")
+        if derived_tier:
+            res.notes.append(
+                f"the best executor this machine can reach is {derived_tier}; plans that "
+                "need more are left for a stronger endpoint (add one to the registry, "
+                "or pass --tier / --no-fit-check)"
+            )
+        res.notes.extend(plan_store.duplicate_notes(plans))
         miss = lane_miss(plans, params.slug) if params.slug else None
         if miss is not None:
             miss_ref, hint = miss
@@ -818,31 +999,116 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
         except WorktreeError as exc:
             res.exit_code = EXIT_ERROR
             res.error = f"{exc}; plan stays in in-progress/"
+            res.data["work_produced"] = False
             res.need(
                 "execute",
                 NEEDS_MODEL,
                 next_command(f"anchor work {slug}", f"resume {title} once the worktree problem is fixed"),
             )
             return res
-        code = run_orchestrate_with_resume(
-            ctx.run_orchestrate,
-            dest,
-            extra,
-            resume=resume_enabled(bool(params.no_resume)),
-        )
-        res.data["orchestrate_exit"] = code
-        from commit_prep import PARTIAL_RUN_EXIT, after_partial_run, after_run_success
-
         wt = None
         if "--worktree" in extra:
             i = extra.index("--worktree")
             if i + 1 < len(extra):
                 wt = Path(extra[i + 1])
+        if params.fresh_steps:
+            extra = [*extra, "--fresh-steps"]
+        before = _tree_state(wt)
+        sink: dict = {}
+        with plan_lease.heartbeat(plans, rel, ctx.agent_id, ttl_seconds=params.lease_ttl):
+            code = run_orchestrate_with_resume(
+                ctx.run_orchestrate,
+                dest,
+                extra,
+                resume=resume_enabled(bool(params.no_resume)),
+                payload_sink=sink,
+            )
+        res.data["orchestrate_exit"] = code
+        from commit_prep import PARTIAL_RUN_EXIT, after_partial_run, after_run_success
+
+        # orchestrate keeps its step record under the worktree it ran in: --worktree
+        # when given, else the directory it was started from (this process's cwd).
+        ledger_root = wt if wt is not None else Path.cwd()
+
+        def park(how: str) -> None:
+            _park_for_review(res, params, plans, rel, ctx.agent_id, slug, title, how)
+            step_ledger.clear(ledger_root, slug)
+
+        payload = sink.get("payload")
+        if code != 0 and _spent_run(payload):
+            # The step driver already retried every step across endpoints within
+            # its budget: settle the run instead of reporting a CLI failure.
+            report = work_report.render_run_report(payload, exit_code=code)
+            if not work_report.worth_keeping(payload):
+                return _settle_unverified_run(
+                    res, params, plans, rel, slug, title, payload, report,
+                    wt=wt, before=before,
+                )
+            res.notes.append(after_partial_run(wt, slug, dest, no_commit=params.no_commit))
+            after = _tree_state(wt)
+            if wt is None or before is None:
+                # No git worktree to commit in: the work is what the steps applied.
+                kept = work_report.applied(payload)
+                res.data["work_produced"] = kept
+            else:
+                kept = after is not None and after[0] != before[0]
+                res.data["work_produced"] = kept or after != before
+            if kept:
+                work_report.set_run_report(dest, report)
+                res.data["flagged"] = True
+                res.notes.append(
+                    f"{len(work_report.not_done(payload))} step(s) not done, "
+                    f"{len(work_report.unverified(payload))} unverified; "
+                    "the Run report in the plan lists them"
+                )
+                if params.no_finish:
+                    res.notes.append("--no-finish: plan stays in in-progress/")
+                    res.need("review", NEEDS_OPERATOR, detail)
+                else:
+                    park("anchor work --run (flagged)")
+            else:
+                res.exit_code = EXIT_ERROR
+                if not res.data["work_produced"]:
+                    res.error = "no step's work could be kept; plan stays in in-progress/"
+                elif params.no_commit:
+                    res.error = (f"--no-commit: the run's work is left uncommitted in {wt}; "
+                                 "plan stays in in-progress/")
+                else:
+                    res.error = ("the run's work did not pass commit-prep and is left "
+                                 f"uncommitted in {wt}; plan stays in in-progress/")
+                # The step record keeps each endpoint's attempts at this commit, so
+                # a plain rerun would find no endpoint left: name the way out.
+                res.notes.append(
+                    "a plain rerun at this commit gives no endpoint another attempt at "
+                    "the failed step: commit a fix first, or pass --fresh-steps"
+                )
+                res.need(
+                    "execute",
+                    NEEDS_MODEL,
+                    next_command(
+                        f"anchor work {slug} --fresh-steps",
+                        f"retry {title} with fresh attempts for every step",
+                    ),
+                )
+            # Unverified steps are for the reviewer, not a bug: file one only
+            # when a step failed or never ran.
+            info = file_run_report(
+                plans, plan_rel=res.data.get("plan") or rel, report=report,
+                traces=work_report.tracebacks(payload),
+            ) if work_report.not_done(payload) else None
+            if info:
+                res.data["incident_plan"] = info["rel"]
+                res.notes.append(f"filed {info['rel']} with the run report")
+            return res
         if code != 0:
+            res.data["work_produced"] = before is None or _tree_state(wt) != before
             if code == PARTIAL_RUN_EXIT:
                 res.notes.append(
                     after_partial_run(wt, slug, dest, no_commit=params.no_commit)
                 )
+                after = _tree_state(wt)
+                if after is not None:
+                    step_ledger.mark_head(ledger_root, slug, after[0])
             res.exit_code = EXIT_ERROR
             res.error = f"orchestrate.py exited {code}; plan stays in in-progress/"
             res.need(
@@ -883,31 +1149,141 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
                 ),
             )
             return res
-        try:
-            parked = plan_lease.finish_to_review(plans, rel, ctx.agent_id)
-            parked_ref = plan_store.ref_for_path(plans, parked)
-            res.data["plan"] = parked_ref.rel if parked_ref else str(parked)
-            parked_slug = parked_ref.slug if parked_ref else slug
-            parked_title = _title(parked_ref) if parked_ref else title
-            res.need(
-                "review",
-                NEEDS_OPERATOR,
-                next_command(
-                    f"anchor review {parked_slug}",
-                    f"review {parked_title}",
-                ),
-            )
-            _record_lane_commit(
-                res, params.root,
-                parked_ref.slug if parked_ref else rel,
-                "review-needed",
-                "anchor work --run",
-            )
-        except plan_lease.ClaimError as exc:
-            res.notes.append(f"auto-finish skipped: {exc}")
+        work_report.set_run_report(dest, None)
+        park("anchor work --run")
         return res
     res.need("execute", NEEDS_MODEL, detail)
     return res
+
+
+# A run that ended on one of these stays in progress with a CLI incident, as
+# before the step driver: retrying elsewhere cannot fix an out-of-scope edit.
+_HARD_STOP_RESULTS = frozenset({"failed-scope", "failed-role", "refused-fit"})
+
+
+def _settle_unverified_run(
+    res: Result, params: WorkClaimParams, plans: Path, rel: str, slug: str, title: str,
+    payload: dict, report: str, *, wt: Path | None, before: tuple[str, str] | None,
+) -> Result:
+    """No step passed its check and at least one failed or never ran.
+
+    Nothing is committed and the plan is not parked: the edits are saved as a
+    patch and the worktree goes back to its HEAD, so the next run does not start
+    from code that failed its checks. The plan stays in in-progress/.
+    """
+    failed = len(work_report.not_done(payload))
+    res.exit_code = EXIT_ERROR
+    res.data["flagged"] = False
+    res.error = (f"no step passed its check ({failed} failed or not run); nothing was "
+                 "committed and the plan stays in in-progress/")
+    if wt is None or before is None:
+        # No git worktree: the steps' edits stay where they were applied.
+        res.data["work_produced"] = work_report.applied(payload)
+    else:
+        patch, note = _set_aside_edits(wt, before, slug, no_commit=params.no_commit)
+        res.data["work_produced"] = patch is not None or _tree_state(wt) != before
+        if patch is not None:
+            res.data["set_aside"] = str(patch)
+        res.notes.append(note)
+    res.notes.append(
+        "a plain rerun at this commit gives no endpoint another attempt at "
+        "the failed step: commit a fix first, or pass --fresh-steps"
+    )
+    res.need(
+        "execute",
+        NEEDS_MODEL,
+        next_command(
+            f"anchor work {slug} --fresh-steps",
+            f"retry {title} with fresh attempts for every step",
+        ),
+    )
+    info = file_run_report(
+        plans, plan_rel=rel, report=report, traces=work_report.tracebacks(payload),
+    )
+    if info:
+        res.data["incident_plan"] = info["rel"]
+        res.notes.append(f"filed {info['rel']} with the run report")
+    return res
+
+
+def _set_aside_edits(
+    wt: Path, before: tuple[str, str], slug: str, *, no_commit: bool,
+) -> tuple[Path | None, str]:
+    """Save a failed run's edits as a patch and reset the worktree to its HEAD.
+
+    Only when the worktree was clean before the run and committing was allowed;
+    otherwise the edits stay in place. ``var/`` (the run's own records, the patch
+    itself) is never staged or cleaned.
+    """
+    if no_commit:
+        return None, f"--no-commit: the run's edits are left uncommitted in {wt}"
+    if before[1].strip():
+        return None, (f"the worktree had changes before the run, so the run's edits "
+                      f"are left uncommitted in {wt}")
+    after = _tree_state(wt)
+    if after is None or after == before:
+        return None, "the run left no edits to set aside"
+    keep = ":(exclude)var"
+    patch = step_ledger.ledger_path(wt, slug).with_suffix(".patch")
+    staged = _git(wt, "add", "-A", "--", ".", keep)
+    # Bytes: a patch may hold files that are not UTF-8.
+    diff = subprocess.run(
+        ["git", "-C", str(wt), "diff", "--cached", "--binary", "--", ".", keep],
+        capture_output=True, check=False,
+    )
+    if staged.returncode != 0 or diff.returncode != 0:
+        _git(wt, "reset", "-q")
+        return None, f"could not save the run's edits; they are left uncommitted in {wt}"
+    patch.parent.mkdir(parents=True, exist_ok=True)
+    patch.write_bytes(diff.stdout)
+    _git(wt, "reset", "-q", "--hard", "HEAD")
+    _git(wt, "clean", "-fdq", "-e", "/var/")
+    return patch, (f"nothing was committed: the run's edits are saved in {patch} "
+                   f"(`git apply` it to inspect) and the worktree is back at "
+                   f"{after[0][:12]}")
+
+
+def _spent_run(payload: dict | None) -> bool:
+    """True when the step driver finished the run (retries and budget used) without
+    a hard stop — its outcome is a flagged park, not a CLI failure."""
+    if not isinstance(payload, dict) or "budget" not in payload:
+        return False
+    if payload.get("role_violations"):
+        return False
+    return not any(r.get("status") in _HARD_STOP_RESULTS for r in payload.get("results") or [])
+
+
+def _park_for_review(
+    res: Result, params: WorkClaimParams, plans: Path, rel: str, agent_id: str,
+    slug: str, title: str, how: str,
+) -> None:
+    """Move the claimed plan to review-needed and commit the lane move."""
+    try:
+        parked = plan_lease.finish_to_review(plans, rel, agent_id)
+    except plan_lease.ClaimError as exc:
+        res.notes.append(f"auto-finish skipped: {exc}")
+        return
+    parked_ref = plan_store.ref_for_path(plans, parked)
+    res.data["plan"] = parked_ref.rel if parked_ref else str(parked)
+    parked_slug = parked_ref.slug if parked_ref else slug
+    parked_title = _title(parked_ref) if parked_ref else title
+    res.need(
+        "review",
+        NEEDS_OPERATOR,
+        next_command(f"anchor review {parked_slug}", f"review {parked_title}"),
+    )
+    _record_lane_commit(res, params.root, parked_slug, "review-needed", how)
+
+
+def _tree_state(wt: Path | None) -> tuple[str, str] | None:
+    """(HEAD, status) of a worktree, to tell whether a run produced work; None if unknown."""
+    if wt is None:
+        return None
+    head = _git(wt, "rev-parse", "HEAD")
+    status = _git(wt, "status", "--porcelain")
+    if head.returncode != 0 or status.returncode != 0:
+        return None
+    return head.stdout.strip(), status.stdout
 
 
 # --- review --------------------------------------------------------------------
@@ -1062,13 +1438,32 @@ def merge_critic_verdicts(first: str, second: str) -> str:
     return a if rank[a] >= rank[b] else b
 
 
-def _promote_hint(root: str) -> tuple[str, str, int] | None:
+_LIST_GH_TIMEOUT = 5  # seconds per gh call on listing paths
+
+
+def _promote_hint(
+    root: str, *, gh_timeout: float | None = None,
+) -> tuple[str, str, int] | None:
+    import branch_protection
     import pending_merges
 
     try:
-        return pending_merges.promotion_ahead(root)
+        promo = pending_merges.promotion_ahead(root)
     except pending_merges.GitError:
         return None
+    if promo is None:
+        return None
+    integ, main, _n = promo
+    # A protected mainline takes squash-merged pull requests, which leave
+    # integration "ahead" by ancestry forever: identical trees mean promoted.
+    if _git_c(Path(root), "diff", "--quiet", main, integ).returncode == 0:
+        try:
+            timeout = branch_protection.HOST_TIMEOUT if gh_timeout is None else gh_timeout
+            if branch_protection.is_protected(root, main, timeout=timeout).protected:
+                return None
+        except branch_protection.ConfigError:
+            pass  # the promote path reports a bad config
+    return promo
 
 
 @_op("review.list", mutates=False, requires=None)
@@ -1086,7 +1481,11 @@ def op_review_list(params: ReviewListParams, _answers: Answers, _ctx: Ctx) -> Re
     ]
     if refs:
         return res
-    promo = _promote_hint(params.root) if params.suggest_promote else None
+    # Only a hint on this path: bound the gh wait (promote keeps the full timeout).
+    promo = (
+        _promote_hint(params.root, gh_timeout=_LIST_GH_TIMEOUT)
+        if params.suggest_promote else None
+    )
     if promo:
         integ, main, n = promo
         res.exit_code = EXIT_ERROR
@@ -1136,6 +1535,68 @@ def ff_mainline(root: Path, integ: str, main: str) -> str:
     return head
 
 
+def _mainline_guard(root: Path, integ: str, main: str) -> dict[str, Any] | None:
+    """When *main* is protected: how it was decided and the pull-request route."""
+    import branch_protection
+
+    try:
+        prot = branch_protection.is_protected(root, main)
+    except branch_protection.ConfigError as exc:
+        raise CliError(str(exc)) from exc
+    if not prot.protected:
+        return None
+    return {
+        "branch": main,
+        "source": prot.source,
+        "host_checked": prot.host_checked,
+        "note": prot.note,
+        "pull_request": branch_protection.pull_request_command(integ, main),
+    }
+
+
+def _promote_via_pull_request(
+    params: ReviewPromoteParams, answers: Answers, res: Result,
+    integ: str, main: str, n: int, guard: dict[str, Any],
+) -> Result:
+    """Protected mainline: never move it locally; push integration, name the PR."""
+    import branch_protection
+
+    res.notes.append(f"{guard['note']}: promotion goes through a pull request")
+    res.data["merged"] = False
+    try:
+        integ_prot = branch_protection.is_protected(params.root, integ)
+    except branch_protection.ConfigError as exc:
+        raise CliError(str(exc)) from exc
+    if integ_prot.protected:
+        res.data["decision"] = "skip"
+        res.notes.append(
+            f"{integ_prot.note}: not pushed; {main} unchanged. Push {integ} through its own "
+            f"route, then open: {guard['pull_request']}"
+        )
+        return res
+    choice = answers.choose(
+        "promote-decision",
+        f"{main} is protected. Push {integ} ({n} commit(s) ahead) to origin "
+        f"and open a pull request into {main}?",
+        ("push", "skip"),
+    )
+    res.data["decision"] = choice
+    if choice != "push":
+        res.notes.append(f"not pushed; {main} unchanged. Pull request: {guard['pull_request']}")
+        return res
+    pushed = _git_c(Path(params.root), "push", "origin", f"refs/heads/{integ}:refs/heads/{integ}")
+    if pushed.returncode != 0:
+        raise CliError(
+            f"push of {integ} failed: {(pushed.stderr or pushed.stdout).strip()}; "
+            f"{main} unchanged"
+        )
+    res.data["pushed"] = [integ]
+    res.notes.append(
+        f"pushed {integ}; {main} unchanged. Open the pull request: {guard['pull_request']}"
+    )
+    return res
+
+
 @_op("review.promote", mutates=True, requires=NEEDS_OPERATOR)
 def op_review_promote(params: ReviewPromoteParams, answers: Answers, _ctx: Ctx) -> Result:
     """Empty-queue promotion: FF integration → mainline after a TTY promote."""
@@ -1152,6 +1613,10 @@ def op_review_promote(params: ReviewPromoteParams, answers: Answers, _ctx: Ctx) 
     res.data["promote"] = {
         "integration": integ, "mainline": main, "ahead": n,
     }
+    guard = _mainline_guard(Path(params.root), integ, main)
+    if guard:
+        res.data["protection"] = guard
+        return _promote_via_pull_request(params, answers, res, integ, main, n, guard)
     choice = answers.choose(
         "promote-decision",
         f"Promote {integ} → {main} ({n} commit(s) ahead)?",
@@ -1161,27 +1626,44 @@ def op_review_promote(params: ReviewPromoteParams, answers: Answers, _ctx: Ctx) 
     if choice != "promote":
         res.notes.append("not promoted; branches unchanged")
         return res
-    sha = ff_mainline(Path(params.root), integ, main)
+    try:
+        with repo_lock(Path(params.root)):
+            if _promote_hint(params.root) is None:
+                res.notes.append("already promoted by another process; branches unchanged")
+                return res
+            sha = ff_mainline(Path(params.root), integ, main)
+    except RepoBusy as exc:
+        raise CliError(str(exc)) from exc
     res.data["merged"] = True
     res.data["head"] = sha
     res.notes.append(f"fast-forwarded {main} to {integ} ({sha[:12]})")
     return res
 
 
-def pick_review_slug(plans: Path) -> str | None:
-    """Highest-priority review-needed slug (Priority → Value → oldest mtime)."""
-    from plan_select import parse_priority, parse_value
+def pick_review_slug(
+    plans: Path,
+    *,
+    skip: Callable[[plan_store.PlanRef], bool] | None = None,
+    later: Callable[[plan_store.PlanRef], bool] | None = None,
+) -> str | None:
+    """Highest-priority review-needed slug (Priority → Value → oldest mtime).
 
-    refs = plan_store.list_lane(plans, "review-needed")
+    ``skip`` drops a plan (e.g. claimed by another watcher); ``later`` sorts a
+    plan after every other one (e.g. already reviewed at its current head), so
+    each queued plan gets its turn.
+    """
+    from plan_select import parse_priority, parse_value, priority_rank
+
+    refs = [r for r in plan_store.list_lane(plans, "review-needed") if not (skip and skip(r))]
     if not refs:
         return None
-    pri = {"P1": 0, "P2": 1, "P3": 2}
     val = {"high": 0, "medium": 1, "low": 2}
 
     def key(ref):
         text = ref.path.read_text(encoding="utf-8")
         return (
-            pri.get(parse_priority(text), 1),
+            bool(later and later(ref)),
+            priority_rank(parse_priority(text, source=ref.rel)),
             val.get(parse_value(text), 1),
             ref.path.stat().st_mtime,
             ref.path.name,
@@ -1260,14 +1742,12 @@ def _decide(
     if choice == "needs-work":
         lane = params.to or answers.choose("needs-work-lane", "Return it as", READY_LANES)
         notes = (params.notes or "").strip() or answers.text("needs-work-notes", "Actionable notes (required)")
-        _append_section(ref, "Review notes", notes)
-        new = plan_store.move(plans, ref.rel, lane)
+        new = _annotate_and_move(plans, ref, "Review notes", notes, lane)
         res.data["moved_to"] = new.rel
         _record_lane_commit(res, str(root), ref.slug, lane, "anchor review needs-work")
         return res
     blocker = (params.notes or "").strip() or answers.text("defer-blocker", "What blocks it (required)")
-    _append_section(ref, "Blocked", blocker)
-    new = plan_store.move(plans, ref.rel, "blocked")
+    new = _annotate_and_move(plans, ref, "Blocked", blocker, "blocked")
     res.data["moved_to"] = new.rel
     _record_lane_commit(res, str(root), ref.slug, "blocked", "anchor review defer")
     return res
@@ -1921,8 +2401,6 @@ def _present_critic(ctx: Ctx, res: Result) -> None:
 
 
 def _approve(res: Result, root: Path, plans: Path, ref, pkg: dict[str, Any]) -> Result:
-    import merge_feature as mf
-
     if pkg.get("remote_only"):
         res.exit_code = EXIT_NEEDS_OPERATOR
         res.need(
@@ -1932,15 +2410,34 @@ def _approve(res: Result, root: Path, plans: Path, ref, pkg: dict[str, Any]) -> 
             "approving now would archive the plan without merging it",
         )
         return res
+    not_ff = (
+        f"{pkg['branch']} is not a fast-forward of {pkg['target']}: a merge commit "
+        f"needs /commit-prep on the merged tree — finish with /review {ref.slug}"
+    )
+    if pkg["branch"] and not pkg["already_merged"] and not pkg["fast_forward"]:
+        res.exit_code = EXIT_NEEDS_OPERATOR
+        res.need("merge-commit", NEEDS_HARNESS, not_ff)
+        return res
+    try:
+        with repo_lock(root):
+            return _merge_and_archive(res, root, plans, ref, pkg, not_ff)
+    except RepoBusy as exc:
+        res.exit_code = EXIT_ERROR
+        res.error = f"not landed: {exc}"
+        return res
+
+
+def _merge_and_archive(
+    res: Result, root: Path, plans: Path, ref, pkg: dict[str, Any], not_ff: str,
+) -> Result:
+    """Merge (when needed) and move to completed/: one step under the repo lock."""
+    import merge_feature as mf
+
+    if plan_store.get(plans, ref.rel) is None:
+        res.exit_code = EXIT_NOTHING
+        res.notes.append(f"{ref.rel} already left review-needed/ (another process); skipped")
+        return res
     if pkg["branch"] and not pkg["already_merged"]:
-        not_ff = (
-            f"{pkg['branch']} is not a fast-forward of {pkg['target']}: a merge commit "
-            f"needs /commit-prep on the merged tree — finish with /review {ref.slug}"
-        )
-        if not pkg["fast_forward"]:
-            res.exit_code = EXIT_NEEDS_OPERATOR
-            res.need("merge-commit", NEEDS_HARNESS, not_ff)
-            return res
         verdict, outcome = mf.run(
             root, ref.slug, tuple(pkg["changed"]),
             expect_head=pkg["head"], target=pkg["target"], title=res.data.get("title", ""),
@@ -1967,6 +2464,26 @@ def _append_section(ref: plan_store.PlanRef, heading: str, body: str) -> None:
     if err is not None or text is None:
         raise CliError(f"cannot read {ref.rel}: {err}")
     ref.path.write_text(text.rstrip("\n") + f"\n\n## {heading}\n{body}\n", encoding="utf-8")
+
+
+def _annotate_and_move(plans: Path, ref: plan_store.PlanRef, heading: str, body: str,
+                       lane: str) -> plan_store.PlanRef:
+    """Append ``## heading`` to the plan and move it to ``lane``, or change nothing.
+
+    A decision whose move fails must not leave its notes behind: the plan would
+    look decided while it stays put, and a retry would add a second section.
+    """
+    if plan_store.destination_taken(plans, ref.rel, lane):
+        dest = f"{lane}/{ref.name}"
+        raise CliError(f"{dest} already exists; compare it with {ref.rel} and remove one, "
+                       "then re-run (nothing was changed)")
+    original = ref.path.read_bytes()
+    _append_section(ref, heading, body)
+    try:
+        return plan_store.move(plans, ref.rel, lane)
+    except plan_store.PlanMoveError as exc:
+        ref.path.write_bytes(original)
+        raise CliError(f"{exc} (nothing was changed)") from exc
 
 
 # --- draft ---------------------------------------------------------------------
@@ -2400,6 +2917,16 @@ def git_ff_pull(root: Path) -> dict[str, Any]:
         out["skipped"] = "dirty"
         out["paths"] = dirty
         return out
+    try:
+        with repo_lock(root):
+            return _fetch_ff(root, out)
+    except RepoBusy as exc:
+        out["skipped"] = "busy"
+        out["error"] = str(exc)
+        return out
+
+
+def _fetch_ff(root: Path, out: dict[str, Any]) -> dict[str, Any]:
     fetched = _git_c(root, "fetch")
     if fetched.returncode != 0:
         out["skipped"] = "fetch-failed"
@@ -2431,11 +2958,22 @@ def _watch_actionable(text: str) -> bool:
 
 WATCH_LINE_CAP = 600
 # Endpoint errors quote URLs: drop user:password@ and key-like query values.
-_URL_USERINFO_RE = re.compile(r"([A-Za-z][\w+.-]*://)[^/\s?#]*@")
+# Everything from the scheme to the first @ goes, so a slash in the password
+# cannot hide the rest of it (over-redacting a path that holds an @ is fine).
+_URL_USERINFO_RE = re.compile(r"([A-Za-z][\w+.-]*://)[^\s@]*@")
+# Schemeless ``user:token@host`` (no slash allowed in the user part, so the
+# ``git@host:org/repo`` form, which has no secret, is left alone).
+_BARE_USERINFO_RE = re.compile(r"(?<![\w/:@.-])[\w.+-]+:[^\s@/]+@(?=[\w-]+\.[\w.-])")
 _SECRET_QUERY_RE = re.compile(
     r"([?&][\w-]*(?:key|token|secret|password|pwd|sig|auth)[\w-]*=|\bBearer\s+)[^&\s'\")]+",
     re.IGNORECASE,
 )
+
+
+def _redact(text: str) -> str:
+    text = _URL_USERINFO_RE.sub(r"\1***@", text)
+    text = _BARE_USERINFO_RE.sub("***@", text)
+    return _SECRET_QUERY_RE.sub(r"\1***", text)
 
 
 def _watch_why(payload: dict[str, Any]) -> str:
@@ -2451,7 +2989,7 @@ def _watch_status(ctx: Ctx, params: WatchParams, msg: str) -> None:
     if params.quiet:
         return
     # One line per event: git errors span several.
-    text = _SECRET_QUERY_RE.sub(r"\1***", _URL_USERINFO_RE.sub(r"\1***@", " ".join(msg.split())))
+    text = _redact(" ".join(msg.split()))
     line = f"[watch] {text[:WATCH_LINE_CAP]}{'…' if len(text) > WATCH_LINE_CAP else ''}"
     if ctx.display is not None:
         ctx.display(line)
@@ -2469,7 +3007,7 @@ def _watch_banner(ctx: Ctx, params: WatchParams) -> None:
     mode = "once" if params.once else "loop"
     line = (
         f"start root={Path(params.root).resolve()} mode={mode} "
-        f"interval={params.interval}s flags={','.join(on) or 'none'}"
+        f"interval={params.interval}s flags={','.join(on) or 'none'} agent={params.agent_id}"
     )
     if params.endpoint:
         line += f" endpoint={params.endpoint}"
@@ -2491,12 +3029,19 @@ def _watch_work_line(work: dict[str, Any]) -> str:
         line = f"work exit={work.get('exit_code')}"
     if work.get("error"):
         line += f" error: {work['error']}"
+    stuck = work.get("stuck") or {}
+    if stuck.get("returned_to"):
+        line += f"; no work produced, returned to {stuck['returned_to']}"
+    elif stuck.get("plan"):
+        line += f"; stuck in {stuck['plan']}: {stuck['recover']}"
     return line
 
 
 def _watch_review_line(review: dict[str, Any]) -> str:
     if review.get("idle"):
-        return "critic idle (review-needed/ empty)"
+        return f"critic idle ({review.get('reason') or 'review-needed/ empty'})"
+    if review.get("skipped"):
+        return f"critic {review.get('slug')} skipped ({review['skipped']})"
     outcome = review.get("decision") or "none"
     if (review.get("merge") or {}).get("ok"):
         outcome = "landed"
@@ -2531,9 +3076,10 @@ def _reviews_save(root: Path, slug: str, entry: dict[str, Any]) -> None:
     path = _reviews_path(root)
     scratch = path.with_name(f"{path.name}.{os.getpid()}")
     try:
-        scratch.write_text(json.dumps({**_reviews_load(root), slug: entry}), encoding="utf-8")
-        scratch.replace(path)
-    except OSError:
+        with repo_lock(root):  # another watcher's save must not be lost
+            scratch.write_text(json.dumps({**_reviews_load(root), slug: entry}), encoding="utf-8")
+            scratch.replace(path)
+    except (OSError, RepoBusy):
         pass  # forgetting only costs a repeat review
 
 
@@ -2557,10 +3103,15 @@ def _review_key(root: Path, pkg: dict[str, Any], plan: str, rp) -> dict[str, Any
                 base = mf.merge_base(root, pkg["target"], pkg["branch"])
             except (mf.GitError, OSError):
                 return None
-    registry = Path(rp.registry) if rp.registry else None
-    digest = hashlib.sha256(
-        registry.read_bytes() if registry and registry.is_file() else b""
-    ).hexdigest()
+    from anchor_client import DEFAULT_REGISTRY, overlay_paths
+
+    # The default registry and local overlays pick the critic as much as --registry.
+    registry = Path(rp.registry) if rp.registry else DEFAULT_REGISTRY
+    h = hashlib.sha256()
+    for path in (registry, *overlay_paths(root)):
+        h.update(str(path).encode("utf-8") + b"\0")
+        h.update(path.read_bytes() if path.is_file() else b"")
+    digest = h.hexdigest()
     return {
         "head": pkg.get("head"), "target": pkg.get("target"), "base": base,
         "plan": hashlib.sha256(plan.encode("utf-8")).hexdigest(),
@@ -2576,23 +3127,84 @@ def _review_matches(seen: Any, key: dict[str, Any]) -> bool:
     return isinstance(critic, dict) and critic.get("verdict") in WATCH_VERDICTS
 
 
-def _watch_review(
-    params: WatchParams, ctx: Ctx, answers: Answers, parked: str | None,
-) -> dict[str, Any]:
-    plans = plans_root(params.root)
-    slug = parked or pick_review_slug(plans)
-    if not slug:
-        return {"idle": True}
-    root = Path(params.root)
-    ref = _one(plans, "review-needed", slug)
-    pkg = _review_package(root, ref.slug)
-    rp = ReviewParams(
+REVIEW_LEASE_TTL = 900  # renewed while the critic runs; a dead watcher's claim lapses
+
+
+def _watch_review_params(params: WatchParams, slug: str) -> ReviewParams:
+    return ReviewParams(
         root=params.root,
         slug=slug,
         delegate=params.delegate or params.endpoint or "auto",
         registry=params.registry,
         critic_passes=max(1, int(params.critic_passes or 2)),
     )
+
+
+def _watch_reviewed(params: WatchParams, root: Path, ref: plan_store.PlanRef) -> bool:
+    """True when the review record already covers this plan at its current head."""
+    text, _ = plan_store.read_text(ref)
+    key = _review_key(
+        root, _review_package(root, ref.slug), text or "", _watch_review_params(params, ref.slug),
+    )
+    return key is not None and _review_matches(_reviews_load(root).get(ref.slug), key)
+
+
+def _watch_pick_review(params: WatchParams, ctx: Ctx, plans: Path, root: Path) -> str | None:
+    """Highest-priority queued plan no other watcher holds; unreviewed plans first."""
+    def claimed(ref: plan_store.PlanRef) -> bool:
+        lease = plan_lease.active_lease(plans, ref.rel)
+        return lease is not None and lease.agent_id != ctx.agent_id
+
+    return pick_review_slug(
+        plans, skip=claimed, later=lambda ref: _watch_reviewed(params, root, ref),
+    )
+
+
+def _watch_review(
+    params: WatchParams, ctx: Ctx, answers: Answers, parked: str | None,
+) -> dict[str, Any]:
+    """Claim one queued plan, critic it and apply the verdict, then free the claim.
+
+    The claim is a machine-local lease on the ``review-needed/`` path, renewed
+    while the critic runs: two watchers never review the same plan at once.
+    """
+    plans = plans_root(params.root)
+    root = Path(params.root)
+    slug = parked or _watch_pick_review(params, ctx, plans, root)
+    if not slug:
+        if plan_store.list_lane(plans, "review-needed"):
+            return {"idle": True, "reason": "every queued plan is claimed by another watcher"}
+        return {"idle": True}
+    ref = _one(plans, "review-needed", slug)
+    try:
+        plan_lease.claim(plans, ref.rel, ctx.agent_id, ttl_seconds=REVIEW_LEASE_TTL)
+    except plan_lease.ClaimError as exc:
+        return {"slug": slug, "idle": False, "skipped": str(exc)}
+    try:
+        if plan_store.get(plans, ref.rel) is None:
+            return {"slug": slug, "idle": False, "skipped": "already left review-needed/"}
+        with plan_lease.heartbeat(
+            plans, ref.rel, ctx.agent_id, ttl_seconds=REVIEW_LEASE_TTL, shared=False,
+        ):
+            return _watch_review_claimed(params, ctx, answers, plans, root, ref)
+    finally:
+        try:
+            plan_lease.release(plans, ref.rel, agent_id=ctx.agent_id, shared=False)
+        except plan_lease.ClaimError:
+            pass  # the claim lapsed and another watcher holds it now: leave theirs
+
+
+def _holds_claim(plans: Path, rel: str, agent_id: str) -> bool:
+    lease = plan_lease.active_lease(plans, rel)
+    return lease is not None and lease.agent_id == agent_id
+
+
+def _watch_review_claimed(
+    params: WatchParams, ctx: Ctx, answers: Answers, plans: Path, root: Path, ref,
+) -> dict[str, Any]:
+    slug = ref.slug
+    pkg = _review_package(root, ref.slug)
+    rp = _watch_review_params(params, slug)
     res = Result("watch", "review")
     res.data.update(plan=ref.rel, **pkg)
     text, _ = plan_store.read_text(ref)
@@ -2620,6 +3232,9 @@ def _watch_review(
     skipped = [n for n in res.notes if str(n).startswith("critic not delegated")]
     if skipped:
         payload["reason"] = str(skipped[0])
+    if not _holds_claim(plans, ref.rel, ctx.agent_id):
+        payload["skipped"] = "review claim lost during the critic; verdict not applied"
+        return payload
     if verdict == "REVISE" and _watch_actionable(str(critic.get("text") or "")):
         rp = ReviewParams(
             root=params.root, slug=slug, decision="needs-work",
@@ -2630,6 +3245,13 @@ def _watch_review(
         payload["decision"] = decided.data.get("decision")
         payload["moved_to"] = decided.data.get("moved_to")
         payload["notes"] = decided.notes
+        return payload
+    if verdict == "ACCEPT" and params.land and work_report.is_flagged(text or ""):
+        payload["decision"] = "skip"
+        payload["notes"] = [
+            "flagged by anchor work (the plan has a Run report with steps not done): "
+            "not landed; a person signs it off with anchor review",
+        ]
         return payload
     if verdict == "ACCEPT" and params.land:
         rp = ReviewParams(
@@ -2656,16 +3278,62 @@ def _watch_review(
     return payload
 
 
+WATCH_ID_SLOTS = 32
+
+
+def _anchor_state_dir(root: str | Path) -> Path:
+    """Per-repository runtime state shared by every worktree (never committed)."""
+    return locks_dir(Path(root)) or plans_root(str(root)) / ".locks"
+
+
+def _watcher_lock(root: str | Path, agent_id: str) -> FileLock:
+    return FileLock(_anchor_state_dir(root) / "watchers" / f"{safe_agent_id(agent_id)}.lock")
+
+
+def _hold_watch_identity(params: WatchParams, ctx: Ctx) -> tuple[WatchParams, Ctx, FileLock]:
+    """One agent id per running watcher, held by an OS lock for the process's life.
+
+    No ``--agent-id``: the first free of ``<default>``, ``<default>-2``, … — a
+    lone watcher keeps the plain default, so a restart resumes as itself. An
+    explicit id held by a live process is refused. A dead process's lock is
+    freed by the kernel, so its stale record never blocks a restart.
+    """
+    explicit = params.agent_id
+    names = [explicit] if explicit else [
+        ctx.agent_id, *(f"{ctx.agent_id}-{n}" for n in range(2, WATCH_ID_SLOTS + 1)),
+    ]
+    for name in names:
+        lock = _watcher_lock(params.root, name)
+        if lock.acquire():
+            return replace(params, agent_id=name), replace(ctx, agent_id=name), lock
+    if explicit:
+        pid = lock.holder_pid()
+        raise CliError(
+            f"agent id {explicit!r} is in use by a running watcher"
+            f"{f' (pid {pid})' if pid else ''}; stop it or pass another --agent-id"
+        )
+    raise CliError(f"all {WATCH_ID_SLOTS} default watcher ids are in use; pass --agent-id")
+
+
+def _watcher_dead(root: str | Path, agent_id: str) -> bool:
+    """True when ``agent_id`` belonged to a watcher on this machine that is not running."""
+    lock = _watcher_lock(root, agent_id)
+    return lock.path.is_file() and not lock.is_held_elsewhere()
+
+
 @_op("watch.tick", mutates=True, requires=NEEDS_MODEL)
 def op_watch_tick(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
     plans_root(params.root)  # refuse a bad root before announcing a start
-    once = replace(params, once=True)
-    _watch_banner(ctx, once)
+    once, ctx, identity = _hold_watch_identity(replace(params, once=True), ctx)
     try:
-        return _watch_cycle(once, answers, ctx, "tick 1")
-    except Exception as exc:
-        _watch_status(ctx, once, f"error: {exc}")
-        raise
+        _watch_banner(ctx, once)
+        try:
+            return _watch_cycle(once, answers, ctx, "tick 1")
+        except Exception as exc:
+            _watch_status(ctx, once, f"error: {exc}")
+            raise
+    finally:
+        identity.release()
 
 
 def _watch_release(
@@ -2681,6 +3349,14 @@ def _watch_release(
         return
     if idle:
         res.data["release"] = {"ok": False, "skipped": idle}
+        return
+    try:
+        refusal = _protected_base_refusal(root, _release_base(root, None))
+    except CliError as exc:
+        res.data["release"] = {"ok": False, "skipped": "protection-config", "error": str(exc)}
+        return
+    if refusal:
+        res.data["release"] = {"ok": False, "skipped": "base-protected", "note": refusal}
         return
     _watch_status(ctx, params, "release starting")
     ship = op_release_ship(
@@ -2725,13 +3401,10 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
             endpoint=params.endpoint,
             registry=params.registry,
         )
-        if params.agent_id:
-            ctx = Ctx(
-                mode=ctx.mode, agent_id=params.agent_id,
-                delegate=ctx.delegate, run_orchestrate=ctx.run_orchestrate,
-                display=ctx.display,
-            )
-        work_res = op_work_claim(claim, answers, ctx)
+        try:
+            work_res = op_work_claim(claim, answers, ctx)
+        except WATCH_STEP_ERRORS as exc:
+            work_res = Result("work", "claim", exit_code=EXIT_ERROR, error=str(exc))
         work_payload = {
             "exit_code": work_res.exit_code,
             "plan": work_res.data.get("plan"),
@@ -2739,6 +3412,10 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
             "error": work_res.error,
             "notes": work_res.notes,
         }
+        if work_res.exit_code == EXIT_ERROR:
+            work_payload["stuck"] = _watch_settle_failed(params, ctx, work_res)
+        elif work_res.exit_code == EXIT_OK and work_res.data.get("plan"):
+            _watch_returns_clear(params.root, str(work_res.data["plan"]))
         rel = str(work_res.data.get("plan") or "")
         lane_name = rel.split("/", 1)
         if len(lane_name) == 2 and lane_name[0] == "review-needed":
@@ -2753,31 +3430,19 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
         res.error = work_payload.get("error") or f"work interrupted (orchestrate exit {code})"
     if not params.no_run:
         _watch_status(ctx, params, _watch_work_line(work_payload))
-    review = _watch_review(params, ctx, answers, parked)
+    try:
+        review = _watch_review(params, ctx, answers, parked)
+    except WATCH_STEP_ERRORS as exc:
+        review = {"idle": False, "slug": parked, "error": str(exc), "exit_code": EXIT_ERROR}
     res.data["review"] = review
     _watch_status(ctx, params, _watch_review_line(review))
+    _watch_stranded(params, ctx, res)
     if params.promote:
-        plans = plans_root(params.root)
-        if not plan_store.list_lane(plans, "review-needed"):
-            promo = _promote_hint(params.root)
-            if promo:
-                integ, main, n = promo
-                _watch_status(ctx, params, f"promote {integ} → {main} starting")
-                try:
-                    sha = ff_mainline(root, integ, main)
-                except CliError as exc:
-                    res.data["promote"] = {
-                        "ok": False, "skipped": "non-ff", "error": str(exc),
-                    }
-                else:
-                    res.data["promote"] = {
-                        "ok": True, "integration": integ, "mainline": main,
-                        "ahead": n, "head": sha,
-                    }
-            else:
-                res.data["promote"] = {"ok": False, "skipped": "not-ahead"}
-        else:
-            res.data["promote"] = {"ok": False, "skipped": "queue-not-empty"}
+        try:
+            with repo_lock(root):
+                res.data["promote"] = _watch_promote(params, ctx, root)
+        except RepoBusy as exc:
+            res.data["promote"] = {"ok": False, "skipped": "busy", "error": str(exc)}
     if params.promote:
         promo_data = res.data["promote"]
         line = "promote ok"
@@ -2790,7 +3455,10 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
         from pending_merges import GitError
 
         try:
-            _watch_release(params, answers, ctx, root, res)
+            with repo_lock(root):
+                _watch_release(params, answers, ctx, root, res)
+        except RepoBusy as exc:
+            res.data["release"] = {"ok": False, "skipped": "busy", "error": str(exc)}
         except (CliError, GitError) as exc:
             res.data["release"] = {"exit_code": EXIT_ERROR, "error": str(exc)}
             res.exit_code = EXIT_ERROR
@@ -2811,13 +3479,135 @@ def _watch_cycle(params: WatchParams, answers: Answers, ctx: Ctx, label: str) ->
         or work_payload.get("skipped") == "no-run"
         or work_payload.get("exit_code") == EXIT_NOTHING
     )
-    idle_review = bool(review.get("idle")) or (
+    idle_review = bool(review.get("idle") or review.get("skipped")) or (
         bool(review.get("cached")) and review.get("decision") == "skip"
     )
     if idle_work and idle_review and res.exit_code == EXIT_OK:
         res.exit_code = EXIT_NOTHING
         res.notes.append("idle: no ready plan and nothing in review-needed/")
     return res
+
+
+def _watch_promote(params: WatchParams, ctx: Ctx, root: Path) -> dict[str, Any]:
+    """Promote integration → mainline; checked under the repo lock, so a second
+    watcher sees the first one's result and skips."""
+    if plan_store.list_lane(plans_root(params.root), "review-needed"):
+        return {"ok": False, "skipped": "queue-not-empty"}
+    promo = _promote_hint(params.root)
+    if not promo:
+        return {"ok": False, "skipped": "not-ahead"}
+    integ, main, n = promo
+    try:
+        guard = _mainline_guard(root, integ, main)
+    except CliError as exc:
+        return {"ok": False, "skipped": "protection-config", "error": str(exc)}
+    if guard:
+        # Unattended: never push, never move a protected mainline.
+        return {
+            "ok": False, "skipped": "protected", "integration": integ,
+            "mainline": main, "ahead": n, "protection": guard,
+            "error": f"{guard['note']}; push {integ} and open: {guard['pull_request']}",
+        }
+    _watch_status(ctx, params, f"promote {integ} → {main} starting")
+    try:
+        sha = ff_mainline(root, integ, main)
+    except CliError as exc:
+        return {"ok": False, "skipped": "non-ff", "error": str(exc)}
+    return {"ok": True, "integration": integ, "mainline": main, "ahead": n, "head": sha}
+
+
+# A collision or a vanished plan ends this step of the tick, never the watcher.
+WATCH_STEP_ERRORS = (CliError, plan_lease.ClaimError, plan_store.PlanMoveError, RepoBusy)
+WATCH_RETURN_CAP = 2  # times a run that produced nothing goes back to ready
+
+
+def _watch_returns_path(root: str) -> Path:
+    return _anchor_state_dir(root) / "watch-returns.json"
+
+
+def _watch_returns(root: str) -> dict[str, int]:
+    try:
+        data = json.loads(_watch_returns_path(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, int)} if isinstance(data, dict) else {}
+
+
+def _watch_returns_write(root: str, data: dict[str, int]) -> None:
+    path = _watch_returns_path(root)
+    scratch = path.with_name(f"{path.name}.{os.getpid()}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        scratch.write_text(json.dumps(data), encoding="utf-8")
+        scratch.replace(path)
+    except OSError:
+        pass  # losing a count only allows one more retry
+
+
+def _watch_returns_clear(root: str, rel: str) -> None:
+    slug = plan_store.layout().slug_of(rel.rsplit("/", 1)[-1])
+    data = _watch_returns(root)
+    if data.pop(slug, None) is not None:
+        _watch_returns_write(root, data)
+
+
+def _watch_settle_failed(params: WatchParams, ctx: Ctx, work_res: Result) -> dict[str, Any] | None:
+    """A failed run never leaves a silently stuck plan.
+
+    No work produced (and fewer than ``WATCH_RETURN_CAP`` returns so far): the
+    plan goes back to its ready lane for the next tick. Otherwise it stays in
+    ``in-progress/`` under this watcher's lease and the recover command is logged.
+    """
+    rel = str(work_res.data.get("plan") or "")
+    plans = plans_root(params.root)
+    ref = plan_store.get(plans, rel) if rel.startswith("in-progress/") else None
+    if ref is None:
+        return None
+    if work_res.data.get("work_produced") is False:
+        counts = _watch_returns(params.root)
+        if counts.get(ref.slug, 0) < WATCH_RETURN_CAP:
+            try:
+                dest = plan_lease.return_to_ready(plans, ref.rel, agent_id=ctx.agent_id)
+            except plan_lease.ClaimError:
+                dest = None
+            back = plan_store.ref_for_path(plans, dest) if dest else None
+            if back is not None:
+                _watch_returns_write(params.root, {**counts, ref.slug: counts.get(ref.slug, 0) + 1})
+                commit_lane_move(params.root, back.slug, back.lane, "anchor watch: run produced no work")
+                return {"returned_to": back.rel}
+    return {
+        "plan": ref.rel,
+        "recover": f"resume with `anchor work {ref.slug} --agent-id {ctx.agent_id}`",
+    }
+
+
+_STRANDED_LOGGED: set[tuple[str, str, str]] = set()
+
+
+def _watch_stranded(params: WatchParams, ctx: Ctx, res: Result) -> None:
+    """Log (once per process) in-progress plans whose watcher is no longer running."""
+    plans = plans_root(params.root)
+    found = []
+    for ref in plan_store.list_lane(plans, "in-progress"):
+        lease = plan_lease.read_lease(plans, ref.rel)
+        if lease is None or lease.agent_id == ctx.agent_id:
+            continue
+        if not _watcher_dead(params.root, lease.agent_id):
+            continue
+        entry = {
+            "plan": ref.rel, "agent_id": lease.agent_id,
+            "recover": f"resume with `anchor work {ref.slug} --agent-id {lease.agent_id}`",
+        }
+        found.append(entry)
+        seen = (str(plans), ref.rel, lease.agent_id)
+        if seen not in _STRANDED_LOGGED:
+            _STRANDED_LOGGED.add(seen)
+            _watch_status(
+                ctx, params,
+                f"stranded {ref.rel}: its watcher {lease.agent_id} is not running; {entry['recover']}",
+            )
+    if found:
+        res.data["stranded"] = found
 
 
 class _WatchStop(BaseException):
@@ -2841,6 +3631,7 @@ def op_watch_loop(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
             raise _WatchStop
 
     plans = plans_root(params.root)
+    params, ctx, identity = _hold_watch_identity(params, ctx)
     _watch_banner(ctx, params)
     prev_int = sig.signal(sig.SIGINT, _stop)
     prev_term = sig.signal(sig.SIGTERM, _stop)
@@ -2886,6 +3677,7 @@ def op_watch_loop(params: WatchParams, answers: Answers, ctx: Ctx) -> Result:
         raise
     finally:
         stop["waiting"] = False
+        identity.release()
         why = f" ({stop['signal']})" if stop["signal"] else ""
         _watch_status(ctx, params, f"stop ticks={n}{why}")
         held = params.hold_signals and bool(stop["signal"])
@@ -2922,13 +3714,38 @@ def _release_base(root: Path, override: str | None) -> str:
     import pending_merges as pm
 
     if override:
-        return override
+        return _branch_name(root, override)
     branches = set(pm.local_branches(root))
-    return (
+    return _branch_name(root, (
         pm._first_existing(pm.INTEGRATION_ORDER, branches)
         or pm._first_existing(pm.MAINLINE_ORDER, branches)
         or "HEAD"
-    )
+    ))
+
+
+def _checked_out_branch(root: Path) -> str | None:
+    p = _git_c(root, "symbolic-ref", "-q", "--short", "HEAD")
+    if p.returncode != 0:
+        return None  # detached HEAD
+    return p.stdout.strip() or None
+
+
+def _branch_name(root: Path, ref: str) -> str:
+    """The local branch *ref* names, however it is spelled, else *ref* as given.
+
+    ``HEAD``, ``heads/main`` and ``refs/heads/main`` all name ``main``, so every
+    protection check sees the branch a push or commit would really touch. A tag,
+    a SHA, a remote-tracking ref or a detached ``HEAD`` comes back unchanged.
+    """
+    full = _git_c(root, "rev-parse", "--symbolic-full-name", ref)
+    name = full.stdout.strip() if full.returncode == 0 else ""
+    if name.startswith("refs/heads/") and "\n" not in name:
+        return name.removeprefix("refs/heads/")
+    return ref
+
+
+def _is_local_branch(root: Path, name: str) -> bool:
+    return _git_c(root, "show-ref", "--verify", "-q", f"refs/heads/{name}").returncode == 0
 
 
 def _unreleased_has_bullets(root: Path) -> bool:
@@ -2969,12 +3786,100 @@ def watch_release_idle_reason(root: Path) -> str | None:
     if _changelog_untracked(root):
         # A release cannot fold it, so its bullets would tag again after every commit.
         return "changelog-untracked"
+    if (root / "CHANGELOG.md").is_symlink():
+        return "changelog-symlink"
     if not _unreleased_has_bullets(root):
         return "unreleased-empty"
-    base = _git_c(root, "rev-parse", "-q", "--verify", _release_base(root, None))
+    if _changelog_has_section(root, _next_release_tag(root)):
+        # Folding would fail, so the release would tag without moving its bullets.
+        return "changelog-has-next-version"
+    base_name = _release_base(root, None)
+    if not _is_local_branch(root, base_name):
+        return "base-not-a-branch"  # e.g. detached HEAD: a release would refuse
+    base = _git_c(root, "rev-parse", "-q", "--verify", base_name)
     if base.returncode == 0 and base.stdout != _git_c(root, "rev-parse", "HEAD").stdout:
         return "head-not-release-base"
     return None
+
+
+def _next_release_tag(root: Path) -> str:
+    """The tag a bare release would suggest (same rule as the release report)."""
+    last = _last_semver_tag(root)
+    level = "minor" if _changelog_wants_minor(root) else "patch"
+    return _bump_tag(last, level, v_prefix=(last or "v0.0.0").startswith("v"))
+
+
+def _changelog_has_section(root: Path, version: str) -> bool:
+    path = root / "CHANGELOG.md"
+    if not path.is_file():
+        return False
+    bare = re.escape(version.lstrip("v"))
+    return bool(re.search(rf"^## \[{bare}\]", path.read_text(encoding="utf-8"), re.M))
+
+
+def _base_protection(root: Path, base: str):
+    """``branch_protection.is_protected`` for a release base; a bad config is a CliError."""
+    import branch_protection
+
+    try:
+        return branch_protection.is_protected(root, base)
+    except branch_protection.ConfigError as exc:
+        raise CliError(str(exc)) from exc
+
+
+def _protected_base_refusal(root: Path, base: str) -> str | None:
+    """Why a release must not run on *base*, or None when it may.
+
+    The release commit lands on the checked-out branch, so that branch is checked
+    too: with ``main`` checked out at ``dev``'s commit, releasing ``dev`` would
+    otherwise commit and tag ``main``.
+    """
+    base = _branch_name(root, base)
+    prot = _base_protection(root, base)
+    current = _checked_out_branch(root)
+    if not prot.protected and current and current != base:
+        prot = _base_protection(root, current)
+        if prot.protected:
+            return (
+                f"{prot.note}: the release commit would land on the checked-out "
+                f"branch {current}, and a release never commits, tags or pushes a "
+                f"protected branch; check out {base} and release from there"
+            )
+    if not prot.protected:
+        return None
+    import pending_merges as pm
+
+    integ = pm._first_existing(pm.INTEGRATION_ORDER, set(pm.local_branches(root)))
+    where = f"`--base {integ}`" if integ and integ != base else "an integration branch (create `dev`)"
+    return (
+        f"{prot.note}: a release never commits, tags or pushes a protected branch; "
+        f"release from {where} and land it on {base} through a pull request"
+    )
+
+
+def _release_push_refs(root: Path, base: str, tag: str) -> tuple[list[str], str | None]:
+    """Refs a release pushes. A protected base is never pushed: only the tag goes.
+
+    Neither is a base that names no local branch (a tag, a SHA, a detached
+    ``HEAD``): pushing it would update whatever branch the refspec resolves to.
+    """
+    base = _branch_name(root, base)
+    if not _is_local_branch(root, base):
+        return [tag], f"{base} is not a local branch: pushed tag {tag} only"
+    prot = _base_protection(root, base)
+    if not prot.protected:
+        return [base, tag], None
+    return [tag], f"{prot.note}: pushed tag {tag} only; {base} itself is never pushed"
+
+
+def _explicit_refspecs(refs: list[str], tag: str) -> list[str]:
+    """Full ``src:dst`` refspecs, so ``remote.origin.push`` cannot redirect a release.
+
+    *refs* is ``_release_push_refs``'s list: branches first, the tag last. The
+    split is by position, so a branch that shares the tag's name stays a branch.
+    """
+    *branches, _tag = refs
+    return [f"refs/heads/{b}:refs/heads/{b}" for b in branches] + [f"refs/tags/{tag}:refs/tags/{tag}"]
 
 
 def _unpushed_release(root: Path) -> dict[str, Any] | None:
@@ -2983,10 +3888,17 @@ def _unpushed_release(root: Path) -> dict[str, Any] | None:
     if not tag:
         return None
     subject = _git_c(root, "log", "-1", "--format=%s", f"{tag}^{{commit}}").stdout.strip()
-    if subject != f"Release {tag}":
+    # Anchor annotates every release tag `Release <tag>`, Release commit or not.
+    note = _git_c(root, "for-each-ref", f"refs/tags/{tag}",
+                  "--format=%(contents:subject)").stdout.strip()
+    if f"Release {tag}" not in (subject, note):
         return None
     base = _release_base(root, None)
     released = _git_c(root, "rev-parse", f"{tag}^{{commit}}").stdout.strip()
+    try:
+        protected = _base_protection(root, base).protected
+    except CliError:
+        protected = True  # never suggest pushing a branch whose rules cannot be read
 
     def holds(ref: str) -> bool:
         return _git_c(root, "merge-base", "--is-ancestor", released, ref).returncode == 0
@@ -2999,7 +3911,10 @@ def _unpushed_release(root: Path) -> dict[str, Any] | None:
         heads = [sha for name, sha in refs.items() if name.startswith("refs/heads/")]
         base_ahead = bool(there) and _git_c(root, "cat-file", "-e", there).returncode != 0
         # Any branch counts: the release may have been cut with another --base.
-        if f"refs/tags/{tag}" in refs and (base_ahead or any(holds(sha) for sha in heads)):
+        # A protected base is never pushed, so the tag alone is the published release.
+        if f"refs/tags/{tag}" in refs and (
+            protected or base_ahead or any(holds(sha) for sha in heads)
+        ):
             return None
     else:
         # Offline: a successful push left a remote-tracking branch holding it.
@@ -3008,12 +3923,14 @@ def _unpushed_release(root: Path) -> dict[str, Any] | None:
         )
         if known.stdout.strip():
             return None
+    publish = (
+        f"git push origin {tag}" if protected
+        else f"git push --atomic origin {tag}^{{commit}}:refs/heads/{base} {tag}"
+    )
     return {
         "tag": tag, "exit_code": EXIT_ERROR,
-        "error": (
-            f"tag {tag} is not pushed ({why}) and HEAD has moved past it; "
-            f"publish it yourself: git push --atomic origin {tag}^{{commit}}:refs/heads/{base} {tag}"
-        ),
+        "error": f"tag {tag} is not pushed ({why}) and HEAD has moved past it; "
+                 f"publish it yourself: {publish}",
     }
 
 
@@ -3060,11 +3977,20 @@ def watch_release_recover(root: Path, push: bool) -> dict[str, Any] | None:
                 f"publish it yourself so later commits on {base} stay unpublished"
             )
             return out
-        remote = _git_c(root, "push", "--atomic", "origin", base, tag)
+        refs_out, protected_note = _release_push_refs(root, base, tag)
+        if base not in refs_out and f"refs/tags/{tag}" in refs:
+            return None  # protected base: the tag is all a release publishes
+        remote = _git_c(root, "push", "--atomic", "origin", *_explicit_refspecs(refs_out, tag))
+        if protected_note:
+            out["note"] = protected_note
+    elif _git_c(root, "for-each-ref", "--contains", head, "refs/remotes/origin").stdout.strip():
+        # Offline: a remote-tracking branch holds the release, so the atomic
+        # push that sent it also sent the tag.
+        return None
     if remote.returncode != 0:
         out["error"] = f"tag {tag} is not pushed: {remote.stderr.strip() or 'git failed'}"
         return out
-    out.update(exit_code=EXIT_OK, pushed=[base, tag])
+    out.update(exit_code=EXIT_OK, pushed=refs_out)
     return out
 
 
@@ -3262,8 +4188,10 @@ def op_release_report(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Res
         )
         return res
     if params.dry_run:
+        refusal = _protected_base_refusal(Path(params.root), data["base"])
         res.notes.append(
-            f"dry-run: would suggest {data['suggested_tag']} on {data['base']}"
+            f"dry-run: a real release would refuse: {refusal}" if refusal
+            else f"dry-run: would suggest {data['suggested_tag']} on {data['base']}"
         )
         return res
     res.need(
@@ -3306,25 +4234,45 @@ def _commit_release(root: Path, tag: str, res: Result) -> tuple[str | None, str]
     started = _release_position(root)
     files = []
     for name in ("CHANGELOG.md", "pyproject.toml"):
+        if (root / name).is_symlink():
+            # git tracks the link, not its target: a fold could not be committed or undone.
+            res.notes.append(f"{name} is a symlink; left alone")
+            continue
         if _git_c(root, "ls-files", "--error-unmatch", "--", name).returncode == 0:
             files.append(root / name)
         elif (root / name).is_file():
             res.notes.append(f"untracked {name} left alone")
+    if (root / "CHANGELOG.md").is_symlink() and _unreleased_has_bullets(root):
+        return ("CHANGELOG.md is a symlink, which a release cannot fold or restore; "
+                "replace it with the file, or fold it by hand"), ""
     before = {path: path.read_bytes() for path in files}
     written: dict[Path, bytes] = {}
     done = False
+    stop_on_term = _raise_on_sigterm()
     try:
         if root / "CHANGELOG.md" in before:
-            _fold_changelog(root, tag)
+            if not _fold_changelog(root, tag) and _unreleased_has_bullets(root):
+                return (f"CHANGELOG.md was not folded for {tag} (no `## [Unreleased]` "
+                        f"heading, or a `## [{tag.lstrip('v')}]` section already exists); "
+                        "move its bullets by hand or pick another --tag"), ""
         if root / "pyproject.toml" in before:
             _bump_pyproject(root, tag)
         written = {path: path.read_bytes() for path in files}
         changed = [path.name for path in files if written[path] != before[path]]
         if _has_python_tests(root):
+            loose = _untracked_outside_plans(root)
+            if loose:
+                res.notes.append(
+                    f"tests ran with {len(loose)} untracked file(s) the release commit "
+                    f"does not include: {', '.join(loose[:8])}"
+                )
             try:
                 ok, log = run_tests(root)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 ok, log = False, str(exc)
+            if not ok and log.startswith("pytest exit 5"):
+                ok = True  # pytest collected nothing: there are no tests to fail
+                res.notes.append("pytest collected no tests; release tests skipped")
             if not ok:
                 res.notes.append(log[-2000:])
                 first = log.splitlines()[0] if log else "no output"
@@ -3345,22 +4293,62 @@ def _commit_release(root: Path, tag: str, res: Result) -> tuple[str | None, str]
         done = True
         return None, _git_out(root, "rev-parse", "HEAD")
     finally:
+        stop_on_term()
         if not done:
-            _restore_release_files(root, before, written)
+            for name in _restore_release_files(root, before, written):
+                res.notes.append(f"{name} changed during the release and was left as it is; "
+                                 "check it before the next release")
+
+
+def _raise_on_sigterm():
+    """Turn SIGTERM into SystemExit so a release's ``finally`` restores its files.
+
+    Returns the function that puts the previous handler back. Off the main
+    thread (where handlers cannot be set) it does nothing.
+    """
+    import signal
+    import threading
+
+    if threading.current_thread() is not threading.main_thread():
+        return lambda: None
+
+    def stop(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    try:
+        previous = signal.signal(signal.SIGTERM, stop)
+    except (ValueError, OSError):
+        return lambda: None
+    return lambda: signal.signal(signal.SIGTERM, previous)
+
+
+def _untracked_outside_plans(root: Path) -> list[str]:
+    out = _git_c(root, "ls-files", "--others", "--exclude-standard").stdout.splitlines()
+    skip = (plan_store.PLANS_DIRNAME + "/", "var/")
+    return [p for p in out if p and not p.startswith(skip)]
 
 
 def _restore_release_files(
     root: Path, before: dict[Path, bytes], written: dict[Path, bytes],
-) -> None:
-    """Undo this release's edits only: skip files someone else has since changed."""
+) -> list[str]:
+    """Undo this release's edits only: skip files someone else has since changed.
+
+    Returns the names left as they are because they changed after the release
+    wrote them (by a test, or by hand), so the caller can say so.
+    """
+    left: list[str] = []
     for path, content in before.items():
         now = path.read_bytes() if path.is_file() else None
-        if now == content or (path in written and now != written[path]):
+        if now == content:
+            continue
+        if path in written and now != written[path]:
+            left.append(path.name)
             continue
         if _git_c(root, "diff", "--quiet", "HEAD", "--", path.name).returncode == 0:
             continue  # already committed by someone else
         _git_c(root, "reset", "-q", "--", path.name)
         path.write_bytes(content)
+    return left
 
 
 @_op("release.ship", mutates=True, requires=NEEDS_OPERATOR)
@@ -3376,6 +4364,18 @@ def op_release_ship(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Resul
         return res
     data = _release_report_data(params)
     res.data.update(data)
+    refusal = _protected_base_refusal(Path(params.root), data["base"])
+    if refusal:
+        res.exit_code = EXIT_ERROR
+        res.error = refusal
+        return res
+    if params.yes and not _is_local_branch(Path(params.root), data["base"]):
+        res.exit_code = EXIT_ERROR
+        res.error = (
+            f"release base {data['base']} is not a local branch: a release commit needs "
+            "one; check out the branch to release and pass --base <branch>"
+        )
+        return res
     finished = data["finished_off_base"]
     if finished and not params.force_omit_finished:
         res.exit_code = EXIT_NEEDS_OPERATOR
@@ -3439,13 +4439,16 @@ def op_release_ship(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Resul
             raise CliError(
                 f"tag {tag} is not the tip of {base}; pushing would publish other commits"
             )
+        refs_out, protected_note = _release_push_refs(root, base, tag)
         pushed = subprocess.run(
-            ["git", "-C", str(root), "push", "--atomic", "origin", base, tag],
+            ["git", "-C", str(root), "push", "--atomic", "origin", *_explicit_refspecs(refs_out, tag)],
             capture_output=True, text=True, check=False,
         )
         if pushed.returncode != 0:
             raise CliError(pushed.stderr.strip() or "git push failed")
-        res.data["pushed"] = [base, tag]
+        res.data["pushed"] = refs_out
+        if protected_note:
+            res.notes.append(protected_note)
     if not params.yes and not params.push:
         res.exit_code = EXIT_NEEDS_OPERATOR
         res.need("ship", NEEDS_OPERATOR, "pass --yes to tag or --push to publish")

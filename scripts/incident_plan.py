@@ -248,6 +248,84 @@ def file_incident(
         return None
 
 
+RUN_REPORT_PREFIX = "work-incomplete"
+
+
+def _run_report_body(slug: str, plan_rel: str, report: str, traces: str) -> str:
+    return f"""# Plan: Finish the steps `anchor work` could not complete in {plan_rel}
+
+- **Priority:** P2
+- **Slug:** {slug}
+- **Preferred models:** mid, coding-agent
+- **Assignee:** ai
+- **Depends on:** none
+
+## Goal
+Every step of `{plan_rel}` passes its own check, or its plan is changed so it can.
+
+## Context read
+Filed by `anchor work` after its retries and time budget ran out with steps still
+failing. The work so far is committed on the plan's feature branch and the plan
+was parked for review with the same report. Read the failing step's check output
+below: the fault may be in the work, in the step's `Verify by`, or in the
+environment the check runs in.
+
+## Working plan
+- **rel:** `{plan_rel}`
+- **filed at:** {_utcnow()}
+
+{report}
+## Backtrace
+{_fence(traces or "(no Python traceback in the run's output)")}
+
+## Steps
+| # | Task | Touches | Verify by | Route to |
+|---|------|---------|-----------|----------|
+| 1 | Reproduce the failing step's check in the worktree | `{plan_rel}` | the same check fails the same way | mid |
+| 2 | Fix the work, the check or the environment | `{plan_rel}` | the step's check passes | mid |
+
+## Done when
+- Every step listed as not done above passes its check, or the plan says why not.
+"""
+
+
+def file_run_report(
+    plans_root: Path,
+    *,
+    plan_rel: str,
+    report: str,
+    traces: str = "",
+    env: dict[str, str] | None = None,
+) -> dict[str, str] | None:
+    """Write or append the ``work-incomplete-<slug>`` bug for a run that spent its
+    budget. Returns ``{rel, path, slug}`` or None. Never raises."""
+    env = os.environ if env is None else env
+    if env.get(ENV_DISABLE, "") not in ("", "0"):
+        return None
+    try:
+        src = source_slug(plan_rel) or "unknown"
+        slug = kebab(f"{RUN_REPORT_PREFIX}-{src}")
+        hits = plan_store.find_slug(plans_root, slug, dated=False)
+        if hits and hits[0].lane in _APPEND_LANES:
+            ref = hits[0]
+            body = ref.path.read_text(encoding="utf-8", errors="replace")
+            n = len(re.findall(r"^## Run \d+ —", body, flags=re.M)) + 2
+            block = (f"\n\n## Run {n} — {_utcnow()}\n\n- **Working plan:** `{plan_rel}`\n\n"
+                     + report.replace("## Run report", "### Run report", 1)
+                     + f"\n### Backtrace\n{_fence(traces or '(none)')}\n")
+            with ref.path.open("a", encoding="utf-8") as fh:
+                fh.write(block)
+            return {"rel": ref.rel, "path": str(ref.path), "slug": ref.slug}
+        if hits:
+            slug = kebab(f"{slug}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}")
+        ref = plan_store.create(
+            plans_root, "bugs", slug, _run_report_body(slug, plan_rel, report, traces), local=True,
+        )
+        return {"rel": ref.rel, "path": str(ref.path), "slug": ref.slug}
+    except Exception:  # noqa: BLE001 — never mask the run's own outcome
+        return None
+
+
 def attach_to_result(
     res: Any,
     root: Path | str | None,

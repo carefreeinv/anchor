@@ -359,14 +359,17 @@ def test_sampling_quirk_merged_but_temperature_wins(mock_post):
 
 
 @patch("anchor_client.requests.post")
-def test_max_context_caps_completion_tokens(mock_post):
+def test_max_context_caps_prompt_plus_completion_tokens(mock_post):
+    from anchor_client import messages_tokens
+
     mock_post.return_value = make_response()
     ep = Endpoint(name="n", tier="swarm", base_url="http://x/v1", model="m",
                   quirks={"max_context": 8192})
+    msgs = [{"role": "user", "content": "hi"}]
 
-    ep.chat([{"role": "user", "content": "hi"}], max_tokens=16384)
+    ep.chat(msgs, max_tokens=16384)
 
-    assert mock_post.call_args.kwargs["json"]["max_tokens"] == 8192
+    assert mock_post.call_args.kwargs["json"]["max_tokens"] == 8192 - messages_tokens(msgs)
 
 
 def test_resolve_doctrine_path_prefers_given_then_dot_anchor(tmp_path):
@@ -409,7 +412,7 @@ def test_endpoint_chat_uses_quirks_timeout_when_caller_omits(monkeypatch):
         def json(self):
             return {"choices": [{"message": {"content": "ok"}}]}
 
-    def fake_post(url, *, json, headers, timeout):
+    def fake_post(url, *, json, headers, timeout, **_kw):
         captured["timeout"] = timeout
         return FakeResp()
 
@@ -440,7 +443,7 @@ def test_endpoint_chat_default_timeout_is_600(monkeypatch):
         def json(self):
             return {"choices": [{"message": {"content": "ok"}}]}
 
-    def fake_post(url, *, json, headers, timeout):
+    def fake_post(url, *, json, headers, timeout, **_kw):
         captured["timeout"] = timeout
         return FakeResp()
 
@@ -496,7 +499,7 @@ def test_endpoint_sends_reasoning_effort_quirk(monkeypatch):
         def json(self):
             return {"choices": [{"message": {"content": "ok\n## Result\nx\n## How to verify\ny"}}]}
 
-    def fake_post(url, *, json, headers, timeout):
+    def fake_post(url, *, json, headers, timeout, **_kw):
         captured["json"] = json
         return FakeResp()
 
@@ -525,7 +528,7 @@ def test_endpoint_overlay_effort_fills_chat_when_quirk_absent(monkeypatch):
         def json(self):
             return {"choices": [{"message": {"content": "ok"}}]}
 
-    def fake_post(url, *, json, headers, timeout):
+    def fake_post(url, *, json, headers, timeout, **_kw):
         captured["json"] = json
         return FakeResp()
 
@@ -1087,3 +1090,36 @@ def test_build_is_not_preferred_while_the_registry_has_a_nim_row(tmp_path, monke
     monkeypatch.setattr(Fleet, "_nvidia_build_fallback", boom)
     fleet = priority_fleet(tmp_path, monkeypatch, "MODEL_PRIORITY_LOW=nim\n")
     assert fleet.pick("executor", "low").name == "exec-nim"
+
+
+@patch("anchor_client.time.sleep", lambda s: None)
+@patch("anchor_client.requests.post")
+def test_a_read_timeout_is_not_retried_on_the_same_endpoint(mock_post):
+    import anchor_client as ac
+    import requests
+
+    mock_post.side_effect = requests.exceptions.ReadTimeout("read timed out")
+    with pytest.raises(requests.exceptions.ReadTimeout):
+        ac._post_with_retry("http://x/v1/chat/completions", json={}, headers={}, timeout=5)
+    assert mock_post.call_count == 1
+
+
+@patch("anchor_client.time.sleep", lambda s: None)
+@patch("anchor_client.requests.post")
+def test_a_connection_error_is_still_retried(mock_post):
+    import anchor_client as ac
+    import requests
+
+    mock_post.side_effect = requests.exceptions.ConnectionError("refused")
+    with pytest.raises(requests.exceptions.ConnectionError):
+        ac._post_with_retry("http://x/v1/chat/completions", json={}, headers={}, timeout=5)
+    assert mock_post.call_count == ac.MAX_RETRIES + 1
+
+
+def test_build_models_are_rated_by_id_and_unknown_ids_are_small_and_unrated():
+    import nvidia_build_probe as nbp
+
+    assert nbp.build_model_tier("nvidia/nemotron-3.5-lightning-30b-a3b") == ("swarm", True)
+    assert nbp.build_model_tier("nvidia/nemotron-3.5-super-vl-120b-a12b") == ("swarm", True)
+    assert nbp.build_model_tier("nvidia/some-future-model") == ("swarm", False)
+    assert nbp.build_model_tier(nbp.DEFAULT_BUILD_MODEL)[1] is True

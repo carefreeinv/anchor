@@ -63,8 +63,9 @@ NON_EXECUTABLE_LANES = frozenset({"drafts", "completed", "ambiguous", "blocked",
 # Back-compat alias used by assert helpers
 BLOCKED_LANES = NON_EXECUTABLE_LANES
 VALUE_RANK = {"high": 0, "medium": 1, "low": 2}
-PRIORITY_RANK = {"P1": 0, "P2": 1, "P3": 2}
 DEFAULT_PRIORITY = "P2"
+MIN_PRIORITY, MAX_PRIORITY = 1, 100
+_PRIORITY_VALUE_RE = re.compile(r"^[Pp]?(\d+)[.,;:)]*$")
 FIT_TIERS = ("small", "mid", "reasoner", "frontier")
 FIT_RANK = {t: i for i, t in enumerate(FIT_TIERS)}
 
@@ -255,20 +256,35 @@ def parse_value(text: str) -> str:
     return v if v in VALUE_RANK else "medium"
 
 
-def parse_priority(text: str) -> str:
-    """Parse the ``Priority:`` header → ``P1|P2|P3``; tolerant, default ``P2``.
+def parse_priority(text: str, *, source: str | None = None) -> str:
+    """Parse the ``Priority:`` header → ``P1`` … ``P100``; default ``P2``.
 
-    Accepts ``P1``/``p1``/``1`` and trailing junk (``P1.``, ``P2 — note``).
-    Anything unrecognized falls back to the default priority.
+    Accepts ``P16``/``p16``/``16`` and trailing punctuation (``P1.``), and ignores
+    a note after the value (``P2 — note``). The whole number is read: ``P16`` is
+    never ``P1``. A value outside ``P1``–``P100`` (``P0``, ``P101``, ``P2.5``,
+    ``banana``) gets the default and a warning on stderr naming *source*, so a
+    mistyped priority is visible rather than silently read as another one.
     """
     m = PRIORITY_RE.search(text)
     if not m:
         return DEFAULT_PRIORITY
-    raw = m.group(1).strip().strip("`").upper()
-    m2 = re.match(r"P?([123])", raw)
-    if m2:
-        return f"P{m2.group(1)}"
+    raw = m.group(1).strip().strip("`")
+    m2 = _PRIORITY_VALUE_RE.match(raw)
+    if m2 and MIN_PRIORITY <= int(m2.group(1)) <= MAX_PRIORITY:
+        return f"P{int(m2.group(1))}"
+    where = f"{source}: " if source else ""
+    print(
+        f"plan_select: {where}Priority {raw!r} is not P{MIN_PRIORITY}–P{MAX_PRIORITY}; "
+        f"using {DEFAULT_PRIORITY}",
+        file=sys.stderr,
+    )
     return DEFAULT_PRIORITY
+
+
+def priority_rank(priority: str) -> int:
+    """Sort key for a parsed priority: ``P1`` first, ``P100`` last."""
+    m = _PRIORITY_VALUE_RE.match(priority or "")
+    return int(m.group(1)) if m else int(DEFAULT_PRIORITY[1:])
 
 
 def parse_preferred(text: str) -> str | None:
@@ -321,7 +337,11 @@ def _depends_token(raw: str) -> str:
 
 
 def parse_depends_on(text: str) -> list[str]:
-    """Parse Depends on header and optional ## Depends on detail bullets → slugs."""
+    """Parse Depends on header and optional ## Depends on detail bullets → slugs.
+
+    A header that resolves to no slugs (``none``) wins over the detail section;
+    with no header at all, the detail bullets are the source.
+    """
     slugs: list[str] = []
     seen: set[str] = set()
 
@@ -348,6 +368,10 @@ def parse_depends_on(text: str) -> list[str]:
     if m:
         for part in m.group(1).split(","):
             _add(part)
+        if not slugs:
+            # An explicit `none`-class header is authoritative: the detail
+            # section then only documents coordination, never blockers.
+            return slugs
 
     sec = DEPENDS_SECTION_RE.search(text)
     if sec:
@@ -881,7 +905,7 @@ def _record_from_ref(
         lane=ref.lane,
         slug=ref.slug,
         value=parse_value(text),
-        priority=parse_priority(text),
+        priority=parse_priority(text, source=ref.rel),
         preferred=preferred,
         title=parse_title(text, ref.name),
         fit=classify_fit(worker, preferred),
@@ -922,7 +946,7 @@ def plan_sort_key(r: PlanRecord, release_bias: dict[str, float] | None = None) -
     relative order is unchanged.
     """
     lane_i = 0 if r.lane == "bugs" else 1
-    pri_i = PRIORITY_RANK.get(r.priority, PRIORITY_RANK[DEFAULT_PRIORITY])
+    pri_i = priority_rank(r.priority)
     val_i = VALUE_RANK.get(r.value, VALUE_RANK["medium"])
     bias = NEUTRAL_RELEASE_BIAS
     if release_bias and r.release and r.release in release_bias:
@@ -1134,7 +1158,7 @@ def resolve_target(
                 lane="features",
                 slug=plan_slug(resolved),
                 value=parse_value(text),
-                priority=parse_priority(text),
+                priority=parse_priority(text, source=str(resolved)),
                 preferred=parse_preferred(text),
                 title=parse_title(text, resolved.name),
                 assignee=parse_assignee(text),
@@ -1224,8 +1248,12 @@ def select_one(
 
     # Ready lanes only — bare pick never resumes/reclaims in-progress. Resuming
     # your own work is an explicit named claim (resolve_target enforces the lease).
+    dupes = plan_store.duplicate_slugs(plans_root)
     for rec in inventory_ready(plans_root, worker):
         if rec.rel in skip:
+            continue
+        # A slug in two lanes is for a person to settle, never a pick.
+        if rec.slug.lower() in dupes:
             continue
         # Assigned to a named person → never a bare pick, regardless of fit.
         # (A named target still returns the record so callers can refuse loudly.)

@@ -3,12 +3,16 @@ sidebar_position: 5
 sidebar_label: Generic Chat
 ---
 
-<!-- synced-from: platforms/chat/CHAT.md @ bc167deaf945c3d04f5042936b50c75dd235b093 -->
+<!-- synced-from: platforms/chat/CHAT.md @ 0ab2187bb45a1270004a9ea1f471e62d51694b98 -->
 
 # Generic Chat
 
 Install: paste `platforms/chat/CHAT.md`'s session preamble into custom instructions
 (if the product supports them) or as the first message of a session.
+
+## Commits are your call
+
+Agents never commit unasked. Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, changes stay **uncommitted** until you ask. A green `/commit-prep` is not permission, and free-form (vibe-coding) sessions get no commits and no commit offers.
 
 ## ChatGPT / GPT-5.6 (reviewed 2026-07-08)
 

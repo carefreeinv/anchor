@@ -23,6 +23,8 @@ whichever branch the lane move exists on, including an integration branch. All
 three rearrange `.plans/`, so licensing only `/review` left the other two with no
 legal way to commit their own bookkeeping.
 
+**Never commit unasked.** Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, leave changes **uncommitted** unless the user asks for a commit. A green `/commit-prep`, passing tests or a finished request is **not** permission. In free-form (vibe-coding) sessions let the user experiment: no commits, and no offer to commit after each change.
+
 **Plans-only commits take the light path.** A commit whose paths are *entirely*
 under `.plans/` — a lane move, review notes, a `## Handoff` line — states what
 moved and why, then commits. No CHANGELOG, no blog, no test run: a lane move
@@ -54,7 +56,9 @@ additional prep. The plans-only commit that follows still takes the light path.
 **Never merge on your own initiative** — a `/work` session may land a feature branch on **`dev` only**
 when the operator answers its culmination question in-session *and* the
 scoped-merge gate passes; unattended runs never ask and never merge, and `main` is
-reached solely through `/review`'s promotion survey.
+reached solely through `/review`'s promotion survey (on a protected mainline: push
+integration and open a pull request, never a local merge; lane moves then commit on
+integration).
 Optional push of that feature branch only. Do not skip prep for “small” changes outside `.plans/`.
 See `.claude/commands/commit-prep.md` / Grok `commit-prep` / chat in `CHAT.md`.
 

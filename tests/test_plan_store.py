@@ -467,3 +467,34 @@ def test_leak_detector_catches_a_leak(tmp_path: Path, monkeypatch):
     hits = layout_leaks("scripts/bad.py")
     assert len(hits) == 3  # glob call, its "*.md", and ".local.md"
     assert all(re.search(r"bad\.py:4:", h) for h in hits)
+
+
+def test_duplicate_slugs_spans_lanes_only(tmp_path):
+    plans = tmp_path / ".plans"
+    for rel in (
+        "features/foo.local.md", "review-needed/foo.md",
+        "bugs/bar.md", "bugs/bar.local.md",
+        "features/old.md", "completed/2026-01-01-old.md",
+    ):
+        (plans / rel).parent.mkdir(parents=True, exist_ok=True)
+        (plans / rel).write_text("# Plan\n", encoding="utf-8")
+    assert list(plan_store.duplicate_slugs(plans)) == ["foo"]
+    assert plan_store.duplicate_notes(plans) == [
+        "foo in features/ and review-needed/: keep one"
+    ]
+
+
+def test_create_refuses_a_slug_held_in_another_lane(plans):
+    _write(plans, "bugs", "shared-slug")
+    with pytest.raises(FileExistsError) as exc:
+        plan_store.create(plans, "drafts", "shared-slug", "# Plan: x\n")
+    assert "bugs/" in str(exc.value)
+    assert not plan_store.lookup(plans, "drafts", "shared-slug")
+
+
+def test_create_refuses_a_slug_in_completed_but_not_its_dated_history(plans):
+    _write(plans, "completed", "done-slug")
+    with pytest.raises(FileExistsError, match="completed/"):
+        plan_store.create(plans, "drafts", "done-slug", "# Plan: x\n")
+    _write(plans, "completed", "2026-01-02-old-slug")
+    assert plan_store.create(plans, "drafts", "old-slug", "# Plan: x\n").lane == "drafts"

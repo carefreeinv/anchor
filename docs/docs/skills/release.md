@@ -41,6 +41,7 @@ merge; `/release` is not a third route onto an integration branch.
 
 ```text
 resolve base (dev → develop → main/master)
+  → refuse a protected base or checked-out branch (before anything is written)
   → unmerged-work report (scripts/pending_merges.py), classified by plan lane
   → stop-and-confirm (hard, if anything sits in completed/ or review-needed/)
   → plan-diff review of what is already on the base → PASS / PASS WITH NOTES / HOLD
@@ -69,6 +70,10 @@ than rubber-stamping everything PASS.
 - **`/release` never merges.** It tags what is already on the release base;
   branches reach `dev` through `/review` Approve or a `/work` scoped merge,
   and `main` only through `/review`'s promotion survey.
+- **Never releases on a protected base** — no version commit, tag or push there,
+  nor on a protected branch that happens to be checked out (the release commit
+  lands on the checked-out branch); release from the integration branch and land
+  it through a pull request.
 - **The unmerged-work confirmation is not optional** when anything sits in
   `completed/` or `review-needed/` — no silently shipping past finished work.
 - **Plan–diff review is not optional** — `--skip-review` is explicit-only

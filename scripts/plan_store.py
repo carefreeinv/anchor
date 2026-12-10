@@ -254,7 +254,7 @@ def looks_like_plans_tree(plans_dir: Path) -> bool:
     return (plans_dir / "README.md").is_file()
 
 
-def _plans_tree_has_plan_files(plans_dir: Path) -> bool:
+def plans_tree_has_plan_files(plans_dir: Path) -> bool:
     """True when a lane holds a plan markdown file (not only gitkeeps / README)."""
     try:
         entries = list(plans_dir.iterdir())
@@ -297,6 +297,20 @@ def _git_primary_checkout(start: Path) -> Path | None:
     return common.parent
 
 
+def linked_worktree_primary_with_plans(checkout: Path) -> Path | None:
+    """Primary checkout of linked git worktree *checkout*, when its ``.plans/`` holds plans.
+
+    *checkout* is a worktree root (``git rev-parse --show-toplevel``). None when it
+    is the primary itself, not in git, or the primary's plans tree has no plan files.
+    """
+    primary = _git_primary_checkout(checkout)
+    if primary is None or not _is_linked_worktree_of(checkout, primary):
+        return None
+    if not plans_tree_has_plan_files(primary / PLANS_DIRNAME):
+        return None
+    return primary
+
+
 def _is_linked_worktree_of(candidate: Path, primary: Path) -> bool:
     """True when *candidate* is a linked worktree of *primary* (same git dir)."""
     try:
@@ -328,13 +342,13 @@ def discover_project_root(start: Path) -> Path | None:
         plans = candidate / PLANS_DIRNAME
         if not looks_like_plans_tree(plans):
             continue
-        if _plans_tree_has_plan_files(plans):
+        if plans_tree_has_plan_files(plans):
             return candidate
         primary = _git_primary_checkout(candidate)
         if (
             primary is not None
             and _is_linked_worktree_of(candidate, primary)
-            and _plans_tree_has_plan_files(primary / PLANS_DIRNAME)
+            and plans_tree_has_plan_files(primary / PLANS_DIRNAME)
         ):
             if nearest_skeleton is None:
                 nearest_skeleton = candidate
@@ -343,7 +357,7 @@ def discover_project_root(start: Path) -> Path | None:
     extra = _git_primary_checkout(cur)
     if extra is not None:
         plans = extra / PLANS_DIRNAME
-        if _plans_tree_has_plan_files(plans):
+        if plans_tree_has_plan_files(plans):
             return extra
     return nearest_skeleton
 
@@ -509,6 +523,32 @@ def git_pathspecs(lane: str, slug: str) -> tuple[str, ...]:
     return tuple(f"{PLANS_DIRNAME}/{p}" for p in _layout.git_pathspecs(lane, slug))
 
 
+def duplicate_slugs(plans_root: Path) -> dict[str, list[PlanRef]]:
+    """Slugs (lower-cased) with a plan in more than one lane, with every copy.
+
+    Dated completion names (``YYYY-MM-DD-<slug>``) are history, not duplicates.
+    """
+    by_slug: dict[str, list[PlanRef]] = {}
+    for ref in list_all(plans_root):
+        by_slug.setdefault(ref.slug.lower(), []).append(ref)
+    return {
+        slug: refs
+        for slug, refs in sorted(by_slug.items())
+        if len({r.lane for r in refs}) > 1
+    }
+
+
+def duplicate_message(refs: list[PlanRef]) -> str:
+    """One line naming the lanes that hold the same slug."""
+    lanes = list(dict.fromkeys(f"{r.lane}/" for r in refs))
+    where = ", ".join(lanes[:-1]) + f" and {lanes[-1]}"
+    return f"{refs[0].slug} in {where}: keep one"
+
+
+def duplicate_notes(plans_root: Path) -> list[str]:
+    return [duplicate_message(refs) for refs in duplicate_slugs(plans_root).values()]
+
+
 # --- content -----------------------------------------------------------------
 
 
@@ -547,9 +587,15 @@ def release_file(plans_root: Path, slug: str) -> Path:
 
 
 def create(plans_root: Path, lane: str, slug: str, text: str, *, local: bool = False) -> PlanRef:
-    """Write a new plan. Refuses when that slug already has a plan in ``lane``."""
-    if lookup(plans_root, lane, slug):
-        raise FileExistsError(f"a plan named {slug!r} already exists in {lane}/")
+    """Write a new plan. Refuses when that slug already has a plan in any lane.
+
+    ``completed/`` counts too (only dated ``YYYY-MM-DD-<slug>`` history does not),
+    because a second copy is exactly what ``duplicate_slugs`` reports.
+    """
+    taken = find_slug(plans_root, slug, dated=False)
+    if taken:
+        where = ", ".join(dict.fromkeys(f"{r.lane}/" for r in taken))
+        raise FileExistsError(f"a plan named {slug!r} already exists in {where}")
     names = _layout.names_for(slug)
     ref = _ref(plans_root, lane, names[1] if local else names[0])
     ref.path.parent.mkdir(parents=True, exist_ok=True)

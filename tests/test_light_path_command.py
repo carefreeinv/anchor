@@ -30,7 +30,7 @@ LIGHT_PATH_DOCS = (
 )
 
 # The commit line inside a fenced block: `git commit ...` mentioning .plans/
-COMMIT_LINE = re.compile(r"^git commit .*\.plans/.*$", re.MULTILINE)
+COMMIT_LINE = re.compile(r"^git (?:add|commit) .*\.plans/.*$", re.MULTILINE)
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
@@ -53,6 +53,7 @@ def _fill_placeholders(command: str) -> list[str]:
     import shlex
 
     concrete = (command
+                .replace("<from>", "review-needed")
                 .replace("<slug>", "my-plan")
                 .replace("<lane>", "completed")
                 .replace("<choice>", "Approve")
@@ -90,7 +91,7 @@ def test_shipped_light_path_command_actually_commits(plans_repo: Path, rel: str)
     before = _git(plans_repo, "rev-parse", "HEAD").stdout.strip()
     for command in _shipped_commit_commands(rel):
         argv = _fill_placeholders(command)
-        assert argv[:2] == ["git", "commit"]
+        assert argv[0] == "git" and argv[1] in ("add", "commit")
         result = _git(plans_repo, *argv[1:])
         assert result.returncode == 0, (
             f"{rel} ships a command that fails:\n  {command}\n"
@@ -121,6 +122,9 @@ def test_shipped_command_leaves_unrelated_staged_work_alone(plans_repo: Path, re
     _git(plans_repo, "mv", str(src.relative_to(plans_repo)),
          str(dst.relative_to(plans_repo)))
 
+    stranger = plans_repo / ".plans/review-needed/someone-elses.md"
+    stranger.parent.mkdir(parents=True, exist_ok=True)
+    stranger.write_text("# not mine\n", encoding="utf-8")
     (plans_repo / "app.py").write_text("import os\n", encoding="utf-8")
     _git(plans_repo, "add", "app.py")
 
@@ -133,3 +137,4 @@ def test_shipped_command_leaves_unrelated_staged_work_alone(plans_repo: Path, re
         f"plans-only commit — the `-- .plans/` pathspec is missing or misplaced."
     )
     assert "app.py" in _git(plans_repo, "diff", "--cached", "--name-only").stdout
+    assert "someone-elses" not in committed

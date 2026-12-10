@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "anchor-cli"
-version = "0.5.0"
+version = "0.6.0"
 description = "Scaffold a project with Anchor doctrine — structured prompting/orchestration for less-powerful models"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -31,6 +31,7 @@ py-modules = [
     "anchor_cli",
     "anchor_ops",
     "anchor_client",
+    "branch_protection",
     "commit_prep",
     "fit_device",
     "fleet_watch",
@@ -50,7 +51,9 @@ py-modules = [
     "plan_watch",
     "release_progress",
     "scope_gate",
+    "step_ledger",
     "work_once",
+    "work_report",
     "worktree_for_agent",
     "write_aider_env",
 ]

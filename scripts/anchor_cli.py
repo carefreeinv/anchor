@@ -11,6 +11,7 @@ import argparse
 import getpass
 import json
 import os
+import shlex
 import sys
 import threading
 import traceback as traceback_mod
@@ -35,6 +36,7 @@ from anchor_ops import (
     DraftCreateParams,
     DraftListParams,
     DraftPromoteParams,
+    ExecutorCheck,
     FleetWatchParams,
     Mode,
     ModelsListParams,
@@ -179,6 +181,13 @@ def _render_text(res: Result, out: TextIO) -> None:
     for key, value in res.data.items():
         if key in skip:
             continue
+        if key == "next" and isinstance(value, dict):
+            # `anchor work --next`: the one plan a bare run would claim.
+            line = value.get("command") or "nothing a bare run would claim"
+            if value.get("cannot_delegate"):
+                line += f" (cannot delegate: {value['cannot_delegate']})"
+            print(f"next: {line}", file=out)
+            continue
         if isinstance(value, list):
             print(f"{key}:", file=out)
             for item in value:
@@ -250,6 +259,49 @@ def _chat_bounded(ep, msgs, *, wall: float, **kw) -> str:
 
 # Reasoning effort asked of the fleet for judgment steps (per-effort priority lists).
 JUDGMENT_EFFORT = {"critic": "high", "planner": "high"}
+
+
+def executor_blocker(
+    *,
+    registry: str | None,
+    endpoint: str | None,
+    effort: str | None,
+    overlay_root: str | Path | None,
+) -> ExecutorCheck:
+    """What ``anchor work --run`` can reach right now, checked before any claim.
+
+    Loads the fleet as ``orchestrate.py`` does and asks for healthy executors
+    (connect probes of a few seconds each, NVIDIA Build fallback included). No
+    executor → ``blocker`` says why; else ``fit_tier`` is the best of them, so a
+    fleet of small models is never handed a mid plan.
+    """
+    try:
+        import anchor_client
+    except ImportError as exc:
+        return ExecutorCheck(blocker=f"running a model needs the {exc.name!r} package")
+    from plan_select import FIT_RANK, REGISTRY_TIER_TO_FIT
+
+    reg = Path(registry) if registry else anchor_client.DEFAULT_REGISTRY
+    if not reg.is_file():
+        return ExecutorCheck(blocker=f"no endpoint registry at {reg}")
+    bound = Path(overlay_root) if overlay_root is not None else (
+        plan_store.discover_project_root(Path.cwd()) or Path.cwd())
+    try:
+        fleet = anchor_client.Fleet(reg, overlay_root=bound)
+    except Exception as exc:
+        return ExecutorCheck(blocker=f"cannot load {reg}: {exc}")
+    if endpoint:
+        try:
+            fleet.lookup(endpoint)
+        except LookupError:
+            return ExecutorCheck(blocker=f"no endpoint named {endpoint!r} in {reg}")
+    found = fleet.executor_candidates(effort)
+    if not found:
+        return ExecutorCheck(
+            blocker=f"no reachable executor endpoint in {reg}, and no NVIDIA Build fallback")
+    tiers = [REGISTRY_TIER_TO_FIT.get(ep.tier) for ep in found]
+    best = max((t for t in tiers if t), key=FIT_RANK.__getitem__, default=None)
+    return ExecutorCheck(fit_tier=best)
 
 
 def delegate(
@@ -326,6 +378,9 @@ def delegate(
             text = ep.chat(msgs, thinking=thinking, max_tokens=8192)
     except NotDelegated:
         raise
+    except anchor_client.RequestOverBudget as exc:
+        # Never sent: the prompt is too big for this endpoint, not a model failure.
+        raise NotDelegated(str(exc)) from exc
     except Exception as exc:
         empty = isinstance(exc, anchor_client.EmptyAssistantText)
         raise NotDelegated(f"{ep.name}: {exc}", empty=empty) from exc
@@ -377,6 +432,9 @@ def build_parser() -> argparse.ArgumentParser:
     _common(p)
     p.add_argument("slug", nargs="?", help="claim this plan (default: highest-priority fit)")
     p.add_argument("--list", action="store_true", help="ready plans with your fit; claim nothing")
+    p.add_argument("--next", action="store_true", dest="preview_next",
+                   help="the plan a bare `anchor work` with these flags would claim, and the "
+                        "command; claims nothing (probes the fleet like a run)")
     p.add_argument("--agent-id", help="lease identity (default: anchor-$USER)")
     p.add_argument("--tier", help="your fit tier: small|mid|reasoner|frontier")
     p.add_argument("--model", help="your model name, for Preferred-models matching")
@@ -400,6 +458,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-resume", action="store_true",
                    help="do not retry orchestrate after FORMAT/NOOP or remote "
                         "give-up (also ANCHOR_WORK_RESUME=0)")
+    p.add_argument("--fresh-steps", action="store_true",
+                   help="with --run, forget the steps an earlier run recorded at this "
+                        "commit and give every step and endpoint fresh attempts")
     p.add_argument("--heartbeat", metavar="SLUG", help="extend your lease on SLUG")
     p.add_argument("--finish", metavar="SLUG", help="your in-progress SLUG → review-needed/")
     p.add_argument("--return", dest="return_ready", metavar="SLUG",
@@ -527,7 +588,9 @@ def build_parser() -> argparse.ArgumentParser:
                    "terminal without --json)")
     p.add_argument("--endpoint", help="registry endpoint for work/critic")
     p.add_argument("--registry", help="endpoints.yaml (default: scripts/endpoints.yaml)")
-    p.add_argument("--agent-id", help="lease identity (default: anchor-$USER)")
+    p.add_argument("--agent-id",
+                   help="lease identity (default: anchor-$USER, or anchor-$USER-N "
+                   "while another watcher runs as it)")
     p.add_argument("--land", action="store_true",
                    help="FF-merge critic ACCEPT to local integration")
     p.add_argument("--promote", action="store_true",
@@ -553,6 +616,8 @@ def _cli_action(args: argparse.Namespace) -> str:
     if verb == "work":
         if getattr(args, "list", False):
             return "list"
+        if getattr(args, "preview_next", False):
+            return "next"
         if getattr(args, "heartbeat", None):
             return "heartbeat"
         if getattr(args, "finish", None):
@@ -642,6 +707,15 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
                       endpoint=args.endpoint, registry=args.registry)
         if args.list:
             return run("work.list", WorkListParams(root=args.root, **worker), answers, ctx)
+        if args.preview_next:
+            if args.slug:
+                raise CliError(
+                    f"--next previews the bare pick and takes no plan; for a named plan "
+                    f"run `anchor work {shlex.quote(args.slug)}`"
+                )
+            return run("work.next", WorkListParams(
+                root=args.root, no_fit_check=args.no_fit_check, run=not args.no_run,
+                agent_id=args.agent_id, **worker), answers, ctx)
         if args.heartbeat:
             return run("work.heartbeat", WorkSlugParams(root=args.root, slug=args.heartbeat), answers, ctx)
         if args.finish:
@@ -652,7 +726,8 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
             root=args.root, slug=args.slug, no_fit_check=args.no_fit_check,
             run=not args.no_run, no_finish=args.no_finish,
             no_commit=getattr(args, "no_commit", False),
-            no_resume=getattr(args, "no_resume", False), **worker,
+            no_resume=getattr(args, "no_resume", False),
+            fresh_steps=getattr(args, "fresh_steps", False), **worker,
         ), answers, ctx)
     if verb == "models":
         if args.list or args.action == "list" or not args.alias:
@@ -793,10 +868,13 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
     if args.promote:
         return run("draft.promote", DraftPromoteParams(root=args.root, slug=args.promote, to=args.to), answers, ctx)
     words = _brief_after_delegate(args, tuple(getattr(args, "words", ()) or ()))
-    if args.list or (not words and not getattr(args, "slug", None)):
+    # With no brief, --title (else --goal) names the draft: the skeleton form
+    # `anchor draft --no-delegate --title … --goal …` creates, it does not list.
+    named = args.title or args.goal
+    if args.list or (not words and not named and not getattr(args, "slug", None)):
         return run("draft.list", DraftListParams(root=args.root), answers, ctx)
     brief = " ".join(words)
-    slug = kebab_slug(brief)
+    slug = kebab_slug(brief or named)
     goal = args.goal or (brief if " " in brief or len(words) > 1 else args.goal)
     no_delegate = bool(getattr(args, "no_delegate", False))
     delegate = None if no_delegate else (args.delegate or "auto")
@@ -881,6 +959,10 @@ def main(
     ctx = Ctx(mode=mode, agent_id=agent_id)
     ctx.delegate = lambda endpoint, role, registry, user: delegate(
         mode, endpoint=endpoint, role=role, registry=registry, user=user,
+        overlay_root=getattr(args, "root", None),
+    )
+    ctx.check_executor = lambda p: executor_blocker(
+        registry=p.registry, endpoint=p.endpoint, effort=p.effort,
         overlay_root=getattr(args, "root", None),
     )
     from work_once import run_orchestrate

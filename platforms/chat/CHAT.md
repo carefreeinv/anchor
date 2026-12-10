@@ -71,7 +71,7 @@ No shell here, so you cannot list files or `git mv` yourself. When the user type
       .plans/ambiguous .plans/blocked .plans/drafts .plans/completed 2>/dev/null
    ```
 2. **Lanes:** resume their `in-progress/` first; else `bugs/` then `features/`
-   (within a lane by `Priority:` P1→P2→P3, default **P2**, then `Value:`
+   (within a lane by `Priority:` P1 … P100, lower number first, default **P2**, then `Value:`
    high→medium→low, then oldest first). Honor **Preferred models** and **Depends on**
    (skip unmet deps). Never execute `drafts/` / `completed/` / `ambiguous/` /
    `blocked/`. **Ignore** foreign `in-progress/`. If they name a draft, offer
@@ -108,7 +108,7 @@ No shell here, so you cannot list files or `git mv` yourself. When the user type
    cap 3). Only then:
    ```bash
    git mv .plans/in-progress/<slug>.md .plans/completed/
-   git add .plans/ && git commit -m "Plans: <slug> → completed (critic ACCEPT)" -- .plans/
+   git commit -m "Plans: <slug> → completed (critic ACCEPT)" -- .plans/in-progress/<slug>.md .plans/completed/<slug>.md
    git push -u origin feature/<slug>
    gh pr create --base dev --head feature/<slug> --title "<plan title>" --body "<Goal>"
    ```
@@ -175,17 +175,20 @@ gates are green, follow **`/work`** / project rules: if plan work is complete,
 dictate `git add` / `git commit` on the **feature branch** (not main/dev);
 optional `git push -u origin HEAD`.
 
+**Never commit unasked.** Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, dictate no `git commit` and leave changes **uncommitted** unless the user asks for a commit. A green `/commit-prep`, passing tests or a finished request is **not** permission. In free-form (vibe-coding) sessions let the user experiment: no commits, and no offer to commit after each change.
+
 **Plans-only commits take the light path.** A commit whose paths are *entirely*
 under `.plans/` — a lane move, review notes, a `## Handoff` line — needs no
 CHANGELOG, no blog and no test run: a lane move cannot break a test. Say what
 moved and why, then dictate:
 
 ```bash
-git add .plans/
-git commit -m "Plans: <slug> → <lane> (<reason>)" -- .plans/
+git add -- .plans/<lane>/<slug>.md
+git commit -m "Plans: <slug> → <lane> (<reason>)" -- .plans/<from>/<slug>.md .plans/<lane>/<slug>.md
 ```
 
-The `-- .plans/` pathspec goes **after** the message, and it is load-bearing: a
+Name only the plan that moved, never all of `.plans/` (that commits other plans
+waiting there), and leave out an old path git never tracked. The pathspec goes **after** the message, and it is load-bearing: a
 bare `git commit` would sweep everything already staged into an ungated commit.
 This is also the one commit that may land on an integration branch rather than a
 feature branch — **`/review`**, **`/work`** and **`/draft --promote`** each make it

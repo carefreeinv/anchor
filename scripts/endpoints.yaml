@@ -22,8 +22,14 @@
 #   temperature / temperature_thinking   default sampling per mode (Mistral: 0.15;
 #                                    Nemotron thinking-off: 0 for greedy)
 #   sampling / sampling_thinking     extra params, e.g. {top_p: 0.95, top_k: 20}
-#   max_context: <n>                 serving context ceiling; completion capped to it
+#   max_context: <n>                 request limit: estimated prompt + completion must
+#                                    fit it (the completion is cut first). A remote
+#                                    endpoint without one is held to 32768 tokens
+#   stream: true                     stream replies, so a long generation is not
+#                                    silent until the read timeout
 #   min_completion_tokens: <n>       floor for max_tokens (thinking locals / Ollama)
+#                                    keep it well below max_context (or the 32,768
+#                                    remote default), or every request is refused
 #   openai_think: true|false         Ollama opt-in only; 400 → drop + cache skip
 #   timeout: <seconds>               default HTTP timeout for chat POST when the
 #                                    caller omits timeout= (otherwise 600). Health

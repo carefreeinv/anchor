@@ -38,7 +38,7 @@ BIG model (or human):   review the merged result against the plan
 
 The expensive model touches the project twice. Everything between runs on cheap/local models. `scripts/orchestrate.py` implements this loop; the `model-fleet` MCP server exposes it to any MCP-capable agent.
 
-**The coordinator's context is the scarce resource this loop protects, and only the structured footer crosses back into it.** An executor's full reply — reasoning, false starts, quoted templates — never reaches the orchestrator's own context or the next task's prompt; `scripts/fleet_metrics.py`'s `extract_footer` pulls mythos-core rule 8's `## Result` / `## How to verify` / `## Deferred / concerns` out tolerantly (case/spacing drift, last-occurrence-wins when a model quotes the template while reasoning) and caps the result so a smuggled transcript can't ride along inside `## Result`. A reply missing any of the three required sections — not just a reply with no footer at all — is rejected back to the executor once with the expected shape quoted, then escalated per rule 6 — never silently accepted as unstructured output; `scripts/orchestrate.py` archives the full raw reply to `var/task-transcripts/<task-hash>.log` for post-mortem either way, discarded from the coordinator's context but not from disk. A well-formed footer is format, not evidence of edits: `execute_task` rejects empty or stall `## Result` bodies and, when `--worktree` is a git checkout, rejects a byte-identical tree even if `--verify` already exits 0 (`failed-noop`). Independently, every `Endpoint.chat` call (CLI, orchestrate, MCP) appends model reasoning — `message.reasoning` / `message.thinking` and `<think>` blocks extracted before strip — to `var/log/reasoning-YYYY-MM-DD.log` (override `ANCHOR_LOG_DIR`; disable with `ANCHOR_NO_REASONING_LOG=1` or an empty `ANCHOR_LOG_DIR`). Prompt bodies stay out of that file unless `ANCHOR_LOG_PROMPTS=1`. Both archives grow unbounded and are rotated the same way as the fleet metrics ledger: manually, by the operator; nothing here does it automatically. `var/` is gitignored.
+**The coordinator's context is the scarce resource this loop protects, and only the structured footer crosses back into it.** An executor's full reply — reasoning, false starts, quoted templates — never reaches the orchestrator's own context or the next task's prompt; `scripts/fleet_metrics.py`'s `extract_footer` pulls mythos-core rule 8's `## Result` / `## How to verify` / `## Deferred / concerns` out tolerantly (case/spacing drift, last-occurrence-wins when a model quotes the template while reasoning) and caps the result so a smuggled transcript can't ride along inside `## Result`. A reply missing any of the three required sections — not just a reply with no footer at all — is rejected back to the executor once with the expected shape quoted, then escalated per rule 6 — never silently accepted as unstructured output; `scripts/orchestrate.py` archives the full raw reply to `var/task-transcripts/<task-hash>.log` for post-mortem either way, discarded from the coordinator's context but not from disk. A well-formed footer is format, not evidence of edits: `execute_task` rejects empty or stall `## Result` bodies and, when `--worktree` is a git checkout, rejects a byte-identical tree even if `--verify` already exits 0 (`failed-noop`). Independently, every `Endpoint.chat` call (CLI, orchestrate, MCP) appends model reasoning — `message.reasoning` / `message.thinking` and `<think>` blocks extracted before strip — to `var/log/reasoning-YYYY-MM-DD.log` (override `ANCHOR_LOG_DIR`; disable with `ANCHOR_NO_REASONING_LOG=1` or an empty `ANCHOR_LOG_DIR`). Prompt bodies stay out of that file unless `ANCHOR_LOG_PROMPTS=1`. Every call also appends its size, duration and outcome to `var/fleet-metrics/requests.jsonl` (`ANCHOR_REQUEST_LOG`, `ANCHOR_NO_REQUEST_LOG=1`), and no call is sent whose estimated prompt plus reply exceeds the endpoint's request limit: its `max_context`, or 32,768 tokens for a remote endpoint that declares none. All three archives grow unbounded and are rotated the same way as the fleet metrics ledger: manually, by the operator; nothing here does it automatically. `var/` is gitignored.
 
 ## Prompt tuning (always, before expensive or weak runs)
 
@@ -130,6 +130,10 @@ build-out. Once per project or major feature. Mythos-core **rule 17**.
 - `templates/review.md` — critic pass format
 - `templates/verification.md` — machine-checkable done-ness checklist
 
+## Commits are the user's call
+
+**Never commit unasked.** Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, leave changes **uncommitted** unless the user asks for a commit. A green `/commit-prep`, passing tests or a finished request is **not** permission. In free-form (vibe-coding) sessions let the user experiment: no commits, and no offer to commit after each change.
+
 ## Tracked plans (`./.plans`)
 
 ### Hard rule: docs describe current state, not plans
@@ -173,7 +177,7 @@ inside plan files.
 (user-authorized; agent infers `bugs/` vs `features/` from the plan; **keeps**
 `.local.md` if present) or a human filesystem move — never from `/work` or fleet pullers. Selection order: own
 in-progress, then bugs before features; within a lane by **`Priority`**
-(`P1`>`P2`>`P3`, default `P2`) then `Value`, then oldest first. Plan headers
+(`P1` … `P100`, lower number first, default `P2`) then `Value`, then oldest first. Plan headers
 include **Priority**, **Preferred models** and **Depends on**.
 
 **Draft with `/draft`** (list / load / create / promote). **Start execution with
