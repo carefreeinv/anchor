@@ -138,6 +138,10 @@ or `anchor/capacity-routing.md` in the Anchor repo): checkpoint what's green so 
 then reroute or wait — and **never** finish a gate by weakening it. A partially
 prepped tree reported honestly is fine; gates are red until they actually pass.
 
+## Green is not permission to commit
+
+**Never commit unasked.** Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, leave changes **uncommitted** unless the user asks for a commit. A green `/commit-prep`, passing tests or a finished request is **not** permission. In free-form (vibe-coding) sessions let the user experiment: no commits, and no offer to commit after each change.
+
 ## Finish
 
 Summarize: which checks ran (and which were skipped and why), changelog path +

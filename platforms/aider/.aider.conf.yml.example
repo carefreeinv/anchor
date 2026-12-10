@@ -5,3 +5,8 @@
 read:
   - AIDER.md
   - platforms/aider/skills-index.md
+
+# Never commit unasked: Aider's default commits after every edit (and commits your
+# uncommitted work before editing). Commit yourself with /commit.
+auto-commits: false
+dirty-commits: false

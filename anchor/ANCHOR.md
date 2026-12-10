@@ -130,6 +130,10 @@ build-out. Once per project or major feature. Mythos-core **rule 17**.
 - `templates/review.md` — critic pass format
 - `templates/verification.md` — machine-checkable done-ness checklist
 
+## Commits are the user's call
+
+**Never commit unasked.** Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, leave changes **uncommitted** unless the user asks for a commit. A green `/commit-prep`, passing tests or a finished request is **not** permission. In free-form (vibe-coding) sessions let the user experiment: no commits, and no offer to commit after each change.
+
 ## Tracked plans (`./.plans`)
 
 ### Hard rule: docs describe current state, not plans

@@ -51,7 +51,7 @@ your shell/file tools:
    and fix failures. Add a one-line `CHANGELOG.md` entry under `[Unreleased]`
    only for a user-visible change — skip it for internal-only edits. Skip the
    blog-post judgment call entirely; that needs a bigger model or a human.
-6. **Commit on `feature/<slug>`**, not on `main`/`dev`. If the repo has no such
+6. **Commit on `feature/<slug>`**, (auto-commit is off: commit with `/commit`) not on `main`/`dev`. If the repo has no such
    branch yet, create it from the integration branch (`dev`, else `develop`,
    else `main`).
 7. **Finish to `review-needed/`.** Move the plan file there and stop — **you
@@ -63,6 +63,7 @@ your shell/file tools:
 
 ## Standing rules
 
+- **Never commit unasked.** Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, leave changes **uncommitted** unless the user asks for a commit. A green `/commit-prep`, passing tests or a finished request is **not** permission. In free-form (vibe-coding) sessions let the user experiment: no commits, and no offer to commit after each change.
 - Restate the plan's Goal and `## Done when` before you start executing it.
 - Touch only files the current plan's Steps name. Log anything else you notice
   under `## Deferred / concerns` in your own reply — don't fix it opportunistically.

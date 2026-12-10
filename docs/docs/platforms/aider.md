@@ -12,6 +12,12 @@ Ollama or llama.cpp — cheap and fast, but not the model that should be making
 architectural calls. Anchor treats Aider as a **drone harness**: it runs
 `/work` against plans a bigger session already made ready, and nothing else.
 
+## Commits are your call
+
+Agents never commit unasked. Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, changes stay **uncommitted** until you ask. A green `/commit-prep` is not permission, and free-form (vibe-coding) sessions get no commits and no commit offers.
+
+The example configs set `auto-commits: false` and `dirty-commits: false`, so commit with `/commit`. Add both lines to any `.aider.conf.yml` you copied earlier.
+
 ## Queen-bee plans, drone executes
 
 - **Queen-bee** (Claude Code, Grok Build, or a human) writes plans into

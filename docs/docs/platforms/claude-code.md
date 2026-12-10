@@ -14,6 +14,10 @@ claude mcp add anchor-prompts -- python /abs/path/mcp/anchor-prompts/server.py
 claude mcp add model-fleet   -- python /abs/path/mcp/model-fleet/server.py
 ```
 
+## Commits are your call
+
+Agents never commit unasked. Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, changes stay **uncommitted** until you ask. A green `/commit-prep` is not permission, and free-form (vibe-coding) sessions get no commits and no commit offers.
+
 ## What it changes
 
 **Model routing.** Sonnet is the execution default; Opus takes deep reasoning and security-adjacent work (skip the classifier tax); the frontier model is reserved for multi-hour autonomy — and even then, prefer plan-then-delegate.

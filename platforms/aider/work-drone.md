@@ -45,7 +45,7 @@ run work"). Verified live against Aider 0.86.2, 2026-09-11.
 7. **Before committing:** run the project's test command if one exists and
    fix failures. One `CHANGELOG.md` line under `[Unreleased]` only for a
    user-visible change.
-8. **Commit on `feature/<slug>`**, never on `main`/`dev`.
+8. **Commit on `feature/<slug>`**, (auto-commit is off: commit with `/commit`) never on `main`/`dev`.
 9. **Finish to `review-needed/`:** move the plan file from `.plans/in-progress/`
    to `.plans/review-needed/` (same filename) and drop its lease under
    `.plans/.leases/`. Commit that move by itself (plans-only paths, no
