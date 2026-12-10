@@ -41,6 +41,7 @@ merge; `/release` is not a third route onto an integration branch.
 
 ```text
 resolve base (dev → develop → main/master)
+  → refuse a protected base or checked-out branch (before anything is written)
   → unmerged-work report (scripts/pending_merges.py), classified by plan lane
   → stop-and-confirm (hard, if anything sits in completed/ or review-needed/)
   → plan-diff review of what is already on the base → PASS / PASS WITH NOTES / HOLD

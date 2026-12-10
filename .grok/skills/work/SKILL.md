@@ -45,8 +45,10 @@ stop to ask between the probe and the run; the only questions allowed first are
 the change-map offer and the stale-plan check in §3, and every answer to the
 change-map offer still ends in `anchor work`.
 
-**Name the run before it starts.** The plan comes from the CLI, never from your
-own pick: run `anchor work --next --json` with the flags the run will use and read
+**Name the run before it starts.** For a named plan (`/work <slug>`) the command
+is `anchor work <slug>` with the flags the run uses: say it in one line and run it
+(`--next` previews only the bare pick and refuses a slug). For a bare `/work` the
+plan comes from the CLI, never from your own pick: run `anchor work --next --json` with the flags the run will use and read
 `result.next`. It is the plan a bare `anchor work` would claim right now, chosen
 by the same executor probe and picker as the claim (with no `--tier`, fit is
 judged at the tier of the best executor it can reach). Before running it, say in
@@ -536,9 +538,10 @@ for these signs, and only these; anything else is not a reason to stop:
 
 - its `feature/<slug>` branch is already on the integration branch: it has
   commits of its own and none outside `dev` (`git rev-list dev..feature/<slug>`
-  prints nothing, and `git reflog show feature/<slug>` lists more than its
-  creation). A branch that never got a commit is also "on `dev`"; that is not
-  merged work;
+  prints nothing, and `git reflog show --format=%gs feature/<slug>` has a line
+  starting `commit` or `cherry-pick`). A branch that never got a commit of its
+  own is also "on `dev`", even after a fast-forward to it; that is not merged
+  work;
 - its change map fails `python scripts/plan_changes.py <plan> --root .` because a
   file or symbol it names no longer exists;
 - a path in its Steps `Touches` column no longer exists and no step creates it.
@@ -774,9 +777,10 @@ autonomous PR after critic ACCEPT 2026-10-28
 `git mv` the plan from `in-progress/` to `.plans/review-needed/` (create if needed)
 and drop its lease — only after the evidence gate passes, not a final archive. **Then commit
 that move** via the light path — the `/commit-prep` exemption for plans-only commits
-(see the platform brief): state what moved and why, then `git add .plans/` and
-`git commit -m "…" -- .plans/`; no CHANGELOG, no blog, no test run. The pathspec matters —
-a bare `git commit` would sweep in anything else already staged. If this plan is
+(see the platform brief): state what moved and why, then `git add -- <new path>` and
+`git commit -m "…" -- <old path> <new path>`; no CHANGELOG, no blog, no test run. Name only
+this plan's files, never all of `.plans/`: that sweeps in other plans waiting there, and a
+bare `git commit` sweeps in anything else already staged. If this plan is
 untracked (`*.local.md`, or a project that ignores `.plans/`), say “lane move
 (untracked)” and commit nothing. Tell the human
 to run **`/review`**: Approve merges `feature/<slug>` → dev then → `completed/`;

@@ -2105,11 +2105,15 @@ def _own_folder_below(cwd: Path, root: Path) -> bool:
     its own project: bare ``anchor`` names the parent and offers to set the folder
     up, whatever it holds. Inside a git repository a folder is just a subfolder
     (a separate repository is already bounded by :func:`anchor_project_root`).
+    The project's own ``.plans/`` tree is part of it, never a project of its own.
     Verbs such as ``anchor work`` still resolve to the parent.
     """
     try:
-        return cwd.resolve() != root.resolve() and _git_toplevel(cwd) is None
-    except OSError:
+        here, top = cwd.resolve(), root.resolve()
+        if here == top or ".plans" in here.relative_to(top).parts:
+            return False
+        return _git_toplevel(cwd) is None
+    except (OSError, ValueError):
         return False
 
 

@@ -108,6 +108,18 @@ def test_missing_config_is_empty_and_a_scalar_is_an_error(tmp_path):
         bp.configured_protected(tmp_path)
 
 
+def test_a_byte_order_mark_does_not_unprotect(tmp_path):
+    (tmp_path / "ANCHOR.yml").write_text("branches:\n  protected: [main]\n", encoding="utf-8-sig")
+    assert bp.configured_protected(tmp_path) == ["main"]
+
+
+@pytest.mark.parametrize("text", ["branches: {protected: [main]}\n", "branches: {\n  protected: [main]}\n"])
+def test_an_inline_branches_mapping_is_an_error(tmp_path, text):
+    (tmp_path / "ANCHOR.yml").write_text(text, encoding="utf-8")
+    with pytest.raises(bp.ConfigError):
+        bp.configured_protected(tmp_path)
+
+
 @pytest.mark.parametrize("url, expected", [
     ("https://github.com/acme/app.git", ("acme", "app")),
     ("git@github.com:acme/app.git", ("acme", "app")),

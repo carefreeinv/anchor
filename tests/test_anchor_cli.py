@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import anchor_cli
+import anchor_ops
 import plan_lease
 import plan_select
 import plan_store
@@ -612,6 +613,34 @@ def test_work_next_no_run_previews_the_no_run_claim(project, monkeypatch):
     assert nxt["slug"] == "needs-mid" and nxt["command"] == "anchor work --no-run needs-mid"
     code, doc = cli(["work", "--no-run"])
     assert doc["result"]["plan"] == "in-progress/needs-mid.md"
+
+
+def test_work_next_refuses_a_plan_slug(project, monkeypatch):
+    """``--next <slug>`` must never answer with some other plan."""
+    write(project, "bugs", "aaa")
+    write(project, "bugs", "bbb")
+    monkeypatch.setattr(anchor_cli, "executor_blocker",
+                        lambda **_kw: pytest.fail("a refused preview must not probe"))
+    code, doc = cli(["work", "--next", "bbb", "--root", str(project)])
+    assert code != 0 and doc["action"] == "next"
+    assert "anchor work bbb" in doc["error"]
+    assert "aaa" not in json.dumps(doc)
+
+
+def test_work_next_selects_as_the_agent_it_prints(project, monkeypatch):
+    write(project, "bugs", "b1")
+    seen = []
+    import work_once
+
+    def spy(_plans, _worker, args, **_kw):
+        seen.append(args.agent_id)
+        return iter(())
+
+    monkeypatch.setattr(work_once, "bare_candidates", spy)
+    ops_params = anchor_ops.WorkListParams(root=str(project), run=False, agent_id="other")
+    ctx = anchor_ops.Ctx(mode=anchor_ops.Mode(False, "test"), agent_id="ambient")
+    anchor_ops._preview_next(project / ".plans", ops_params, ctx)
+    assert seen == ["other"]
 
 
 def test_work_next_is_empty_when_nothing_fits(project, monkeypatch):

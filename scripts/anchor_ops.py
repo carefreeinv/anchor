@@ -463,11 +463,16 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def commit_lane_move(root: str | Path, slug: str, lane: str, why: str) -> dict[str, Any]:
     """Light-path commit of a lane move. Never a bare ``git commit``.
 
+    Only the moved plan's own paths are committed (any lane, tracked or
+    ``.local.md``, with or without a date prefix), so other plans waiting in
+    ``.plans/`` stay as they were.
+
     Outcomes: ``committed``, ``untracked``, ``refused-merge-in-progress``,
-    ``refused-foreign-staged``, ``busy`` (another process held the repository
+    ``refused-foreign-staged``, ``refused-protected-branch`` (a protected
+    mainline is checked out), ``busy`` (another process held the repository
     lock past the wait) and ``failed`` (git refused, e.g. a foreign
-    ``index.lock``). Neither ``busy`` nor ``failed`` raises: the move is on disk
-    and the next lane commit (``git add .plans/``) picks it up.
+    ``index.lock``). None of these raises: the move is on disk, uncommitted,
+    for the caller to commit.
     """
     root = Path(root).expanduser().resolve()
     msg = f"Plans: {slug} → {lane} ({why})"
@@ -475,12 +480,45 @@ def commit_lane_move(root: str | Path, slug: str, lane: str, why: str) -> dict[s
         return {"outcome": "untracked", "message": msg}
     try:
         with repo_lock(root):
-            return _commit_plans(root, msg)
+            return _commit_plans(root, slug, msg)
     except RepoBusy as exc:
         return {"outcome": "busy", "message": msg, "error": str(exc)}
 
 
-def _commit_plans(root: Path, msg: str) -> dict[str, Any]:
+def _moved_plan_paths(root: Path, slug: str) -> list[tuple[str, str]]:
+    """``(status, path)`` for each changed ``.plans/`` file that is plan *slug*."""
+    out = _git(
+        root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
+        "--", ".plans/",
+    ).stdout
+    name = re.compile(rf"(\d{{4}}-\d{{2}}-\d{{2}}-)?{re.escape(slug)}(\.local)?\.md")
+    return [
+        (entry[:2], entry[3:])
+        for entry in out.split("\0")
+        if entry and name.fullmatch(entry.rsplit("/", 1)[-1])
+    ]
+
+
+def _protected_mainline(root: Path) -> str | None:
+    """Why the checked-out branch takes no commit, when it is a protected mainline."""
+    import branch_protection
+
+    branch = _git(root, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
+    if not branch:
+        return None
+    try:
+        mainline = branch in branch_protection.DEFAULT_PROTECTED
+        if not mainline and branch not in branch_protection.configured_protected(root):
+            return None
+        prot = branch_protection.is_protected(root, branch, timeout=_LIST_GH_TIMEOUT)
+    except branch_protection.ConfigError as exc:
+        return str(exc)
+    if not prot.protected:
+        return None
+    return f"{prot.note}; commit the move on the integration branch"
+
+
+def _commit_plans(root: Path, slug: str, msg: str) -> dict[str, Any]:
     if _git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0:
         return {"outcome": "refused-merge-in-progress", "message": msg}
     staged = [
@@ -493,18 +531,21 @@ def _commit_plans(root: Path, msg: str) -> dict[str, Any]:
             "message": msg,
             "paths": foreign,
         }
-    add = _git(root, "add", "--", ".plans/")
-    if add.returncode != 0:
-        if "index.lock" in (add.stderr or ""):
-            return {"outcome": "failed", "message": msg, "error": add.stderr.strip()}
+    moved = _moved_plan_paths(root, slug)
+    if not moved:
         return {"outcome": "untracked", "message": msg}
-    cached = [
-        p for p in _git(root, "diff", "--cached", "--name-only", "--", ".plans/").stdout.splitlines()
-        if p
-    ]
-    if not cached:
-        return {"outcome": "untracked", "message": msg}
-    commit = _git(root, "commit", "-m", msg, "--", ".plans/")
+    blocked = _protected_mainline(root)
+    if blocked:
+        return {"outcome": "refused-protected-branch", "message": msg, "error": blocked}
+    paths = [path for _, path in moved]
+    # A change already staged (``git mv``'s old path) has nothing left to add.
+    unstaged = [path for status, path in moved if status[1] != " "]
+    if unstaged:
+        add = _git(root, "add", "-A", "--", *unstaged)
+        if add.returncode != 0:
+            why = (add.stderr or add.stdout).strip() or str(add.returncode)
+            return {"outcome": "failed", "message": msg, "error": why}
+    commit = _git(root, "commit", "-m", msg, "--", *paths)
     if commit.returncode != 0:
         why = (commit.stderr or commit.stdout).strip() or str(commit.returncode)
         return {"outcome": "failed", "message": msg, "error": f"plans-only commit failed: {why}"}
@@ -732,7 +773,7 @@ def _preview_next(plans: Path, params: WorkListParams, ctx: Ctx) -> dict:
         ) if value
     ) + (" --no-fit-check" if params.no_fit_check else "")
     ns = argparse.Namespace(no_fit_check=params.no_fit_check, no_dep_check=False,
-                            agent_id=ctx.agent_id)
+                            agent_id=params.agent_id or ctx.agent_id)
     rec = next(bare_candidates(plans, _worker(params), ns), None)
     out: dict = {"worker_tier": params.tier}
     if check.blocker:
