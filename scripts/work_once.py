@@ -623,6 +623,55 @@ def cmd_triage(
     return 0 if any_take else 1
 
 
+def bare_candidates(
+    plans_root: Path,
+    worker: Worker,
+    args: argparse.Namespace,
+    *,
+    skip: set[str] | None = None,
+    dupes: dict | None = None,
+):
+    """Ready plans a bare claim would try, best first.
+
+    The one source of truth for a bare pick: ``pick_claim_one`` claims the first
+    candidate it can lease, and ``anchor work --next`` reports the first as
+    ``next``, so a preview and the claim cannot disagree. Skips duplicated slugs,
+    unmet dependencies and (unless ``args.no_fit_check``) plans outside the
+    worker's fit. A candidate the caller fails to claim is skipped on resume.
+    """
+    if skip is None:
+        skip = {r for r in claimed_rels(plans_root) if not r.startswith("in-progress/")}
+    skip_now = set(skip)
+    if dupes is None:
+        dupes = plan_store.duplicate_slugs(plans_root)
+    for _ in range(32):
+        rec = select_one(
+            plans_root,
+            worker,
+            no_fit_check=args.no_fit_check,
+            no_dep_check=args.no_dep_check,
+            skip_rels=skip_now,
+            agent_id=args.agent_id,
+        )
+        if rec is None:
+            return
+        skip_now.add(rec.rel)
+        if rec.slug.lower() in dupes:
+            msg = plan_store.duplicate_message(dupes[rec.slug.lower()])
+            print(f"[work_once] skip {rec.rel}: {msg}", file=sys.stderr)
+            continue
+        if not rec.deps_met and not args.no_dep_check:
+            print(
+                f"[work_once] skip {rec.rel}: unmet deps {', '.join(rec.deps_unmet)}",
+                file=sys.stderr,
+            )
+            continue
+        # Bare pick only yields ready-lane plans (in-progress is never scanned).
+        if not args.no_fit_check and rec.fit not in (Fit.GOOD, Fit.UNKNOWN):
+            continue
+        yield rec
+
+
 def pick_claim_one(
     plans_root: Path,
     worker: Worker,
@@ -707,34 +756,7 @@ def pick_claim_one(
         )
         return dest
 
-    skip_now = set(skip)
-    for _ in range(32):
-        rec = select_one(
-            plans_root,
-            worker,
-            no_fit_check=args.no_fit_check,
-            no_dep_check=args.no_dep_check,
-            skip_rels=skip_now,
-            agent_id=args.agent_id,
-        )
-        if rec is None:
-            return None
-        if rec.slug.lower() in dupes:
-            msg = plan_store.duplicate_message(dupes[rec.slug.lower()])
-            print(f"[work_once] skip {rec.rel}: {msg}", file=sys.stderr)
-            skip_now.add(rec.rel)
-            continue
-        if not rec.deps_met and not args.no_dep_check:
-            print(
-                f"[work_once] skip {rec.rel}: unmet deps {', '.join(rec.deps_unmet)}",
-                file=sys.stderr,
-            )
-            skip_now.add(rec.rel)
-            continue
-        # Bare pick only yields ready-lane plans (in-progress is never scanned).
-        if not args.no_fit_check and rec.fit not in (Fit.GOOD, Fit.UNKNOWN):
-            skip_now.add(rec.rel)
-            continue
+    for rec in bare_candidates(plans_root, worker, args, skip=skip, dupes=dupes):
         if rec.fit == Fit.UNKNOWN and not args.no_fit_check:
             print(
                 f"[work_once] fit=unknown for {rec.rel}; taking as eligible",
@@ -748,7 +770,6 @@ def pick_claim_one(
                 ttl_seconds=args.lease_ttl,
             )
         except ClaimError:
-            skip_now.add(rec.rel)
             continue
         print(
             f"[work_once] claimed {lease.plan_rel} fit={rec.fit.value} "

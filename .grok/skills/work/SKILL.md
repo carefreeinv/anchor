@@ -41,9 +41,20 @@ Lightning on an endpoint means execute is **not** configured for that endpoint.
 `anchor work` (`anchor work <slug>` when named): the CLI claims, executes, commits
 and parks. Do not implement the plan in this session, do not judge it first (out
 of date, too hard, poor fit — the CLI applies fit and dependency rules), and do not
-stop to ask between the probe and the run; the one question allowed first is the
-change-map offer in §3, and every answer to it still ends in `anchor work`. Work
-the plan in this session **only** when:
+stop to ask between the probe and the run; the only questions allowed first are
+the change-map offer and the stale-plan check in §3, and every answer to the
+change-map offer still ends in `anchor work`.
+
+**Name the run before it starts.** The plan comes from the CLI, never from your
+own pick: run `anchor work --next --json` with the flags the run will use and read
+`result.next`. It is the plan a bare `anchor work` would claim right now, chosen
+by the same executor probe and picker as the claim (with no `--tier`, fit is
+judged at the tier of the best executor it can reach). Before running it, say in
+one line which plan it is and the exact command, `next.command` (for example
+`anchor work fix-login`), then run exactly that command. `next.slug` is `null`
+when nothing fits: report that and stop. `next.cannot_delegate` means a run would
+stop with exit 4; `next.command` is then the `--no-run` claim. Work the plan in
+this session **only** when:
 
 - `anchor work` exits **4** — `cannot delegate: <reason>; no plan was claimed`
   (no registry, no endpoint, none reachable, unknown `--endpoint`). It answers
@@ -471,14 +482,13 @@ own in-progress plan. Your own `anchor` calls report "non-interactive"; that doe
 not make the session unattended.
 
 On a bare `/work`, first find the plan **without claiming it**, then pass its
-slug. A named claim skips the fit filter, so never choose by eye: use
+slug. A named claim skips the fit filter, so never choose by eye: take
+`result.next` from `anchor work --next --json`, the same picker the claim uses.
+Pass the flags the claim will use: none extra when `anchor work` will run the
+plan, and `--tier <yours>` (with `--model` / `--effort`) when this session will
+work it itself. Without `anchor`, use
 `python scripts/plan_select.py --next --tier <yours>` (add `--model`, `--effort`
-or `--no-fit-check` as this run uses them). Without that script, run
-`anchor work --list --json --tier <yours>` (with `--model` / `--effort` as this
-run uses them) and take the first plan whose lane is `bugs` or `features` (never
-`in-progress`), whose fit is `good` or `unknown` (any fit under
-`--no-fit-check`), whose dependencies are met and which is not assigned to a
-person.
+or `--no-fit-check` as this run uses them).
 
 Ask once, then stop for the answer:
 
@@ -518,6 +528,35 @@ another agent's claim).
 
 The map stays optional: the CLI uses it when present and works a plan without it
 as usual.
+
+### Stale-plan check (before claiming)
+
+Check the plan you are about to claim (the `result.next` plan, or the one named)
+for these signs, and only these; anything else is not a reason to stop:
+
+- its `feature/<slug>` branch is already on the integration branch: it has
+  commits of its own and none outside `dev` (`git rev-list dev..feature/<slug>`
+  prints nothing, and `git reflog show feature/<slug>` lists more than its
+  creation). A branch that never got a commit is also "on `dev`"; that is not
+  merged work;
+- its change map fails `python scripts/plan_changes.py <plan> --root .` because a
+  file or symbol it names no longer exists;
+- a path in its Steps `Touches` column no longer exists and no step creates it.
+
+No sign: claim and run it without comment. A sign: say which one in one line and
+ask once:
+
+```text
+Plan '<slug>' looks stale: <the sign>. What now?
+  1. Work it anyway
+  2. Park it in ambiguous/ with that note
+  3. Leave it where it is
+```
+
+Only these moves are allowed here: none, or `bugs|features/` → `ambiguous/` with a
+`## Progress` note naming the sign. Never move it to `completed/`, and never edit its
+Goal or Steps. Like the change-map offer, skip this check when no person is in the
+session.
 
 ### 4. Mark in progress
 

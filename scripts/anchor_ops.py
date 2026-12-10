@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable
@@ -259,6 +260,9 @@ class WorkListParams:
     effort: str | None = None
     endpoint: str | None = None
     registry: str | None = None
+    no_fit_check: bool = False
+    run: bool = True  # work.next: preview a run (probe the fleet) or a --no-run claim
+    agent_id: str | None = None  # work.next: an explicit --agent-id to repeat
 
 
 @dataclass(frozen=True)
@@ -687,6 +691,74 @@ def op_work_list(params: WorkListParams, _answers: Answers, ctx: Ctx) -> Result:
     return res
 
 
+@_op("work.next", mutates=False, requires=None)
+def op_work_next(params: WorkListParams, _answers: Answers, ctx: Ctx) -> Result:
+    """Preview a bare claim. Kept out of ``--list``, which never touches the network."""
+    res = Result("work", "next")
+    res.data["next"] = _preview_next(plans_root(params.root), params, ctx)
+    if res.data["next"]["slug"] is None:
+        res.exit_code = EXIT_NOTHING
+    return res
+
+
+def _preview_next(plans: Path, params: WorkListParams, ctx: Ctx) -> dict:
+    """The plan bare ``anchor work`` (same flags) would claim now; claims nothing.
+
+    Same executor probe, same tier derivation and the same candidate order as
+    ``op_work_claim``, so the plan named here is the plan a run takes. With no
+    reachable executor the run would stop (exit 4) and the caller claims with
+    ``--no-run`` at its own tier: the preview says so and picks for that. A
+    ``--no-run`` preview neither probes nor derives a tier, as that claim does.
+
+    ``command`` repeats every flag that changes what the claim does or who holds
+    it (``--agent-id``, ``--registry``, ``--root``), so running it verbatim
+    claims this plan under the identity a later ``--finish`` uses.
+    """
+    import argparse
+
+    from work_once import bare_candidates
+
+    check = _probe_executors(params, ctx) if params.run else ExecutorCheck()
+    derived = _derived_tier(params, check) if params.run else None
+    if derived:
+        params = replace(params, tier=derived)
+    root = params.root if Path(params.root).resolve() != Path.cwd().resolve() else None
+    flags = "".join(
+        f" {flag} {shlex.quote(value)}" for flag, value in (
+            ("--tier", None if derived else params.tier), ("--model", params.model),
+            ("--effort", params.effort), ("--endpoint", params.endpoint),
+            ("--registry", params.registry), ("--agent-id", params.agent_id),
+            ("--root", root),
+        ) if value
+    ) + (" --no-fit-check" if params.no_fit_check else "")
+    ns = argparse.Namespace(no_fit_check=params.no_fit_check, no_dep_check=False,
+                            agent_id=ctx.agent_id)
+    rec = next(bare_candidates(plans, _worker(params), ns), None)
+    out: dict = {"worker_tier": params.tier}
+    if check.blocker:
+        out["cannot_delegate"] = check.blocker
+    if rec is None:
+        out.update(slug=None, rel=None, command=None)
+        return out
+    verb = "anchor work --no-run" if check.blocker or not params.run else "anchor work"
+    out.update(slug=rec.slug, rel=rec.rel, fit=rec.fit.value,
+               command=f"{verb} {rec.slug}{flags}")
+    return out
+
+
+def _derived_tier(params: WorkListParams | WorkClaimParams, check: ExecutorCheck) -> str | None:
+    """Fit tier taken from the best reachable executor, as a bare run judges fit.
+
+    Only when the caller named no tier, endpoint or ``--no-fit-check``: with only
+    small executors reachable, a mid plan is never claimed.
+    """
+    if check.blocker or not check.fit_tier:
+        return None
+    if params.tier or params.endpoint or params.no_fit_check:
+        return None
+    return check.fit_tier
+
+
 @_op("work.heartbeat", mutates=True, requires=None)
 def op_work_heartbeat(params: WorkSlugParams, _answers: Answers, ctx: Ctx) -> Result:
     plans = plans_root(params.root)
@@ -828,11 +900,8 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
                 "or fix the fleet and run `anchor work` again",
             )
             return res
-        if (check.fit_tier and not params.tier and not params.endpoint
-                and not params.no_fit_check):
-            # Fit is judged against what can actually run the plan: with only
-            # small executors reachable, a mid plan is never claimed.
-            derived_tier = check.fit_tier
+        derived_tier = _derived_tier(params, check)
+        if derived_tier:
             params = replace(params, tier=derived_tier)
             res.data["worker_tier"] = derived_tier
     try:
