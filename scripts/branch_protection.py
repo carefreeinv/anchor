@@ -95,7 +95,7 @@ def configured_protected(root: Path | str) -> list[str]:
     """
     path = Path(root) / CONFIG_NAME
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
     except FileNotFoundError:
         return []
     except OSError as exc:
@@ -107,6 +107,11 @@ def configured_protected(root: Path | str) -> list[str]:
         if not line.strip():
             continue
         if not raw[:1].isspace():
+            key, _, inline = line.partition(":")
+            if key == "branches" and inline.strip() not in ("", "{}", "null", "~"):
+                raise ConfigError(
+                    f"{path}: write branches: as an indented mapping, not {inline.strip()!r}"
+                )
             in_branches = line.strip() == "branches:"
             child_indent = None
             continue

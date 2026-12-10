@@ -467,7 +467,7 @@ Needs Work with still-empty feedback → **refuse move**; stay in
    `review-needed/`; report conflict paths; **do not** move to `completed/`.
 7. **On success:** report new HEAD of integration; then lane move.
 8. **Push:** only if `--push` or human confirms after local success:
-   `git push origin <integration>`. Never force-push. Hook rejection → surface
+   `git push origin refs/heads/<integration>:refs/heads/<integration>`. Never force-push. Hook rejection → surface
    output; do not retry with `--no-verify`.
 
 Prefer a dedicated clean worktree for the merge if checkout is blocked by
@@ -487,11 +487,15 @@ CHANGELOG, no blog, no test run — a lane move cannot break a test. If `.plans/
 untracked in this project, say "lane move (untracked)" and commit nothing.
 
 ```bash
-git add .plans/
-git commit -m "Plans: <slug> → <lane> (/review <choice>)" -- .plans/
+git add -- .plans/<lane>/<slug>.md
+git commit -m "Plans: <slug> → <lane> (/review <choice>)" -- .plans/<from>/<slug>.md .plans/<lane>/<slug>.md
 ```
 
-The `-- .plans/` pathspec is load-bearing: a bare `git commit` commits **everything
+Name only the plan you moved (its real filenames, `.local.md` or date prefix
+included), never all of `.plans/`: that commits other plans waiting there. Leave
+out an old path git never tracked.
+
+The pathspec after `--` is load-bearing: a bare `git commit` commits **everything
 already in the index**, so an unrelated pre-staged file would land under the light
 path with no tests, no CHANGELOG and no blog decision. If `git diff --cached
 --name-only` lists anything outside `.plans/`, this is not a plans-only commit —
@@ -504,7 +508,7 @@ stop and run the full gate.
 fatal: cannot do a partial commit during a merge.
 ```
 
-The tempting repair — dropping `-- .plans/` so the command succeeds — is the worst
+The tempting repair — dropping the pathspec so the command succeeds — is the worst
 available outcome: it commits the **entire staged merge** under a `Plans:` message,
 ungated. Finish or abort the merge first (§11 step 5), then move the lane and commit
 it separately. `git rev-parse -q --verify MERGE_HEAD` succeeding means a merge is
@@ -572,7 +576,7 @@ protected and it says host rules were not checked. **Protected** →
 
 - Survey option **Promote to main** becomes **Push integration and open a pull
   request**. Never merge into, commit on, or push the mainline locally.
-- On that answer: confirm, then `git push origin <integration>`; confirm again,
+- On that answer: confirm, then `git push origin refs/heads/<integration>:refs/heads/<integration>`; confirm again,
   then `gh pr create --base <mainline> --head <integration>` (no `gh` → print
   that command). The pull request merges on the host, squash when the host
   requires linear history. Never change the host's protection rules.
@@ -596,7 +600,7 @@ protected and it says host rules were not checked. **Protected** →
    #            `git status`, then keep or remove it deliberately.
    ```
 3. Conflict → abort; no push; report files.
-4. Success → report SHAs. Push `origin <mainline>` only with confirm / `--push`.
+4. Success → report SHAs. Push `origin refs/heads/<mainline>:refs/heads/<mainline>` only with confirm / `--push`.
 5. If histories have diverged badly: **stop and report** (“integrate main→dev
    first”) rather than inventing policy — do not force.
 

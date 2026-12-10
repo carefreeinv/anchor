@@ -11,6 +11,7 @@ import argparse
 import getpass
 import json
 import os
+import shlex
 import sys
 import threading
 import traceback as traceback_mod
@@ -707,6 +708,11 @@ def _dispatch(args: argparse.Namespace, answers: Prompter, ctx: Ctx) -> Result:
         if args.list:
             return run("work.list", WorkListParams(root=args.root, **worker), answers, ctx)
         if args.preview_next:
+            if args.slug:
+                raise CliError(
+                    f"--next previews the bare pick and takes no plan; for a named plan "
+                    f"run `anchor work {shlex.quote(args.slug)}`"
+                )
             return run("work.next", WorkListParams(
                 root=args.root, no_fit_check=args.no_fit_check, run=not args.no_run,
                 agent_id=args.agent_id, **worker), answers, ctx)

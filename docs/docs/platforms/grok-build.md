@@ -3,7 +3,7 @@ sidebar_position: 2
 sidebar_label: Grok Build
 ---
 
-<!-- synced-from: platforms/grok-build/GROK.md @ 1f8f9d7688a18733c7b1f0617d81fb6c5c420bb1 -->
+<!-- synced-from: platforms/grok-build/GROK.md @ 5314e731149420a8b36f1ece0eed788266a2fde8 -->
 
 # Grok Build
 

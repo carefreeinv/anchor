@@ -108,7 +108,7 @@ No shell here, so you cannot list files or `git mv` yourself. When the user type
    cap 3). Only then:
    ```bash
    git mv .plans/in-progress/<slug>.md .plans/completed/
-   git add .plans/ && git commit -m "Plans: <slug> → completed (critic ACCEPT)" -- .plans/
+   git commit -m "Plans: <slug> → completed (critic ACCEPT)" -- .plans/in-progress/<slug>.md .plans/completed/<slug>.md
    git push -u origin feature/<slug>
    gh pr create --base dev --head feature/<slug> --title "<plan title>" --body "<Goal>"
    ```
@@ -183,11 +183,12 @@ CHANGELOG, no blog and no test run: a lane move cannot break a test. Say what
 moved and why, then dictate:
 
 ```bash
-git add .plans/
-git commit -m "Plans: <slug> → <lane> (<reason>)" -- .plans/
+git add -- .plans/<lane>/<slug>.md
+git commit -m "Plans: <slug> → <lane> (<reason>)" -- .plans/<from>/<slug>.md .plans/<lane>/<slug>.md
 ```
 
-The `-- .plans/` pathspec goes **after** the message, and it is load-bearing: a
+Name only the plan that moved, never all of `.plans/` (that commits other plans
+waiting there), and leave out an old path git never tracked. The pathspec goes **after** the message, and it is load-bearing: a
 bare `git commit` would sweep everything already staged into an ungated commit.
 This is also the one commit that may land on an integration branch rather than a
 feature branch — **`/review`**, **`/work`** and **`/draft --promote`** each make it

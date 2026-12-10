@@ -3,7 +3,7 @@ sidebar_position: 5
 sidebar_label: Generic Chat
 ---
 
-<!-- synced-from: platforms/chat/CHAT.md @ a4d9c3f4baf090e498e85d5257dde19d7793947d -->
+<!-- synced-from: platforms/chat/CHAT.md @ 0ab2187bb45a1270004a9ea1f471e62d51694b98 -->
 
 # Generic Chat
 

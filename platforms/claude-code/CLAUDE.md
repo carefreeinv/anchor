@@ -177,7 +177,7 @@ merge, and `main` only via `/review`'s promotion survey. Command:
 
 ## /commit-prep
 
-**Required before any commit that touches a path outside `.plans/`, and before any merge commit.** A commit whose paths are *entirely* under `.plans/` takes the **light path** instead: state what moved and why, then `git add .plans/` and `git commit -m "…" -- .plans/`; no CHANGELOG, no blog, no test run. Run `/commit-prep` (command:
+**Required before any commit that touches a path outside `.plans/`, and before any merge commit.** A commit whose paths are *entirely* under `.plans/` takes the **light path** instead: state what moved and why, then `git add` the new path and `git commit -m "…" -- <old path> <new path>`, naming only the plan files you moved or edited (never all of `.plans/`); no CHANGELOG, no blog, no test run. Run `/commit-prep` (command:
 `.claude/commands/commit-prep.md`): tests → CHANGELOG → blog-if-warranted.
 **Prep only** — does not commit. After a green prep, commit policy is under
 **`/work`** / standing rules (feature branch + worktree; merge to `dev` only via `/work`'s culmination answer + scoped gate; never to `main`).

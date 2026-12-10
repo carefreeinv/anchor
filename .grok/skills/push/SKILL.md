@@ -52,14 +52,15 @@ merges, no force, unless explicitly asked. Shipping a version is `/tag` +
    anything. No confirmation is skipped by default; there is no `--yes` that
    bypasses this (unlike `/deploy`) because a push is directly visible to
    collaborators the moment it lands.
-6. **Push.**
+6. **Push**, naming the ref in full so a `remote.<name>.push` mapping cannot
+   send it to another branch.
    ```bash
-   git push -u <remote> <branch>
+   git push -u <remote> refs/heads/<branch>:refs/heads/<branch>
    ```
    With `--tags`, first list the local tags that are reachable from `HEAD`
    and not yet on the remote, confirm that specific list, then:
    ```bash
-   git push --follow-tags <remote> <branch>
+   git push --follow-tags <remote> refs/heads/<branch>:refs/heads/<branch>
    ```
 7. **Report** the exact ref pushed, the remote URL/branch it landed on, and
    (if `--tags`) which tags went with it.

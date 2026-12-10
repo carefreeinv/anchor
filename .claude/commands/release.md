@@ -118,26 +118,29 @@ concern is recorded rather than discovered later.
 
 ### 4. Ship steps
 
-1. Confirm intent + version — or run [`/tag --suggest`](/skills/tag) and
+1. **Check the base before writing anything**
+   (`python scripts/branch_protection.py <base>`). **Protected** → do not release
+   there at all: no version commit, no tag, no push. Release from the integration
+   branch (`--base dev`) and land it on the protected branch through a pull
+   request. The release commit lands on the **checked-out** branch, so check that
+   one too: with `main` checked out at `dev`'s commit, check out `dev` first.
+   `anchor release` and `watch --release` refuse both cases themselves.
+2. Confirm intent + version — or run [`/tag --suggest`](/skills/tag) and
    accept its suggestion.
-2. Ensure the CHANGELOG has a **dated section** for that version (not only
+3. Ensure the CHANGELOG has a **dated section** for that version (not only
    `[Unreleased]`); fold in notes from the completed plans whose work is on
    the base.
-3. Run [`/commit-prep`](/skills/overview) if the tree is dirty; commit a
+4. Run [`/commit-prep`](/skills/overview) if the tree is dirty; commit a
    version bump if one is needed.
-4. [`/tag`](/skills/tag) an annotated tag at the release commit, on the
+5. [`/tag`](/skills/tag) an annotated tag at the release commit, on the
    release base.
-5. Push the release base and the tag (`python scripts/pending_merges.py`
+6. Push the release base and the tag by full name
+   (`git push <remote> refs/heads/<base>:refs/heads/<base> refs/tags/<tag>`, so a
+   `remote.<name>.push` mapping cannot redirect them; `python scripts/pending_merges.py`
    again is a cheap sanity check that nothing else got left behind) — or
    `gh release create` when `gh` is available and the user wants a GitHub
    Release.
-   **Protected base** (`python scripts/branch_protection.py <base>`): do not
-   release there at all — no version commit, no tag, no push. Release from the
-   integration branch (`--base dev`) and land it on the protected branch through
-   a pull request. The release commit lands on the **checked-out** branch, so
-   check that one too: with `main` checked out at `dev`'s commit, check out `dev`
-   first. `anchor release` and `watch --release` refuse both cases themselves.
-6. Print verify steps: `git describe --tags`, the list of unmerged work this
+7. Print verify steps: `git describe --tags`, the list of unmerged work this
    release deliberately excludes, and the release URL if one was created.
 
 ### `--dry-run`

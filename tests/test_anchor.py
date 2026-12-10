@@ -164,6 +164,20 @@ def test_bare_anchor_empty_folder_non_tty_names_parent_and_init(
     assert sorted(p.name for p in new.iterdir()) == ([".envrc"] if hidden else [])
 
 
+def test_bare_anchor_inside_the_plans_tree_is_the_project(tmp_path, monkeypatch, capsys):
+    _parent_project(tmp_path, "manifest")
+    drafts = tmp_path / ".plans" / "drafts"
+    drafts.mkdir(parents=True, exist_ok=True)
+    monkeypatch.chdir(drafts)
+    assert anchor._own_folder_below(drafts, tmp_path) is False
+    _tty(monkeypatch, False)
+    monkeypatch.setattr("builtins.input", _no_input)
+    anchor.main([])
+    out = capsys.readouterr().out
+    assert f"already set up for Anchor at {tmp_path.resolve()}" in out
+    assert "inside the Anchor project" not in out
+
+
 @pytest.mark.parametrize("reply", ["", "n"])
 def test_bare_anchor_empty_folder_tty_offers_init(tmp_path, monkeypatch, capsys, reply):
     _parent_project(tmp_path, "manifest")
