@@ -89,68 +89,14 @@ Flags may combine with a slug: `/review --no-launch my-slug`.
 
 ## Hard rules
 
-1. **One decision per invocation in single-item mode; in batch mode, one
-   complete decision per plan.** Single-item mode (a named slug, `--promote`,
-   `--skip-ai`, `--no-batch`/`--single`, fewer than 2 eligible plans, or batching
-   switched off by setting) is exactly the pre-batch behavior: either one plan
-   review **or** one promotion review, never both, never auto-start the next plan;
-   footer may note remaining queue count only. **Batch mode is the default for
-   bare `/review` when 2+ plans are eligible**: it repeats the full per-plan
-   pipeline (including a **required, never-inferred survey per plan** — see
-   "Batch mode" below) up to `N` times in one invocation. Promotion review is never
-   batched — see Batch mode.
-2. **Pipeline order** (plan mode):
-
-   ```text
-   select → checkout (if safe) → evidence + optional launch
-          → AI code review (fresh context)
-          → present package
-          → survey → follow-ups
-          → merge feature → integration (on Approve)
-          → lane move to completed/ (only after merge success or “nothing to merge”)
-   ```
-
-   Promotion mode:
-
-   ```text
-   detect empty queue + ahead → evidence (log/shortstat)
-        → optional AI on mainline..integration
-        → survey Promote / Skip / Defer
-        → merge integration → mainline (on Promote)
-   ```
-
-   Do **not** open the survey before the AI pass finishes (or a clear
-   “AI pass skipped/failed: …” message), unless `--skip-ai`.
-   **Never** move to `completed/` or open a PR on critic **REVISE**. This skill
-   is the **human-assisted** critic + survey. The autonomous critic loop
-   (work → review → review → PR) lives in `/work` §6; it does not survey and
-   it must not be run as a silent extra step of this pipeline.
-3. **AI is advisory** for merges and human lane moves. Survey is authoritative
-   here. Autonomous `/work` treats critic **ACCEPT** as a hard gate for
-   archive-on-branch + PR — that is a different workflow, not this skill
-   auto-approving.
-4. **`review-needed/` → `completed/`** only after survey **Approve** (+
-   override follow-up when AI was REVISE/ESCALATE) **and** the feature→integration
-   merge succeeded (or there was nothing to merge). Re-prompt on ambiguous free text.
-   If autonomous `/work` already archived the plan on the feature branch, Approve
-   merge is “nothing to archive”.
-5. **Needs Work** → **`bugs/` or `features/`** (inferred), **never**
-   `in-progress/`. Actionable notes required first. **No merge** on Needs Work.
-6. **Merge only after human survey Approve / Promote.** Never merge on AI ACCEPT
-   alone. **Never force-push. Never delete branches** unless the human explicitly
-   asks after a successful merge (default: leave `feature/<slug>`). **Push to
-   `origin` only** with confirm after local success, or when `--push` was set
-   (still confirm once). Default is **local merge only**.
+1. **One decision per invocation in single-item mode; in batch mode, one complete decision per plan.** Single-item mode (named slug, `--promote`, `--skip-ai`, `--no-batch`/`--single`, fewer than 2 eligible plans, or batching switched off by setting) is the pre-batch behavior: one plan review **or** one promotion review, never both, never auto-start the next plan; the footer may note the remaining queue count only. **Batch mode is the default for bare `/review` when 2+ plans are eligible**: it repeats the full per-plan pipeline, including a **required, never-inferred survey per plan**, up to `N` times in one invocation. Promotion review is never batched.
+2. **Pipeline order** (plan mode): `select → checkout (if safe) → evidence + optional launch → fresh-context AI review → present package → survey → follow-ups → merge feature→integration on Approve → move to completed only after merge success or "nothing to merge"`. Promotion mode: `detect empty queue + ahead → evidence (log/shortstat) → optional AI on mainline..integration → survey Promote/Skip/Defer → merge on Promote`. Do not ask for Approve/Needs Work before the AI pass finishes (or a clear "AI pass skipped/failed: …" message), unless `--skip-ai`. **Never** move to `completed/` or open a PR on critic **REVISE**. This skill is the **human-assisted** critic + survey; the autonomous critic loop (work → review → review → PR) lives in `/work` §6 and must not run as a silent extra step here.
+3. **AI is advisory** for merges and human lane moves; the human survey is authoritative. Autonomous `/work` treats critic **ACCEPT** as a hard gate for archive-on-branch + PR — a different workflow, not this skill auto-approving.
+4. **`review-needed/` → `completed/`** only after **Approve** in the survey (plus any required override follow-up) **and** a successful feature→integration merge (or nothing to merge). A weak "lgtm" without a survey choice does not complete — re-prompt when ambiguous. If autonomous `/work` already archived the plan on the feature branch, Approve merge is "nothing to archive".
+5. **Needs Work** → **`bugs/` or `features/`** (inferred), **never** `in-progress/`. Actionable notes required first. **No merge** on Needs Work.
+6. **Merge only after human survey Approve / Promote.** Never merge on AI ACCEPT alone. **Never force-push. Never delete branches** unless the human explicitly asks after a successful merge (default: leave `feature/<slug>`). **Push to `origin` only** with confirm after local success, or when `--push` was set (still confirm once). Default is **local merge only**.
 7. Preserve basenames (including `.local.md`) on every move.
-8. **Executors never merge; `/work` may land only what its operator just watched.**
-   A `/work` session may merge `feature/<slug>` → **integration only**, and only
-   when the operator answers its end-of-run culmination question in-session *and*
-   the branch passes the scoped-merge gate (`scripts/merge_feature.py`). Unattended
-   and fleet runs never merge (they open a PR after critic **ACCEPT** via
-   `/work` §6), and **this skill is the only route to `main`**. A plan arriving
-   in `review-needed/` was not merged by `/work`. Only this skill after survey
-   may land branches on integration/mainline. This skill **never auto-opens a
-   PR**.
+8. **Executors never merge; `/work` may land only what its operator just watched.** A `/work` session may merge `feature/<slug>` → **integration only**, and only when the operator answers its end-of-run culmination question in-session *and* the branch passes the scoped-merge gate (`scripts/merge_feature.py`). Everything else stays here: unattended/fleet runs never merge (they open a PR after critic **ACCEPT** via `/work` §6), and **this skill is the only route to `main`/`master`** (empty-queue Promote). A plan that arrives in `review-needed/` was not merged by `/work` — review it normally. This skill **never auto-opens a PR**.
 
 ## Integration / mainline resolution
 

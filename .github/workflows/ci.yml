@@ -33,6 +33,9 @@ jobs:
       - name: Harness budget
         run: python3 scripts/check_harness_budget.py
 
+      - name: Doctrine budget
+        run: python3 scripts/doctrine_budget.py --check
+
       - name: Verify the package installs and the console script works
         run: |
           python -m venv /tmp/anchor-install-check

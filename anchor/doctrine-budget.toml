@@ -1,0 +1,90 @@
+# Anchor doctrine budget. Ratchet: CI fails if an always-loaded rule or command
+# file grows past these ceilings. To add doctrine, cut the same number of words
+# somewhere in the budget, or raise a ceiling in the same diff and record why in
+# [reasons]. This is the same discipline as anchor/harness-budget.toml.
+#
+# Measured 2026-12-11 with `python3 scripts/doctrine_budget.py --tokens`.
+# `words` is the dependency-free CI ratchet. `tokens` are exact cl100k_base
+# counts (tiktoken 0.14.0) recorded for the savings report, not enforced in CI.
+#
+# What the 2026-12-11 pass changed (words / tokens):
+#   session total     9,682 / 16,671  ->   6,628 / 11,502  (-31.5% / -31.0%)
+#   all doctrine     71,436 / 123,551  ->  66,001 / 113,934  (-7.6% / -7.8%)
+#   mythos-core       2,109 /  3,144  ->   1,240 /  1,898  (-41.2% / -39.6%)
+#   Claude CLAUDE.md  2,576 /  4,545  ->   1,439 /  2,569  (-44.1% / -43.5%)
+#   Grok GROK.md      2,807 /  5,182  ->   1,759 /  3,235  (-37.3% / -37.6%)
+#   /work (Claude)    7,241 / 12,408  ->   6,075 / 10,287  (-16.1% / -17.1%)
+#   /work (Grok)      7,059 / 12,144  ->   5,908 / 10,058  (-16.3% / -17.2%)
+
+[ceilings]
+session_words = 6628
+platform_other_words = 833
+reference_words = 6438
+commands_words = 52102
+all_words = 66001
+
+[ceilings.files]
+".claude/commands/anchor.md" = 333
+".claude/commands/audit.md" = 1533
+".claude/commands/commit-prep.md" = 1338
+".claude/commands/config.md" = 385
+".claude/commands/deploy.md" = 2677
+".claude/commands/draft.md" = 1112
+".claude/commands/fleet-watch.md" = 383
+".claude/commands/install-anchor.md" = 230
+".claude/commands/local-models.md" = 508
+".claude/commands/optimize.md" = 1489
+".claude/commands/push.md" = 549
+".claude/commands/release.md" = 1246
+".claude/commands/review.md" = 4707
+".claude/commands/tag.md" = 735
+".claude/commands/work.md" = 6075
+".grok/skills/anchor/SKILL.md" = 1757
+".grok/skills/audit/SKILL.md" = 1596
+".grok/skills/commit-prep/SKILL.md" = 877
+".grok/skills/config/SKILL.md" = 328
+".grok/skills/deploy/SKILL.md" = 2735
+".grok/skills/draft/SKILL.md" = 1847
+".grok/skills/fleet-watch/SKILL.md" = 909
+".grok/skills/install-anchor/SKILL.md" = 916
+".grok/skills/local-models/SKILL.md" = 2976
+".grok/skills/optimize/SKILL.md" = 1563
+".grok/skills/push/SKILL.md" = 601
+".grok/skills/release/SKILL.md" = 1335
+".grok/skills/review/SKILL.md" = 4665
+".grok/skills/tag/SKILL.md" = 789
+".grok/skills/work/SKILL.md" = 5908
+"anchor/ANCHOR.md" = 3030
+"anchor/capacity-routing.md" = 982
+"anchor/model-fitness.md" = 2426
+"anchor/system-prompts/mythos-core.md" = 1240
+"platforms/aider/AIDER.md" = 833
+"platforms/chat/CHAT.md" = 2190
+"platforms/claude-code/CLAUDE.md" = 1439
+"platforms/grok-build/GROK.md" = 1759
+
+[baseline]
+# Words before the 2026-12-11 trim. Exact token counts are in the header comment.
+"anchor/system-prompts/mythos-core.md" = 2109
+"platforms/claude-code/CLAUDE.md" = 2576
+"platforms/grok-build/GROK.md" = 2807
+"platforms/chat/CHAT.md" = 2190
+"platforms/aider/AIDER.md" = 833
+".claude/commands/work.md" = 7241
+".grok/skills/work/SKILL.md" = 7059
+".claude/commands/review.md" = 4743
+".grok/skills/review/SKILL.md" = 4693
+"anchor/ANCHOR.md" = 3030
+"anchor/model-fitness.md" = 2426
+"anchor/capacity-routing.md" = 982
+
+[baseline.totals]
+session_words = 9682
+platform_other_words = 833
+reference_words = 6438
+commands_words = 54483
+all_words = 71436
+
+[reasons]
+# Empty unless a ceiling was raised. Name the file, the old and new ceiling, and
+# what was cut (or why the growth is worth its per-invocation cost).
