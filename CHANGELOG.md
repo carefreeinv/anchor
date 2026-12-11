@@ -6,6 +6,16 @@ Newest first.
 
 ## [Unreleased]
 
+### Added
+
+- **A doctrine token budget and measurement script.** `scripts/doctrine_budget.py` counts every always-loaded rule file and command/skill file; `anchor/doctrine-budget.toml` holds a word ceiling per file and per group, enforced in CI. To add doctrine, cut the same number of words or raise a ceiling and record the reason.
+- **A measured savings report on the docs site.** `docs/docs/tooling/doctrine-budget.md` records the before/after word and token counts for the 2026-12-11 pass.
+
+### Changed
+
+- **Leaner always-loaded doctrine.** `mythos-core.md` rules 9–17 now state the gate, the token, and the stop condition, with elaboration moved to the reference file the rule already names (`.anchor/model-fitness.md`, `.anchor/ANCHOR.md`, `.anchor/templates/handoff.md`). The Claude Code and Grok Build standing-rule files follow the same shape and point at those references. Measured: session rules 9,682 → 6,628 words (16,671 → 11,502 `cl100k_base` tokens, −31.0%).
+- **Leaner `/work` model-fit guidance on both platform surfaces.** The mechanical fit rules stay; the long explanation now points at `.anchor/model-fitness.md` and `scripts/plan_fit.py`. `/work` drops from 7,241 to 6,075 words (Claude) and 7,059 to 5,908 (Grok), about 17% fewer tokens per invocation. Every `SUGGEST-ESCALATE:`, `SUGGEST-REROUTE:`, `SUGGEST-DOWNGRADE:`, and `TEMPORARY-COORDINATOR:` contract is unchanged.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

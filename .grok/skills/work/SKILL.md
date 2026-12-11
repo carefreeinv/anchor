@@ -179,222 +179,63 @@ Plan headers SHOULD include:
 - **Preferred models:** <names and/or tiers>
 ```
 
-Tiers: `small` | `mid` | `reasoner` | `frontier` (see `.anchor/templates/plan.md`,
-`.anchor/ANCHOR.md` routing, `.anchor/model-fitness.md`). Absent field → treat as
-**mid** (any solid executor; not a free pass for wasteful frontier pickup of
-obviously trivial work after you load the Goal) — a **ceiling hint, not a
-floor**: it does not exclude `small`.
+Tiers: `small` | `mid` | `reasoner` | `frontier`. Absent → treat as **mid** (a ceiling hint, not a floor; it does not exclude `small`). Full rules: `.anchor/model-fitness.md`.
 
-### Know yourself
+### Know yourself (three inputs)
 
-Before selecting a plan, identify **all three**:
-
-1. **Model name + fit tier** — your identity is the **harness/system-prompt**
-   product name (or an explicit `/model`/`--model`/endpoint override), never a
-   guess from training weights. Use `.anchor/model-fitness.md` and the
-   plan-template table. **Name and catalog tier win over vibes** — e.g. if the
-   harness says "You are Grok 4.6", you report **Grok 4.6** and match Preferred
-   `mid`/named "Grok 4.6"; report Grok 4.5 only when the harness actually says
-   4.5. Temporary-coordinator eligibility is not the same as “treat every `mid`
-   plan as overqualified.”
-2. **Cost posture** when the product supports it: current **reasoning effort** /
-   thinking mode if known (`low` | `medium` | `high` | `xhigh` | …). **Grok family
-   effort map (4.5/4.6):** reported effort sets **effective fit tier**
-   (`low`→mid, `medium`/`high`→reasoner, `xhigh`→frontier; **unknown effort →
-   mid**). Report `<harness-named product> @ <effort> → effective <tier>` before
-   Preferred matching — e.g. `Grok 4.6 @ high → effective reasoner` (a lookup by
-   harness name, never a pick from the cost ladder). **Non-Grok products:** high
-   effort remains a **cost dial only**, not a tier promotion.
-3. **Cheaper capacity** on this host/fleet (next subsection) — required whenever
-   fit is poor **or** the top ready work is `small`/`mid` while this session is
-   expensive (true higher tier, or mid model stuck on high effort).
+1. **Name + tier** from the harness/system-prompt product name (or an explicit `/model` / `--model` override), never a guess from training weights. Name and catalog tier win over vibes.
+2. **Effort** when the product reports it. **Grok only:** `low`→mid, `medium`/`high`→reasoner, `xhigh`→frontier; unknown→mid. Report `<product> @ <effort> → effective <tier>` before matching. On non-Grok products effort is a **cost dial only**, never a tier promotion.
+3. **Cheaper capacity** on this host/fleet (below).
 
 ### Let the script decide fit
 
-Do not judge fit by reading plan headers — it is a mechanical rule, and models
-get it wrong in both directions. Ask:
+Do not judge fit by reading headers; the rule is mechanical and models get it wrong both ways. Run:
 
 ```bash
 python scripts/plan_fit.py --tier <yours> [--model <name>] [--effort <current>]
 ```
 
-One `take:`/`skip:` line per ready plan with the reason, plus an effort note when
-your dial is off for that plan's tier (`--endpoint <name>` instead of `--tier`
-for fleet workers; `--json` for tooling). It is read-only — claim with
-`plan_select.py --next --claim` once you have picked. Its verdicts *are* the
-rules below; if your judgment disagrees with it, the script is right.
+One `take:`/`skip:` line per ready plan with the reason (`--endpoint <name>` for fleet workers; `--json` for tooling). It is read-only; claim with `plan_select.py --next --claim` once picked. Its verdicts *are* the rules below — if your judgment disagrees, the script is right.
 
 ### Cheaper capacity probe
 
-Before hard-skipping overqualified work, and when about to burn a high-cost
-session on `small`/`mid` Preferred, probe for a **lesser configured executor**:
+Before hard-skipping overqualified work, or burning a high-cost session on `small`/`mid` work, check `scripts/endpoints.yaml` (or the project registry): map `swarm`→`small`, `executor`|`executor-heavy`|`detached`→`mid`, `reasoner`→`reasoner`, `frontier`→`frontier`; keep endpoints at or below the plan's highest Preferred tier. Listed ≠ live — verify reachability. Also check product-local models and the model priority in `.anchor/conventions.md`. If a cheaper reachable worker fits, **do not claim the plan here**: print one dispatch line (`anchor work --list --endpoint <name>` or `python scripts/work_once.py --once --ensure-worktree --endpoint <name> --registry scripts/endpoints.yaml`) and leave it unclaimed. If none is reachable, you are the available executor: use the effort right-size below, do not permanent-refuse.
 
-1. **Fleet registry:** `scripts/endpoints.yaml` (or project registry). Map
-   registry tiers → fit tiers: `swarm`→`small`,
-   `executor`|`executor-heavy`|`detached`→`mid`, `reasoner`→`reasoner`,
-   `frontier`→`frontier`. Keep endpoints whose mapped tier is **≤** the plan’s
-   highest Preferred tier (or named models that match Preferred).
-2. **Reachability:** listed ≠ live. A cheap connect/list (or prior known-down
-   note) is enough; unreachable workers do not count as delegation targets.
-3. **Product-local models:** smaller models registered in this harness (custom
-   OpenAI-compatible endpoints, local NIM, etc.).
-4. **Project conventions:** model-priority / Preferred orchestrator in
-   `.anchor/conventions.md` or `ANCHOR-CONVENTIONS.md` when present.
+### Effort right-size (same model)
 
-**If a cheaper reachable worker fits the plan:** do **not** claim it on bare
-`/work` in this expensive session. Print one line with the dispatch path, e.g.:
+Map the plan's highest Preferred tier to a suggested effort; emit a pasteable command. Never silently change settings only the human can.
 
-```text
-anchor work --list --endpoint <name>
-python scripts/work_once.py --once --ensure-worktree --endpoint <name> --registry scripts/endpoints.yaml
-```
+| Preferred | Suggested effort |
+|-----------|------------------|
+| `small`, `mid` | `low` (Grok: **`low` only**; `medium` already → reasoner) |
+| `reasoner`, `frontier` | `high`; `xhigh` only for 4.6 long-horizon work |
 
-(or “open a session on \<model\>”). Leave the plan unclaimed for that worker.
-
-**If none are configured or reachable:** you are the available executor — do
-**not** permanent-refuse mid work. Apply **same-model cost right-size** (next)
-and/or wait for the operator to paste the suggested command.
-
-### Reasoning effort / same-model cost right-size
-
-When no cheaper worker is available (or the operator already chose this model
-to clear the backlog), map the plan’s Preferred tier → a suggested effort and
-**emit a pasteable platform command**. Never silently change product settings
-yourself if only the human/UI can.
-
-| Preferred (use highest listed tier) | Suggested effort on reasoning models |
-|-------------------------------------|--------------------------------------|
-| `small` | `low` (or `minimal` / `none` if the product offers them) |
-| `mid` | `low` (Grok: **`low` only** — `medium` already → reasoner) |
-| `reasoner` | `high` |
-| `frontier` | `high` or `xhigh` as needed |
-
-**Pasteable commands (use what this product documents):**
-
-| Product | Lower cost for `small`/`mid` work | Raise for `reasoner`+ work |
-|---------|-----------------------------------|----------------------------|
-| **Grok Build (TUI)** | `/effort low` — or `/model <id> low` | `/effort high` or `/effort xhigh` (4.6) |
-| **Grok CLI / headless** | `--effort low` / `--reasoning-effort low` | `--effort high` |
-| **API (Grok-class)** | `reasoning_effort: "low"` | `"high"` |
-| **Nemotron / Qwen3 hybrid** | thinking **off** for bulk execute | thinking **on** for plan/critic |
-| **No effort dial (e.g. some Claude sessions)** | switch session to Haiku / local executor | switch up a tier |
-
-Effort vs fit:
-
-- **Grok + reported effort:** use **effective tier** for good/under/overqualified
-  (e.g. Grok 4.6 @ high is effective reasoner — **overqualified for Preferred `mid`/`small` only**;
-  Grok 4.6 @ xhigh is effective frontier — **overqualified for `small`, `mid`, and `reasoner`**;
-  Grok @ low (or omitted) is mid — underqualified for Preferred `reasoner`/`frontier` only;
-  **Grok @ medium already promotes to reasoner** (overqualified for mid-only — use `low`);
-  Grok 4.5 @ xhigh coerces to high → reasoner, not frontier). Pass
-  `--effort` to `plan_fit` / `work_once` when known.
-- **Good fit + wasteful effort on `small`/`mid` Preferred:** print the lower-effort
-  command (`/effort low`) in one line, then **execute** (or pause one turn if the
-  operator must apply a slash command first). On **non-Grok** models, do **not**
-  reclassify as overqualified solely because effort is high.
-- **True overqualified** (effective tier above all Preferred, e.g. Fable or
-  Grok@xhigh or Fable on `small`/`mid` only) **+ no cheaper worker + operator needs progress:**
-  suggest lower effort / cheaper endpoint **and** `/work --no-fit-check` if needed;
-  stop unless they insist. Use Rule 2's terse skip format.
-- **Underqualified:** still skip. On Grok, suggest **raising** `/effort` (medium /
-  high / xhigh on 4.6) when the map would make you eligible; on other products,
-  cranking effort is not a substitute for a stronger model.
+Commands: Grok TUI `/effort low|high|xhigh` (or `/model <id> low`); Grok CLI `--effort low`; API `reasoning_effort: "low"`; Nemotron/Qwen3 thinking **off** for bulk execute, **on** for plan/critic. No dial → switch session tier. Pass `--effort` to `plan_fit` / `work_once` when known, and use the **effective** tier for the fit decision.
 
 ### Matching
 
-A plan is a **good fit** if you match any listed name (fuzzy: "Sonnet",
-"Sonnet-class", "Claude Sonnet 5", "Grok 4.5") or your tier is among the listed
-tiers / clearly in the same class.
+A plan is a **good fit** if you match a listed name (fuzzy) or your tier is among the listed tiers / same class.
 
 | Fit | Meaning | Bare `/work` |
 |-----|---------|--------------|
-| **good** | You are in Preferred models / same class | Eligible (apply effort right-size if needed) |
-| **overqualified** | You are a clearly higher **tier** than all preferred (e.g. Fable/frontier on `small`/`mid` only) | **Skip** (Rule 2 format) if cheaper capacity exists; else probe + effort/`--no-fit-check` suggestions |
-| **underqualified** | Every **tier** the plan lists is above yours (e.g. it lists `reasoner`/`frontier` only and you are `mid`) | **Skip** (Rule 2 format) — leave for stronger models |
-| **unknown** | No **Preferred models** line, or a list with no tier and no name you match | **Eligible** — claim after a one-line fit note (this is what `work_once.py` does) |
+| **good** | listed, or same class | eligible (apply effort right-size) |
+| **overqualified** | clearly higher tier than all Preferred | skip if cheaper capacity exists; else effort / `--no-fit-check` suggestion |
+| **underqualified** | every listed tier is above yours | skip; leave for stronger models |
+| **unknown** | no Preferred line, or no tier/name you match | eligible (one-line fit note) |
 
-### Do not under-rate yourself (the floor is a tier, not a vibe)
+**Do not under-rate yourself.** Only listed **tiers** set the floor; names are extra good-fit hits, never a raised bar. A names-only list you do not match is *unknown*, not underqualified. A missing Preferred line does not gate. A hard step inside a good-fit plan is not a fit failure — claim it and route or escalate that step. Escalate on your weak column and orchestration work, not on a stronger model existing.
 
-Symmetric to the cheaper-capacity probe above: an unnecessary skip stalls the
-backlog exactly the way a wasteful frontier pickup burns credits. Before you
-classify yourself **underqualified**, check all four:
-
-1. **Only listed tiers set the floor.** `small | mid | reasoner | frontier` are
-   the gate. Product **names** in the list are *extra* good-fit hits, never a
-   raised floor — `**Preferred models:** mid, Claude Sonnet 5, Grok 4.5` is a
-   **good** fit for any `mid` worker, named or not.
-2. **Names-only lists do not gate.** A list of only names, none of them you, is
-   **unknown** — eligible after a one-line fit note. (`classify_fit` in
-   `scripts/plan_select.py` returns `unknown` here; a session that skips is
-   stricter than the harness, and wrong.)
-3. **A missing Preferred line does not gate.** Unlabeled work is unlabeled, not
-   reserved for a higher tier.
-4. **A hard step inside a good-fit plan is not a fit failure.** Difficulty you
-   find *after* claiming is a per-step **Route to** / `## Escalation triggers`
-   question, or a return-to-ready hand-back — not grounds to refuse the claim.
-   Claim it, run the steps you own, escalate the step.
-
-Escalate on your **weak column** (`.anchor/model-fitness.md`) and on
-orchestration-class work — not on the mere existence of a stronger model. "A
-better model could do this" is true of nearly every plan and is not a fit
-verdict.
-
-**Specialty axis (dual-axis fit):** after power/tier fit is OK, judge whether
-you are the right *kind* of model for the plan (profiles in
-`.anchor/model-fitness.md`: `coding-agent`, `terminal-agent`, `critic`,
-`planner`, `general-chat`, `multimodal`, `swarm-local`). Material specialty
-mismatch → entire first line `SUGGEST-REROUTE: <target or profile> — <reason>`
-and stop unless the operator insists (same insist contract as escalate). Example:
-swarm-local / general-chat session leaving multi-file software for
-`coding-agent`. Good fit on **both** power and specialty → silence. Preferred
-models may list profile tags next to tiers; mechanical `plan_fit` / pickers still
-use tiers + names only — profile tags guide self-assessment.
+**Specialty axis:** after power fits, judge whether you are the right *kind* of model (profiles in `.anchor/model-fitness.md`). Material mismatch → entire first line `SUGGEST-REROUTE: <target or profile> — <reason>`, stop unless the operator insists. Good on both axes → silence.
 
 ### Rules
 
-1. **Bare `/work`:** never start a plan that is overqualified or underqualified
-   for you. Pick the highest-priority **good** fit instead. On good-fit
-   `small`/`mid` work, still run the effort right-size note when the session is
-   on high reasoning cost.
-2. **All ready plans are poor fit — keep the refusal short.** A skip is a
-   one-line verdict plus at most two `→` lines, then **stop**. Do not silently
-   burn the wrong tier — and do not pad the refusal either:
-
-   ```text
-   skip: features/<slug> — underqualified (Preferred: reasoner; you: Sonnet 5/mid)
-   → python scripts/work_once.py --once --ensure-worktree --endpoint h100-nemotron --registry scripts/endpoints.yaml
-   → /work --no-fit-check <slug> to run it here anyway
-   ```
-
-   One verdict line **per skipped plan** (a table only past ~4). The probe
-   appears *only* as the target in the `→` line — narrating what you checked and
-   what was unreachable is noise unless it changes the recommendation or the
-   user asks. Do **not** restate the plan's Goal, re-derive the fit rules, or
-   justify the tier call at length; the verdict line already says it. No
-   `## Result` footer on a turn that did no work.
-3. **`--no-fit-check`:** disable Preferred-models / tier filtering for this
-   invocation only. Still pick **one** plan by normal lane/Value priority (or
-   the named slug/path). Still **state fit in one line** before executing so the
-   mismatch is visible — do not pretend the recommendation matched. Still
-   suggest effort right-size when applicable. Does **not** mean “run every plan
-   in `.plans/`.”
-4. **User names slug/path** (without `--no-fit-check`): explicit target overrides
-   the skip — but **state the fit mismatch in one line first**, then proceed.
-   Include effort/delegate suggestions when the mismatch is cost, not capability.
-5. **`--list`:** for each ready plan show path, lane (from directory), Priority,
-   Value, Preferred models, and your fit (`good` / `overqualified` / `underqualified` /
-   `unknown`). Optionally note suggested effort and any cheaper endpoint that
-   would fit. Do not implement. Fit is still computed under `--list` even if
-   `--no-fit-check` is also passed (list is informational).
+1. **Bare `/work`:** pick the highest-priority **good** fit; never start over- or underqualified work.
+2. **All ready plans poor fit:** one `skip:` line per plan plus at most two `→` lines, then stop. Do not narrate probes that did not change the recommendation. No `## Result` footer when no work ran.
+3. **`--no-fit-check`:** disables Preferred/tier filtering for this invocation only. Still pick one plan and still state the mismatch in one line.
+4. **A named slug/path** overrides the skip; state the mismatch first, then proceed.
+5. **`--list`:** show path, lane, Priority, Value, Preferred models, and fit; optionally suggested effort and a cheaper endpoint. Do not implement.
 6. Per-step **Route to** still applies after load for mixed-difficulty steps.
-7. **Operator already said use this model efficiently / no local yet:** treat
-   as authorization to execute **good-fit** (and explicit-target) work here after
-   stating the effort command; still probe so you can recommend local setup
-   later (`/local-models`, registry entries) without blocking progress now.
-
-Right-size works both ways: expensive models leave cheap work for cheaper
-workers when those exist; when they do not, same-model effort downshift keeps
-the queue moving. Small models do not grab architecture plans to "try hard."
+7. **"Use this model efficiently / no local yet"** authorizes good-fit (and named) work here after stating the effort command; still probe so you can recommend local setup later.
 
 ## Steps
 
