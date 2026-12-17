@@ -8,6 +8,7 @@ Claude Code: claude mcp add model-fleet -- python /path/to/mcp/model-fleet/serve
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -40,7 +41,15 @@ for _scripts in (REPO / ".anchor" / "scripts", REPO / "scripts"):
         sys.path.insert(0, str(_scripts))
         break
 
-from anchor_client import Fleet, has_required_footer, load_prompt, project_root_from  # noqa: E402
+from anchor_client import (  # noqa: E402
+    EmptyAssistantText,
+    Fleet,
+    TypedJudgmentError,
+    has_required_footer,
+    load_prompt,
+    project_root_from,
+    typed_judgments_enabled,
+)
 from inference_load import (  # noqa: E402
     endpoint_refusal,
     get_load_policy,
@@ -146,6 +155,55 @@ def delegate_parallel_review(task_spec: str, work: str) -> str:
             else f"DISAGREEMENT ({verdicts[0][1]} vs {verdicts[1][1]}) — HOLD for human/frontier review")
     body = "\n\n".join(f"--- critic {n} ({v}) ---\n{o[:3000]}" for n, v, o in verdicts)
     return f"{head}\n\n{body}"
+
+
+JUDGE_SYSTEM = (
+    "You answer with exactly one JSON object and nothing else: "
+    '{"answer": "<one of the choices>"}. The answer must be one of the '
+    "choices given in the question; never explain, never add keys."
+)
+
+
+@mcp.tool()
+def judge(question: str, choices: list[str], role: str = "tuner") -> str:
+    """Opt-in typed judgment: a closed-set decision answered as structured output
+    (JSON schema, tiny max_tokens) instead of a free-form chat completion, so
+    classifications/verifications cost a handful of tokens. NEVER required —
+    when typed judgments are off (the default), this returns a one-line refusal
+    naming the opt-in and `delegate` remains the way to send work.
+
+    Opt in globally with ANCHOR_TYPED_JUDGMENTS=1 or per endpoint with the
+    `typed_judgments: true` quirk in endpoints.yaml. `choices` must be a
+    non-empty list of the allowed answers; returns JSON
+    {"endpoint": ..., "answer": ...}. If the picked endpoint is local and the
+    site inference-load policy bars it, returns a LOAD-LIMITED refusal instead
+    of sending anything."""
+    cleaned = [str(c).strip() for c in (choices or []) if str(c).strip()]
+    if not cleaned:
+        return "JUDGE-ERROR: choices must be a non-empty list of allowed answers"
+    f = fleet()
+    try:
+        ep = f.pick(role)
+    except LookupError as exc:
+        return f"JUDGE-ERROR: {exc}"
+    if not typed_judgments_enabled(ep):
+        return (
+            "typed judgments are OFF (opt-in: ANCHOR_TYPED_JUDGMENTS=1, or the "
+            "endpoint's `typed_judgments: true` quirk). Nothing was sent; use "
+            "delegate() for a free-form chat completion."
+        )
+    refused = load_refusal(ep)
+    if refused:
+        return refused
+    try:
+        answer = ep.judge_choice(
+            [{"role": "system", "content": JUDGE_SYSTEM},
+             {"role": "user", "content": f"CHOICES: {', '.join(cleaned)}\n\nQUESTION:\n{question}"}],
+            choices=cleaned, name="fleet_judgment", max_tokens=64,
+        )
+    except (TypedJudgmentError, EmptyAssistantText) as exc:
+        return f"JUDGE-ERROR: {exc}"
+    return json.dumps({"endpoint": ep.name, "answer": answer})
 
 
 @mcp.tool()

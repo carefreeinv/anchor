@@ -8,6 +8,7 @@ Tools:
 - `lookup_endpoint(name)` — full non-secret detail for one endpoint, on demand (never a default include; `ANCHOR_API_KEY` stays an environment read, never a registry field)
 - `delegate(task_spec, role, thinking)` — send a self-contained spec to a worker; output is format-gated
 - `delegate_parallel_review(task_spec, work)` — two independent critics must agree (Space-1 verify-twice rule); disagreement → HOLD
+- `judge(question, choices, role)` — **opt-in** typed judgment: a closed-set decision answered as structured JSON (tiny token budget) instead of a free-form chat completion. Off by default (`ANCHOR_TYPED_JUDGMENTS=1` or the endpoint's `typed_judgments: true` quirk turns it on; while off it returns a one-line refusal naming the opt-in). Never required — `delegate` remains the general path
 - `fleet_health` — reachability sweep
 
 ## Install

@@ -223,18 +223,20 @@ def critic_wall_seconds() -> float:
     return val if val > 0 else CRITIC_WALL_SECONDS
 
 
-def _chat_bounded(ep, msgs, *, wall: float, **kw) -> str:
-    """``ep.chat`` that fails closed after ``wall`` seconds instead of hanging.
+def _chat_bounded(ep, msgs, *, wall: float, method: str = "chat", **kw):
+    """``getattr(ep, method)(msgs, **kw)`` that fails closed after ``wall`` seconds.
 
     The HTTP layer retries each request, so a stalled endpoint can hold a
     review for tens of minutes. The worker is a daemon thread: on timeout it is
     abandoned (it cannot be killed) and the critic is reported not delegated.
+    ``method`` is ``"chat"`` everywhere except the opt-in typed verdict
+    (``"judge"``), which returns a dict instead of text.
     """
     box: dict[str, object] = {}
 
     def run() -> None:
         try:
-            box["text"] = ep.chat(msgs, **kw)
+            box["text"] = getattr(ep, method)(msgs, **kw)
         except BaseException as exc:  # noqa: BLE001 — re-raised on the caller's thread
             box["exc"] = exc
 
@@ -245,11 +247,29 @@ def _chat_bounded(ep, msgs, *, wall: float, **kw) -> str:
         raise NotDelegated(f"{ep.name}: no reply within {wall:g}s (critic wait bound)")
     if "exc" in box:
         raise box["exc"]  # type: ignore[misc]
-    return str(box.get("text") or "")
+    result = box.get("text")
+    # chat() returns text; judge() returns a dict — keep the typed answer raw.
+    return str(result or "") if method == "chat" else result
 
 
 # Reasoning effort asked of the fleet for judgment steps (per-effort priority lists).
 JUDGMENT_EFFORT = {"critic": "high", "planner": "high"}
+
+# Opt-in typed critic verdict: when typed judgments are on for the endpoint
+# (ANCHOR_TYPED_JUDGMENTS=1 or its typed_judgments quirk), the critic answers
+# this schema instead of free text; the reply is re-rendered as
+# "## Verdict\n<verdict>\n\n## Notes\n<notes>" so critic_verdict() and the rest
+# of the review path see the same shape as a free-form reply.
+CRITIC_VERDICT_CHOICES = ("ACCEPT", "REVISE", "ESCALATE")
+CRITIC_VERDICT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": list(CRITIC_VERDICT_CHOICES)},
+        "notes": {"type": "string"},
+    },
+    "required": ["verdict"],
+    "additionalProperties": False,
+}
 
 
 def delegate(
@@ -312,12 +332,33 @@ def delegate(
     msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     try:
         if role == "critic":
-            try:
-                text = _chat_bounded(
-                    ep, msgs, wall=critic_wall_seconds(), thinking=thinking, max_tokens=8192,
-                )
-            except anchor_client.EmptyAssistantText:
-                text = ""  # reasoning spent the budget; ask once more with thinking off
+            text = ""
+            # Opt-in typed verdict: structured {verdict, notes} instead of a
+            # free-form completion. Off by default — then this block is skipped
+            # and the free-form critic below runs exactly as before. An unusable
+            # typed answer fails closed to that same free-form path.
+            if anchor_client.typed_judgments_enabled(ep):
+                try:
+                    data = _chat_bounded(
+                        ep, msgs, wall=critic_wall_seconds(), method="judge",
+                        name="critic_verdict", schema=CRITIC_VERDICT_SCHEMA,
+                        thinking=thinking, max_tokens=8192,
+                    )
+                    verdict = str(data.get("verdict") or "").strip().upper()
+                    if verdict in CRITIC_VERDICT_CHOICES:
+                        text = (f"## Verdict\n{verdict}\n\n## Notes\n"
+                                f"{str(data.get('notes') or '').strip()}").rstrip()
+                except (anchor_client.TypedJudgmentError,
+                        anchor_client.EmptyAssistantText) as exc:
+                    print(f"anchor: typed critic verdict unusable, using free-form "
+                          f"critic: {exc}", file=sys.stderr)
+            if not (text or "").strip():
+                try:
+                    text = _chat_bounded(
+                        ep, msgs, wall=critic_wall_seconds(), thinking=thinking, max_tokens=8192,
+                    )
+                except anchor_client.EmptyAssistantText:
+                    text = ""  # reasoning spent the budget; ask once more with thinking off
             if not (text or "").strip():
                 text = _chat_bounded(
                     ep, msgs, wall=critic_wall_seconds(), thinking=False, max_tokens=8192,

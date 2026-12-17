@@ -288,6 +288,16 @@ didn't: no registry, no endpoints, no endpoint by that name, a missing
 `requests`/`pyyaml`, a failed call, or a headless run. It is never skipped
 silently.
 
+Typed judgments are an **opt-in** way to spend fewer tokens on a judgment step —
+never required. With `ANCHOR_TYPED_JUDGMENTS=1` (or a `typed_judgments: true`
+quirk on the endpoint), the delegated critic answers a structured
+`{"verdict": ACCEPT|REVISE|ESCALATE, "notes": …}` schema instead of free text;
+the reply is re-rendered as `## Verdict` / `## Notes`, so `critic_verdict` and
+everything downstream see the same shape as before. An unusable typed answer
+fails closed to the free-form call. With the opt-in off, every request body is
+byte-for-byte what it was before (`anchor_client.Endpoint.chat` only adds
+`response_format` when a caller passes one, and no caller does).
+
 ## Where plans live: `plan_store`
 
 The CLI and every workflow script reach `.plans/` through `scripts/plan_store.py`.

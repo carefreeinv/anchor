@@ -2,7 +2,7 @@
 sidebar_position: 3
 ---
 
-<!-- synced-from: mcp/model-fleet/README.md @ ced0b798cb6d8c9ef596f0d589062b8458b3887d -->
+<!-- synced-from: mcp/model-fleet/README.md @ f330ce367b3b6e5665d65f3221ad97da5c846b99 -->
 <!-- synced-from: mcp/anchor-prompts/README.md @ 8bc9f0807b37234758877f8331fa90ccde11e32c -->
 <!-- synced-from: mcp/project-orchestrator/README.md @ c215e8face2be1508b0f4b55135e98f62a22a7ee -->
 
@@ -80,6 +80,7 @@ The delegation arm of the orchestrator pattern:
 
 - `delegate(task_spec, role, thinking)` — ship a self-contained spec to the right tier; output format-gated on return
 - `delegate_parallel_review(task_spec, work)` — two independent critics must agree; disagreement → HOLD (the Space-1 verify-twice rule, available everywhere)
+- `judge(question, choices, role)` — **opt-in** typed judgment: a closed-set decision answered as structured JSON (tiny token budget) instead of a free-form chat completion; off by default (`ANCHOR_TYPED_JUDGMENTS=1` or the endpoint's `typed_judgments: true` quirk enables it, otherwise the tool refuses with the opt-in named). Never required — `delegate` remains the general path
 - `list_fleet` — capped one-line-per-endpoint summary (name, tier, context size, capability phrase) + role routing; no `base_url`/model/quirk detail
 - `lookup_endpoint(name)` — full non-secret detail for one endpoint, on demand only
 - `fleet_health` — reachability sweep
