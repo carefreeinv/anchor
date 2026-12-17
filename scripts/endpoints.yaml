@@ -28,6 +28,10 @@
 #   timeout: <seconds>               default HTTP timeout for chat POST when the
 #                                    caller omits timeout= (otherwise 600). Health
 #                                    GET /models stays HEALTH_TIMEOUT_S (3s).
+#   typed_judgments: true            opt this endpoint into typed judgments (also
+#                                    ANCHOR_TYPED_JUDGMENTS=1 globally): judgment call
+#                                    sites may answer as structured JSON instead of a
+#                                    free-form chat completion. Off by default.
 endpoints:
   - name: h100-executor
     tier: executor-heavy

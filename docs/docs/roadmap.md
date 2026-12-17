@@ -87,8 +87,12 @@ Anchor's pitch is cost efficiency, so the doctrine and the calls it makes should
   savings are measured rather than assumed. New doctrine has to fit the same budget.
 - **Plan-scoped context.** Claiming a plan hands the agent the files, decisions and
   conventions that plan needs rather than the whole tree.
-- **Optional typed judgments.** An opt-in tool for replacing some chat completions with
-  typed answers to reduce token spend; never required.
+- **Optional typed judgments** — shipped as an opt-in: judgment call sites (the
+  delegated critic verdict, `router.py` model classification, the model-fleet
+  `judge` tool) can answer as structured JSON instead of a free-form chat
+  completion when `ANCHOR_TYPED_JUDGMENTS=1` or the endpoint's
+  `typed_judgments: true` quirk is set. Never required; with it off, request
+  bodies are unchanged.
 
 ## A sturdier plan model and a real model catalog
 

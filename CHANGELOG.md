@@ -6,6 +6,10 @@ Newest first.
 
 ## [Unreleased]
 
+### Added
+
+- **Opt-in typed judgments** (`ANCHOR_TYPED_JUDGMENTS=1`, or a `typed_judgments: true` quirk on one endpoint). Where the harness previously spent a free-form chat completion on an answer that is really a typed decision, judgment call sites can now request a structured JSON-schema answer with a tiny `max_tokens` instead: `router.py --model-classify` takes a single-choice structured answer, the delegated critic (`anchor review --delegate`) answers `{"verdict": ACCEPT|REVISE|ESCALATE, "notes": …}` and the reply is re-rendered as `## Verdict` / `## Notes` so parsing downstream is unchanged, and the model-fleet MCP gains a `judge(question, choices, role)` tool. The new `anchor_client.Endpoint.judge` / `judge_choice` raise `TypedJudgmentError` on an unparseable or off-schema answer, and every call site fails closed to the free-form call. Strictly opt-in and never required: with the flag unset and the quirk absent, request bodies are byte-for-byte what they were (`Endpoint.chat` adds `response_format` only when a caller passes one, and no caller does).
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

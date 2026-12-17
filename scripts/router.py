@@ -15,7 +15,7 @@ import argparse
 import re
 import sys
 
-from anchor_client import Fleet, load_prompt
+from anchor_client import Fleet, TypedJudgmentError, load_prompt, typed_judgments_enabled
 
 RULES: list[tuple[str, str]] = [
     # (regex, role)  — first match wins; order = specificity
@@ -100,6 +100,9 @@ def endpoint_detail(fleet, name: str) -> str:
     return detail
 
 
+ROUTE_ROLES = ("planner", "critic", "executor", "tuner")
+
+
 def route(task: str, fleet: Fleet, use_model: bool = False) -> str:
     for pattern, role in RULES:
         if re.search(pattern, task, re.IGNORECASE):
@@ -109,9 +112,24 @@ def route(task: str, fleet: Fleet, use_model: bool = False) -> str:
     if use_model:
         try:
             ep = fleet.pick("tuner")
-            word = ep.chat([{"role": "system", "content": CLASSIFIER_SYSTEM},
-                            {"role": "user", "content": task}], max_tokens=8).lower()
-            if word in {"planner", "critic", "executor", "tuner"}:
+            msgs = [{"role": "system", "content": CLASSIFIER_SYSTEM},
+                    {"role": "user", "content": task}]
+            # Opt-in typed judgment (ANCHOR_TYPED_JUDGMENTS=1 or the endpoint's
+            # typed_judgments: true quirk): a structured single-choice answer
+            # instead of a free-form completion. Off by default, in which case
+            # this is exactly the chat classification below; a bad typed answer
+            # fails closed to it.
+            if typed_judgments_enabled(ep):
+                try:
+                    word = ep.judge_choice(msgs, choices=ROUTE_ROLES,
+                                           name="route_role", max_tokens=32).lower()
+                    if word in ROUTE_ROLES:
+                        return word
+                except TypedJudgmentError as e:
+                    print(f"[router] typed classify failed, falling back to chat: {e}",
+                          file=sys.stderr)
+            word = ep.chat(msgs, max_tokens=8).lower()
+            if word in ROUTE_ROLES:
                 return word
         except Exception as e:  # classification is best-effort
             print(f"[router] model classify failed: {e}", file=sys.stderr)

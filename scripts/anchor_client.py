@@ -27,16 +27,35 @@ model-agnostic. Supported quirk keys (set per endpoint in endpoints.yaml):
   reasoning_effort: low|medium|high|xhigh
                                 Grok-family dial; sent as reasoning_effort on
                                 the OpenAI-compatible request body
+  typed_judgments: true         opt this endpoint into typed judgments (see
+                                ``ANCHOR_TYPED_JUDGMENTS`` below): judgment call
+                                sites (router classification, the delegated
+                                critic verdict, the model-fleet ``judge`` tool)
+                                may then ask this endpoint for a structured
+                                (JSON-schema) answer instead of a free-form
+                                chat completion
 
 Endpoints also carry an optional top-level ``local: true|false`` (not a quirk) —
 whether this endpoint runs on hardware the operator powers. It is what the site
 inference-load governor caps (see ``inference_load.py``); when unset, locality is
 inferred from the base URL. Cloud tiers are never local, so a load policy can
 never silently block them.
+
+Typed judgments (opt-in, never required): ``ANCHOR_TYPED_JUDGMENTS=1`` (or a
+``typed_judgments: true`` quirk on one endpoint) lets a judgment call site —
+anywhere the harness would otherwise spend a free-form chat completion on an
+answer that is really a typed decision — ask for a structured answer instead, via
+``response_format`` JSON schema plus a small ``max_tokens``. With the flag off
+and the quirk absent, every request body is byte-for-byte what it was before:
+``Endpoint.chat`` only adds ``response_format`` when a caller passes one, and no
+caller does unless the opt-in is on. ``Endpoint.judge`` / ``judge_choice`` are the
+typed entry points; they raise ``TypedJudgmentError`` on an answer that does not
+parse or validate, so callers can fail closed to the free-form path.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -63,6 +82,67 @@ class EmptyAssistantText(RuntimeError):
     ``message.reasoning`` / burn ``max_tokens`` on thinking. Callers must not
     treat that as a successful empty reply — raise instead of returning "".
     """
+
+
+class TypedJudgmentError(RuntimeError):
+    """A typed judgment came back unparseable or off-schema.
+
+    Raised by ``Endpoint.judge`` / ``judge_choice``; callers treat it as
+    "the typed answer is unusable" and fail closed to the free-form path.
+    """
+
+
+def typed_judgments_enabled(ep: Endpoint | None = None) -> bool:
+    """Is the typed-judgments opt-in on for *ep* (or globally)?
+
+    ``ANCHOR_TYPED_JUDGMENTS`` set truthy turns it on everywhere; an endpoint
+    can opt in on its own with the ``typed_judgments: true`` quirk. Default off:
+    with neither set, no request body changes anywhere.
+    """
+    if _env_flag("ANCHOR_TYPED_JUDGMENTS"):
+        return True
+    quirks = getattr(ep, "quirks", None) or {}
+    return bool(quirks.get("typed_judgments"))
+
+
+def choice_schema(choices: list[str] | tuple[str, ...], *, key: str = "answer") -> dict:
+    """Strict JSON schema for a single-choice typed answer: ``{"<key>": <enum>}``."""
+    return {
+        "type": "object",
+        "properties": {key: {"type": "string", "enum": [str(c) for c in choices]}},
+        "required": [key],
+        "additionalProperties": False,
+    }
+
+
+def _validate_judgment(schema: dict, data: object, *, path: str = "$") -> None:
+    """Validate *data* against the subset of JSON Schema ``judge`` builds.
+
+    Supports ``type: object`` with ``properties`` / ``required`` and
+    ``type: string`` with ``enum`` — exactly what :func:`choice_schema` and the
+    critic-verdict schema use, nothing more. Anything else is a schema bug and
+    raises, so a future schema shape fails loudly instead of passing silently.
+    """
+    stype = schema.get("type")
+    if stype == "object":
+        if not isinstance(data, dict):
+            raise TypedJudgmentError(f"{path}: expected object, got {type(data).__name__}")
+        props = schema.get("properties") or {}
+        for req in schema.get("required") or []:
+            if req not in data:
+                raise TypedJudgmentError(f"{path}: missing required key {req!r}")
+        for key, sub in props.items():
+            if key in data:
+                _validate_judgment(sub, data[key], path=f"{path}.{key}")
+        return
+    if stype == "string":
+        if not isinstance(data, str):
+            raise TypedJudgmentError(f"{path}: expected string, got {type(data).__name__}")
+        enum = schema.get("enum")
+        if enum is not None and data not in enum:
+            raise TypedJudgmentError(f"{path}: {data!r} not in enum {enum!r}")
+        return
+    raise TypedJudgmentError(f"{path}: unsupported schema type {stype!r}")
 
 
 def project_root_from(start: Path | None = None) -> Path:
@@ -555,7 +635,11 @@ class Endpoint:
 
     def chat(self, messages: list[dict], *, thinking: bool = False,
              temperature: float | None = None, max_tokens: int = 4096,
-             timeout: int | None = None, _budget_retry: bool = False) -> str:
+             timeout: int | None = None, _budget_retry: bool = False,
+             _response_format: dict | None = None) -> str:
+        """One chat completion. ``_response_format`` is None on every existing
+        path — the request body then has no ``response_format`` key at all; only
+        the opt-in typed-judgment entry points (``judge`` / ``judge_choice``) set it."""
         if timeout is None:
             raw = self.quirks.get("timeout")
             timeout = int(raw) if raw is not None else 600
@@ -636,6 +720,9 @@ class Endpoint:
         send_think = "openai_think" in self.quirks and not self._think_unsupported
         if send_think:
             payload["think"] = bool(thinking)
+        # Structured output for typed judgments (opt-in only; see judge()).
+        if _response_format is not None:
+            payload["response_format"] = _response_format
 
         url = f"{self.base_url.rstrip('/')}/chat/completions"
         resp = _post_with_retry(url, json=payload, headers=headers, timeout=timeout)
@@ -689,6 +776,7 @@ class Endpoint:
                     max_tokens=bump,
                     timeout=timeout,
                     _budget_retry=True,
+                    _response_format=_response_format,
                 )
         detail = f"finish_reason={finish!r}"
         if reasoning:
@@ -697,6 +785,58 @@ class Endpoint:
             f"{self.name}: empty assistant content after HTTP 200 ({detail}); "
             "refusing silent empty string (raise max_tokens / check think-off)"
         )
+
+    def judge(self, messages: list[dict], *, name: str, schema: dict,
+              thinking: bool = False, max_tokens: int = 256,
+              timeout: int | None = None) -> dict:
+        """One typed judgment: a chat completion constrained to *schema*.
+
+        Sends ``response_format`` JSON schema (strict) with a small default
+        ``max_tokens`` — the answer is a typed decision, not prose, so it costs
+        a handful of tokens instead of a free-form completion. Returns the
+        parsed, validated object. Raises ``TypedJudgmentError`` when the reply
+        does not parse or violates the schema, so callers can fail closed to
+        the free-form ``chat`` path. ``EmptyAssistantText`` propagates as usual.
+        """
+        response_format = {
+            "type": "json_schema",
+            "json_schema": {"name": name, "strict": True, "schema": schema},
+        }
+        raw = self.chat(
+            messages, thinking=thinking, max_tokens=max_tokens,
+            timeout=timeout, _response_format=response_format,
+        )
+        try:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise TypedJudgmentError(
+                f"{self.name}: typed judgment {name!r} is not valid JSON: {exc}; "
+                f"raw={raw[:200]!r}"
+            ) from exc
+        # Some servers answer a single-choice schema with the bare enum string
+        # instead of the object; accept it when it is one of the choices.
+        if isinstance(data, str) and schema.get("type") == "object":
+            props = schema.get("properties") or {}
+            if len(props) == 1:
+                key, sub = next(iter(props.items()))
+                if sub.get("type") == "string" and data in (sub.get("enum") or []):
+                    data = {key: data}
+        _validate_judgment(schema, data)
+        return data
+
+    def judge_choice(self, messages: list[dict], *, choices: list[str] | tuple[str, ...],
+                     name: str = "judgment", key: str = "answer",
+                     thinking: bool = False, max_tokens: int = 64,
+                     timeout: int | None = None) -> str:
+        """Typed single-choice judgment: returns the chosen string.
+
+        The schema constrains the answer to ``choices``; anything else raises
+        ``TypedJudgmentError`` so the caller can fail closed to ``chat``.
+        """
+        schema = choice_schema(choices, key=key)
+        data = self.judge(messages, name=name, schema=schema,
+                          thinking=thinking, max_tokens=max_tokens, timeout=timeout)
+        return str(data[key])
 
 
 HEALTH_TIMEOUT_S = 3.0
