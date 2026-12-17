@@ -4,6 +4,11 @@ Per-project **limited** orchestrator for Anchor `.plans/`. Coding agents get lis
 
 **v1 = L0+L1 only.** Progress registry / loopback `/stats` (dashboard) is a follow-up.
 
+`plans_claim` / `work_claim` return plan-scoped context with the claim — the
+plan's goal, its declared touch files, recorded decisions, conventions (plan
+section plus the project conventions excerpt) and Done when — so the claiming
+agent starts from the plan's boundaries instead of re-reading the whole tree.
+
 ## Capability matrix
 
 | Cap | Tools | Default |

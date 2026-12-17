@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from plan_parse import (
     TriageAction,
+    extract_plan_context,
     has_goal_section,
     safe_read_text,
     strip_code_fences,
@@ -188,3 +189,99 @@ def test_triage_missing_goal_beats_deps_and_assignee_ordering():
     rec = _record(has_goal=False, deps_met=False, deps_unmet=("x",))
     verdict = triage_plan(rec, _worker())
     assert "Goal" in verdict.reason
+
+
+# --- extract_plan_context (plan-scoped claim context) ------------------------
+
+CONTEXT_PLAN = """# Plan: scoped claim context
+
+- **Value:** medium
+- **Priority:** P1
+- **Preferred models:** mid
+- **Depends on:** none
+
+## Likely touch points
+- `src/cli.py: run()` — entry point
+- `src/args.py` — file-level only
+
+## Progress
+- [x] Step 1: sketch the handover
+- [ ] Step 2: wire it
+Paused mid Step 2; resume at the flag-parsing branch.
+
+## Goal
+Hand the claimer plan-scoped context.
+
+## Context read
+- `docs/walkthrough.md`
+
+## Conventions
+Python 3.10+, stdlib-first.
+
+## Decisions made
+- use argparse, not typer
+
+## Steps
+| # | Task | Touches | Verify by | Route to |
+|---|------|---------|-----------|----------|
+| 1 | wire the flag | `src/cli.py` | pytest -q | mid |
+| 2 | parse args | src/args.py, `src/util.py` | pytest -q | mid |
+
+## Done when
+- `pytest -q` passes
+"""
+
+
+def test_extract_plan_context_hands_over_files_decisions_conventions():
+    ctx = extract_plan_context(CONTEXT_PLAN)
+    assert ctx["goal"] == "Hand the claimer plan-scoped context."
+    # Files: Likely touch points first, then Steps Touches cells, deduped in order.
+    assert ctx["files"] == ["src/cli.py", "src/args.py", "src/util.py"]
+    # Decisions: Decisions-section bullets plus freeform Progress notes.
+    assert ctx["decisions"] == [
+        "use argparse, not typer",
+        "Paused mid Step 2; resume at the flag-parsing branch.",
+    ]
+    assert ctx["conventions"] == "Python 3.10+, stdlib-first."
+    assert ctx["done_when"] == ["`pytest -q` passes"]
+
+
+def test_extract_plan_context_ignores_quoted_example_plans_in_fences():
+    text = CONTEXT_PLAN + (
+        "\n## Walkthrough\n```markdown\n"
+        "## Likely touch points\n- `fenced/fake.py`\n\n"
+        "## Goal\nfenced goal\n```\n"
+    )
+    ctx = extract_plan_context(text)
+    assert "fenced/fake.py" not in ctx["files"]
+    assert ctx["goal"] == "Hand the claimer plan-scoped context."
+
+
+def test_extract_plan_context_on_bare_plan_is_all_empty_but_usable():
+    ctx = extract_plan_context("# Plan: bare\n\n## Goal\nJust do it.\n")
+    assert ctx["goal"] == "Just do it."
+    assert ctx["files"] == []
+    assert ctx["decisions"] == []
+    assert ctx["conventions"] is None
+    assert ctx["done_when"] == []
+
+
+def test_extract_plan_context_strips_progress_checkboxes_and_template_comments():
+    text = (
+        "# Plan: x\n\n## Goal\nG.\n\n"
+        "## Progress\n<!-- template guidance must not leak -->\n"
+        "- [ ] Step 1: a\n- [x] Done when holds\n\n"
+        "## Conventions\n<!-- see ANCHOR-CONVENTIONS.md -->Plain style.\n\n"
+        "## Done when\n- all good\n"
+    )
+    ctx = extract_plan_context(text)
+    assert ctx["decisions"] == []
+    assert ctx["conventions"] == "Plain style."
+    assert ctx["done_when"] == ["all good"]
+
+
+def test_extract_plan_context_skips_context_read_provenance():
+    # Context read is what the drafter read to form the plan, not files the
+    # executor needs to touch — provenance, not scope.
+    ctx = extract_plan_context(CONTEXT_PLAN)
+    assert "docs/walkthrough.md" not in ctx["files"]

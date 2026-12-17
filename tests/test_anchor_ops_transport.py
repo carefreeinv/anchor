@@ -281,3 +281,88 @@ def test_partial_run_keeps_work_and_stays_in_progress(project, tmp_path, monkeyp
     assert kept == [(wt, "f1", False)]
     assert "partial work committed" in res.notes
     assert (project / ".plans" / "in-progress" / "f1.md").is_file()
+
+
+# --- plan-scoped context handed over on claim ---------------------------------
+
+RICH_PLAN = """# Plan: {slug}
+
+- **Value:** medium
+- **Priority:** P2
+- **Preferred models:** mid
+- **Depends on:** none
+
+## Goal
+Ship the scoped handover.
+
+## Likely touch points
+- `src/cli.py: run()` — entry point
+
+## Progress
+- [x] Step 1: sketch
+- [ ] Step 2: wire
+Paused mid Step 2; resume at the flag branch.
+
+## Conventions
+Python 3.10+, stdlib-first.
+
+## Decisions made
+- use argparse, not typer
+
+## Steps
+| # | Task | Touches | Verify by | Route to |
+|---|------|---------|-----------|----------|
+| 1 | wire the flag | `src/cli.py` | pytest -q | mid |
+
+## Done when
+- `pytest -q` passes
+"""
+
+
+def test_claim_hands_over_plan_scoped_context(tmp_path: Path):
+    root = tmp_path / "proj"
+    for lane in ("bugs", "features", "in-progress", "review-needed", "drafts",
+                 "completed", "ambiguous", "blocked"):
+        (root / ".plans" / lane).mkdir(parents=True)
+    (root / ".plans" / "features" / "scoped.md").write_text(
+        RICH_PLAN.format(slug="scoped"), encoding="utf-8")
+    (root / ".anchor").mkdir()
+    (root / ".anchor" / "conventions.md").write_text(
+        "# Conventions\n\n**Preferred orchestrator:** claude:opus\n", encoding="utf-8")
+
+    res = ops.run(
+        "work.claim",
+        ops.WorkClaimParams(root=str(root), slug="scoped", no_fit_check=True),
+        ops.NeverAnswers(), _ctx(),
+    )
+    assert res.exit_code == ops.EXIT_OK
+    ctx = res.data["context"]
+    assert ctx["goal"] == "Ship the scoped handover."
+    assert ctx["files"] == ["src/cli.py"]
+    assert ctx["decisions"] == [
+        "use argparse, not typer",
+        "Paused mid Step 2; resume at the flag branch.",
+    ]
+    assert ctx["conventions"]["plan"] == "Python 3.10+, stdlib-first."
+    assert ctx["conventions"]["project_file"] == ".anchor/conventions.md"
+    assert "Preferred orchestrator" in ctx["conventions"]["project_excerpt"]
+    assert ctx["done_when"] == ["`pytest -q` passes"]
+
+
+def test_claim_context_survives_missing_conventions_and_bare_plan(tmp_path: Path):
+    root = tmp_path / "proj"
+    for lane in ("bugs", "features", "in-progress", "review-needed", "drafts",
+                 "completed", "ambiguous", "blocked"):
+        (root / ".plans" / lane).mkdir(parents=True)
+    write(root, "features", "bare")
+
+    res = ops.run(
+        "work.claim",
+        ops.WorkClaimParams(root=str(root), slug="bare", no_fit_check=True),
+        ops.NeverAnswers(), _ctx(),
+    )
+    assert res.exit_code == ops.EXIT_OK
+    ctx = res.data["context"]
+    assert ctx["files"] == []
+    assert ctx["conventions"]["project_file"] is None
+    assert ctx["conventions"]["project_excerpt"] is None

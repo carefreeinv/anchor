@@ -160,6 +160,9 @@ def plans_claim(
     Refuses unmet Depends on unless allow_unmet_deps. Refuses an in-progress plan
     with no active lease unless recover=True (take over a crashed agent's work
     whose lease expired past the long TTL); never reclaims an active foreign lease.
+    Returns plan-scoped context (`context`: goal, declared files, decisions,
+    conventions, done_when) so the claimer starts from the plan's boundaries
+    instead of re-reading the whole tree.
     """
     try:
         return _out(
