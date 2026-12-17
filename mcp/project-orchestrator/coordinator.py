@@ -716,6 +716,10 @@ def plans_claim(
         "agent_id": data.get("agent_id") or cfg.agent_id,
         "expires_at": lease.expires_at if lease else None,
         "origin_rel": lease.origin_rel if lease else None,
+        # Plan-scoped context (goal, declared files, decisions, conventions,
+        # done_when) so the claiming agent starts from the plan's boundaries
+        # rather than re-reading the whole tree.
+        "context": data.get("context"),
     }
 
 

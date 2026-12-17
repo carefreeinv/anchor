@@ -324,3 +324,32 @@ def test_executor_and_default_sessions_get_lifecycle_tools():
     names = server.register_tools(fake, role=None)
     assert names == fake.registered
     assert set(names) == set(server._TOOL_FUNCS)
+
+
+def test_claim_hands_over_plan_scoped_context(tmp_path: Path):
+    plans = _plans_tree(tmp_path)
+    _write(
+        plans / "features" / "scoped.md", title="scoped",
+        goal="Ship the scoped handover.",
+    )
+    plan_path = plans / "features" / "scoped.md"
+    plan_path.write_text(
+        plan_path.read_text(encoding="utf-8")
+        + "\n## Likely touch points\n- `src/cli.py`\n\n"
+        "## Conventions\nPython 3.10+, stdlib-first.\n\n"
+        "## Progress\n- [x] Step 1\nPaused mid Step 2.\n\n"
+        "## Done when\n- tests pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".anchor").mkdir()
+    (tmp_path / ".anchor" / "conventions.md").write_text(
+        "**Preferred orchestrator:** claude:opus\n", encoding="utf-8")
+    cfg = build_config(tmp_path, agent_id="a", tier="mid")
+    out = plans_claim(cfg, "features/scoped.md")
+    ctx = out["context"]
+    assert ctx["goal"] == "Ship the scoped handover."
+    assert ctx["files"] == ["src/cli.py"]
+    assert ctx["decisions"] == ["Paused mid Step 2."]
+    assert ctx["conventions"]["plan"] == "Python 3.10+, stdlib-first."
+    assert ctx["conventions"]["project_file"] == ".anchor/conventions.md"
+    assert ctx["done_when"] == ["tests pass"]

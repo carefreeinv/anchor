@@ -6,6 +6,10 @@ Newest first.
 
 ## [Unreleased]
 
+### Added
+
+- **A claim hands the claiming agent plan-scoped context.** `anchor work --no-run` (and `--run`'s claim step) and the MCP `plans_claim` / `work_claim` return `context` in the result: the plan's Goal, its declared files (`## Likely touch points` plus the Steps `Touches` cells), recorded decisions (`## Decisions*` bullets plus freeform `## Progress` notes), conventions (the plan's `## Conventions` body, plus the project conventions file name and a capped excerpt when one exists) and `## Done when`. Extraction is mechanical (no model call) and fence-aware (a quoted example plan never contributes); an absent section hands over nothing for it rather than failing the claim. `result.path` still names the full plan body, so an agent can read it — it just no longer has to re-derive scope from the whole tree.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

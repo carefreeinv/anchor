@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ ab96eccc2f18c66c9d16a9568e1fc2fee016d7b3 -->
+<!-- synced-from: anchor/cli.md @ ad8d3874731ddeedebed6980c22237f2b6f92e52 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -48,6 +48,8 @@ anchor --watch --endpoint <nick>        # same verb; 10m loop
 ```
 
 Each `work` / `review` / `draft` run prints one next command: `Run \`anchor …\` to …` (same sentence in JSON `pending[].detail`). Claim-only work names `anchor work --finish &lt;slug&gt;`; a finish or `--run` that parks names `anchor review &lt;slug&gt;`; a failed `--run` names `anchor work &lt;slug&gt;` to resume; draft create names `anchor draft --promote &lt;slug&gt;`; promote names `anchor work &lt;slug&gt;`.
+
+A claim hands the claiming agent plan-scoped context — the plan's Goal, its declared files (`## Likely touch points` plus the Steps `Touches` cells), recorded decisions (`## Decisions*` bullets plus freeform `## Progress` notes), conventions (the plan's `## Conventions` body, the project conventions file and a capped excerpt when one exists) and `## Done when` — mechanically extracted, never a model call. It rides in JSON `result.context` (and the MCP `plans_claim`/`work_claim` envelope), so the agent starts from the plan's boundaries instead of re-reading the whole tree; `result.path` still names the full plan body and an unreadable or absent section hands over nothing for it rather than failing the claim.
 
 When `work` / `review` cannot complete (failed `--run`, commit-prep red, empty-finish gate, or an uncaught exception), the CLI also files a private bug plan under `.plans/bugs/cli-fail-<verb>-<slug>.local.md` in that project. The file names the in-flight plan path, the command, the error, and a traceback when one exists. JSON includes `result.incident_plan`. Duplicate failures append an `## Incident` section. Empty queues, missing slugs, and holder mismatches do not file. Set `ANCHOR_NO_INCIDENT_PLANS=1` to disable.
 

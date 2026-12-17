@@ -158,3 +158,150 @@ def triage_plan(
     if rec.owner and agent_id and rec.owner != agent_id:
         return TriageVerdict(TriageAction.SKIP, f"lease held by {rec.owner}")
     return TriageVerdict(TriageAction.TAKE, f"{fit_value} (Preferred: {pref})")
+
+
+# --- plan-scoped claim context -------------------------------------------------
+
+_CLAIM_HEADING_RE = re.compile(r"^##\s+(?P<name>[^\n#][^\n]*?)\s*$", re.MULTILINE)
+_CLAIM_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_CLAIM_BULLET_RE = re.compile(r"^\s*[-*][ \t]+(?P<text>\S.*?)\s*$", re.MULTILINE)
+_CLAIM_CHECKBOX_RE = re.compile(r"^\[[ xX]\][ \t]*")
+_CLAIM_ROW_RE = re.compile(r"^\|\s*\d+\s*\|(?P<rest>.+)$", re.MULTILINE)
+_CLAIM_TOUCHES_HEADER_RE = re.compile(r"^\s*touches:\s*(?P<seg>.+)$", re.IGNORECASE | re.MULTILINE)
+_CLAIM_PATH_TOKEN_RE = re.compile(r"^\.?[\w./+-]+(?:\.[\w.+-]+)*$")
+
+_CLAIM_GOAL_CHARS = 2_000
+_CLAIM_CONVENTIONS_CHARS = 2_000
+_CLAIM_ITEM_CHARS = 300
+_CLAIM_MAX_FILES = 50
+_CLAIM_MAX_LINES = 20
+
+
+def _claim_sections(blanked: str) -> dict[str, str]:
+    """``{lowercased ``##`` heading: body}`` over fence-blanked plan text.
+
+    Fence-blanked so a quoted example plan inside a walkthrough (the plan
+    template and its docs do exactly this) can never contribute sections,
+    files or decisions that are not the file's own.
+    """
+    out: dict[str, str] = {}
+    matches = list(_CLAIM_HEADING_RE.finditer(blanked))
+    for i, m in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(blanked)
+        out[m.group("name").strip().lower()] = blanked[m.end():end]
+    return out
+
+
+def _claim_norm_rel(path: str) -> str:
+    posix = path.strip().strip("`").replace("\\", "/")
+    while posix.startswith("./"):
+        posix = posix[2:]
+    return posix
+
+
+def _claim_path_like(tok: str) -> bool:
+    if tok in {"-", "—", "*", "none", "n/a"}:
+        return False
+    return bool(_CLAIM_PATH_TOKEN_RE.match(tok)) and ("/" in tok or "." in Path(tok).name)
+
+
+def _claim_paths_from_segment(segment: str) -> list[str]:
+    """Path tokens of one Touches cell / header: backticked first, then bare."""
+    paths: list[str] = []
+    for bt in re.findall(r"`([^`]+)`", segment):
+        paths.append(bt.strip())
+    rest = re.sub(r"`[^`]+`", " ", segment)
+    for tok in re.split(r"[\s,]+", rest):
+        tok = tok.strip().strip("`")
+        if tok and _claim_path_like(tok):
+            paths.append(tok)
+    return paths
+
+
+def _claim_touches_paths(blanked: str) -> list[str]:
+    """Paths from every Steps row's Touches cell, plus ``Touches:`` header lines.
+
+    Numbered-list steps name their files as plain prose, so the header form is
+    scanned plan-wide — a per-row split would miss them.
+    """
+    paths: list[str] = []
+    for m in _CLAIM_ROW_RE.finditer(blanked):
+        parts = [p.strip() for p in m.group("rest").split("|")]
+        if len(parts) >= 2 and parts[1]:
+            paths.extend(_claim_paths_from_segment(parts[1]))
+    for m in _CLAIM_TOUCHES_HEADER_RE.finditer(blanked):
+        paths.extend(_claim_paths_from_segment(m.group("seg")))
+    return paths
+
+
+def _claim_likely_touch_paths(sections: dict[str, str]) -> list[str]:
+    """Backtick path entries under ``## Likely touch points`` (path part only)."""
+    body = sections.get("likely touch points", "")
+    paths: list[str] = []
+    for raw in re.findall(r"`([^`\n]+)`", _CLAIM_COMMENT_RE.sub("", body)):
+        paths.append(raw.strip().split(":")[0].strip())
+    return [p for p in paths if _claim_path_like(p)]
+
+
+def _claim_decisions(sections: dict[str, str]) -> list[str]:
+    """Recorded decisions: ``## Decisions`` / ``## Decisions made`` bullets plus
+    the freeform (non-checklist) notes under ``## Progress``.
+
+    Checkbox bullets are step state, not decisions — the checklist is the plan's
+    own progress mirror and stays out of the handed-over context.
+    """
+    out: list[str] = []
+    for name, body in sections.items():
+        if name.startswith("decision"):
+            out.extend(_claim_bullets(body))
+    progress = _CLAIM_COMMENT_RE.sub("", sections.get("progress", ""))
+    for raw in progress.splitlines():
+        line = raw.strip()
+        if not line or _CLAIM_CHECKBOX_RE.match(line.lstrip("-* \t")[:3]):
+            continue
+        line = re.sub(r"^[-*][ \t]+", "", line).strip()
+        if line:
+            out.append(line[:_CLAIM_ITEM_CHARS])
+    return out[:_CLAIM_MAX_LINES]
+
+
+def _claim_bullets(body: str) -> list[str]:
+    out: list[str] = []
+    for m in _CLAIM_BULLET_RE.finditer(_CLAIM_COMMENT_RE.sub("", body)):
+        text = _CLAIM_CHECKBOX_RE.sub("", m.group("text").strip())
+        if text:
+            out.append(text[:_CLAIM_ITEM_CHARS])
+    return out[:_CLAIM_MAX_LINES]
+
+
+def extract_plan_context(text: str) -> dict[str, object]:
+    """Plan-scoped claim context: the goal, files, decisions and conventions the
+    plan itself names — mechanically extracted, never the whole tree.
+
+    This is what a claim hands the agent so it can start from the plan's
+    declared boundaries instead of re-reading the repository: ``goal`` (one
+    sentence of orientation), ``files`` (Likely touch points plus Steps
+    ``Touches`` cells, deduped in first-seen order), ``decisions`` (Decisions
+    bullets plus freeform Progress notes), ``conventions`` (the plan's own
+    ``## Conventions`` body) and ``done_when`` (the acceptance bullets).
+    Absent sections yield empty lists / ``None`` — a plan without a section
+    simply hands over nothing for it, and the claim still succeeds.
+    """
+    blanked = strip_code_fences(text or "")
+    sections = _claim_sections(blanked)
+
+    def body(name: str) -> str:
+        return _CLAIM_COMMENT_RE.sub("", sections.get(name, "")).strip()
+
+    files: list[str] = []
+    for p in _claim_likely_touch_paths(sections) + _claim_touches_paths(blanked):
+        rel = _claim_norm_rel(p)
+        if rel and rel not in files:
+            files.append(rel)
+    return {
+        "goal": body("goal")[:_CLAIM_GOAL_CHARS] or None,
+        "files": files[:_CLAIM_MAX_FILES],
+        "decisions": _claim_decisions(sections),
+        "conventions": body("conventions")[:_CLAIM_CONVENTIONS_CHARS] or None,
+        "done_when": _claim_bullets(sections.get("done when", "")),
+    }

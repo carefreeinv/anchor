@@ -24,6 +24,7 @@ from typing import Any, Protocol, TextIO
 
 import plan_finish_gate
 import plan_lease
+import plan_parse
 import plan_store
 
 SCHEMA_VERSION = 1
@@ -743,6 +744,62 @@ def op_work_return(params: WorkSlugParams, _answers: Answers, ctx: Ctx) -> Resul
     return res
 
 
+# --- plan-scoped context handed over on claim ---------------------------------
+
+_CLAIM_CONVENTIONS_EXCERPT_CHARS = 2_000
+
+
+def _project_conventions(root: str | Path) -> tuple[str | None, str | None]:
+    """Project-relative name and capped excerpt of the conventions file, if any."""
+    project = Path(root)
+    try:
+        from anchor import conventions_path
+
+        path = conventions_path(project, for_write=False)
+    except Exception:  # noqa: BLE001 — a conventions miss never fails a claim
+        return None, None
+    if not path.is_file():
+        return None, None
+    text, _err = plan_parse.safe_read_text(path)
+    if text is None:
+        return None, None
+    rel = path.relative_to(project).as_posix() if path.is_relative_to(project) else path.name
+    return rel, text[:_CLAIM_CONVENTIONS_EXCERPT_CHARS]
+
+
+def _claim_context(root: str | Path, plan_path: Path) -> dict[str, Any]:
+    """The plan-scoped context a claim hands the agent: the goal, files,
+    decisions and conventions the plan itself names — not the whole tree.
+
+    Mechanical (no model): the claiming agent starts from the plan's declared
+    boundaries and still reads ``path`` for the full body when it wants to.
+    """
+    text, _err = plan_parse.safe_read_text(Path(plan_path))
+    plan_ctx = plan_parse.extract_plan_context(text) if text else {}
+    proj_file, proj_excerpt = _project_conventions(root)
+    return {
+        "goal": plan_ctx.get("goal"),
+        "files": plan_ctx.get("files") or [],
+        "decisions": plan_ctx.get("decisions") or [],
+        "conventions": {
+            "plan": plan_ctx.get("conventions"),
+            "project_file": proj_file,
+            "project_excerpt": proj_excerpt,
+        },
+        "done_when": plan_ctx.get("done_when") or [],
+    }
+
+
+def _record_claim_context(res: Result, root: str | Path, plan_path: Path) -> None:
+    """Attach the claim context to the result plus one operator-visible note."""
+    ctx = _claim_context(root, plan_path)
+    res.data["context"] = ctx
+    res.notes.append(
+        f"claim context: {len(ctx['files'])} file(s), {len(ctx['decisions'])} decision(s), "
+        f"conventions: {ctx['conventions']['project_file'] or 'none found'}"
+    )
+
+
 @_op("work.claim", mutates=True, requires=NEEDS_MODEL)
 def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Result:
     import argparse
@@ -760,6 +817,7 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
         res.data.update(
             plan=lease.plan_rel, path=str(dest), agent_id=ctx.agent_id,
         )
+        _record_claim_context(res, params.root, dest)
         return res
     ns = argparse.Namespace(
         slug=params.slug, path=None, no_fit_check=params.no_fit_check,
@@ -787,6 +845,7 @@ def op_work_claim(params: WorkClaimParams, _answers: Answers, ctx: Ctx) -> Resul
     ref = plan_store.ref_for_path(plans, dest)
     rel = ref.rel if ref else str(dest)
     res.data.update(plan=rel, path=str(dest), agent_id=ctx.agent_id)
+    _record_claim_context(res, params.root, dest)
     if ref:
         _record_lane_commit(res, params.root, ref.slug, "in-progress", "anchor work claim")
     slug = ref.slug if ref else params.slug or rel

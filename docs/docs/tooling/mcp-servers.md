@@ -4,7 +4,7 @@ sidebar_position: 3
 
 <!-- synced-from: mcp/model-fleet/README.md @ ced0b798cb6d8c9ef596f0d589062b8458b3887d -->
 <!-- synced-from: mcp/anchor-prompts/README.md @ 8bc9f0807b37234758877f8331fa90ccde11e32c -->
-<!-- synced-from: mcp/project-orchestrator/README.md @ c215e8face2be1508b0f4b55135e98f62a22a7ee -->
+<!-- synced-from: mcp/project-orchestrator/README.md @ 59d13a07949980471c80dd70e4404d3e79095ce6 -->
 
 # MCP servers
 
@@ -96,7 +96,7 @@ The delegation arm of the orchestrator pattern:
 
 Toolsets are **role-scoped** (`scripts/roles.py`): start the server with `--role planner` or `--role critic` and the L1 lifecycle tools are never registered — the session cannot see them (deny by omission, not refusal). `--role executor` or no `--role` keeps the full surface. Role scoping hardens the orchestrated path only; a session without the server is bound by prompt doctrine alone.
 
-Uses the same `plan_select` / `plan_lease` rules as [`/work`](/skills/work) and `work_once` — including auto-refusing a claim on a plan with a human **Assignee** (a person completes it; agents may still edit its body). Use a **distinct** `--agent-id` from fleet_watch timers. Full matrix and registration examples: `mcp/project-orchestrator/README.md`.
+Uses the same `plan_select` / `plan_lease` rules as [`/work`](/skills/work) and `work_once` — including auto-refusing a claim on a plan with a human **Assignee** (a person completes it; agents may still edit its body). A claim (`plans_claim` / `work_claim`) also returns plan-scoped context — the plan's goal, declared touch files, recorded decisions, conventions (plan section plus the project conventions excerpt) and Done when — so the claiming agent starts from the plan's boundaries instead of re-reading the whole tree. Use a **distinct** `--agent-id` from fleet_watch timers. Full matrix and registration examples: `mcp/project-orchestrator/README.md`.
 
 ```bash
 claude mcp add anchor-prompts -- python /abs/path/mcp/anchor-prompts/server.py
