@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic commit-prep for unattended ``--run`` (no harness).
 
-Runs project tests, optionally nudges CHANGELOG.md, prints green/red.
+Runs project tests, optionally nudges the changelog, prints green/red.
 Does **not** ``git commit``. Callers commit on ``feature/<slug>`` after green.
 """
 from __future__ import annotations
@@ -11,6 +11,8 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import changelog_layout
 
 PROTECTED_BRANCHES = frozenset({"main", "master", "dev", "develop"})
 # orchestrate.py exit: some tasks ok, others not. Keep the work, do not finish.
@@ -85,11 +87,19 @@ def run_tests(root: Path) -> tuple[bool, str]:
 
 
 def nudge_changelog(root: Path, dirty: list[str]) -> str | None:
-    """Add a Changed bullet if CHANGELOG exists and was not already edited."""
+    """Add a Changed note if the project has a changelog and none was written yet.
+
+    A fragment project gets a file in ``changelog.d/``. One that uses another
+    fragment tool is left to that tool.
+    """
     cl = root / "CHANGELOG.md"
-    if not cl.is_file():
+    layout = changelog_layout.detect(root)
+    if layout.kind == changelog_layout.NONE:
         return None
-    if any(p == "CHANGELOG.md" or p.endswith("/CHANGELOG.md") for p in dirty):
+    if layout.kind == changelog_layout.FRAGMENTS and not layout.ours:
+        return None
+    if any(p == "CHANGELOG.md" or p.endswith("/CHANGELOG.md")
+           or p.startswith(changelog_layout.FRAGMENT_DIR + "/") for p in dirty):
         return None
     product = product_dirty(dirty)
     if not product:
@@ -97,6 +107,10 @@ def nudge_changelog(root: Path, dirty: list[str]) -> str | None:
     text = cl.read_text(encoding="utf-8")
     files = ", ".join(product[:8])
     bullet = f"- **Unattended --run apply.** Touched: {files}.\n"
+    if layout.ours:
+        slug = current_branch(root).removeprefix("feature/")
+        path = changelog_layout.add_fragment(root, slug, "changed", bullet)
+        return f"{path.relative_to(root).as_posix()} written"
     if bullet.strip() in text:
         return None
     marker = "### Changed"

@@ -1,0 +1,1 @@
+- **`anchor work --next` refuses a plan slug.** It ignored one and named whatever a bare run would claim; a named plan is `anchor work <slug>`.

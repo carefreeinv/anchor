@@ -1,0 +1,1 @@
+- **`/release` offers to move a single-file changelog to `changelog.d/`.** It asks once per run and changes nothing without a yes; `anchor release` prints the command. To do it yourself: `python scripts/changelog_layout.py --root . --migrate`. Projects that use Towncrier, scriv or Changie get no offer; the release names the command to run first.

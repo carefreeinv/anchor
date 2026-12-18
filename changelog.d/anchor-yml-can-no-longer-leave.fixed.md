@@ -1,0 +1,1 @@
+- **`ANCHOR.yml` can no longer leave a branch unprotected without saying so.** A UTF-8 byte-order mark is read, and an inline `branches: {…}` mapping is a configuration error.

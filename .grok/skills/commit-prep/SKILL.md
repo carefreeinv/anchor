@@ -53,6 +53,11 @@ inventing structure the project never asked for.
    entry belongs in the commit message — say so rather than hand-editing a generated
    file. Keep a Changelog layout → bullets under `## [Unreleased]`, using
    `### Added` / `### Changed` / `### Fixed` when present.
+   **`changelog.d/` with Anchor's README** (or files named `<slug>.<type>.md`) →
+   write a new file there, not in `CHANGELOG.md`: `<slug>` is the plan or branch
+   name, `<type>` is `added`, `changed`, `deprecated`, `removed`, `fixed` or
+   `security`, and a second note of that type is `<slug>.<type>.2.md`. The release
+   folds the files. Towncrier, scriv or Changie → that tool's naming instead.
 3. If no changelog and no other convention exists, create `CHANGELOG.md` with a
    minimal `[Unreleased]` section.
 4. Imperative mood; name the file/flag/command a user would touch. Skip internal-only

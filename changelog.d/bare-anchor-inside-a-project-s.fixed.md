@@ -1,0 +1,1 @@
+- **Bare `anchor` inside a project's `.plans/` stays in that project** outside git, where it offered to set up the folder as a new one.

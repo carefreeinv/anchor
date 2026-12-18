@@ -23,6 +23,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol, TextIO
 
+import changelog_layout
 import plan_finish_gate
 import plan_lease
 import plan_store
@@ -3749,14 +3750,7 @@ def _is_local_branch(root: Path, name: str) -> bool:
 
 
 def _unreleased_has_bullets(root: Path) -> bool:
-    path = root / "CHANGELOG.md"
-    if not path.is_file():
-        return False
-    text = path.read_text(encoding="utf-8")
-    m = re.search(r"^## \[Unreleased\]\s*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
-    if not m:
-        return False
-    return bool(re.search(r"^[-*] ", m.group(1), re.M))
+    return changelog_layout.has_unreleased(root)
 
 
 def _head_is_last_semver(root: Path) -> bool:
@@ -3790,6 +3784,8 @@ def watch_release_idle_reason(root: Path) -> str | None:
         return "changelog-symlink"
     if not _unreleased_has_bullets(root):
         return "unreleased-empty"
+    if changelog_layout.bad_fragments(root):
+        return "changelog-bad-fragment"
     if _changelog_has_section(root, _next_release_tag(root)):
         # Folding would fail, so the release would tag without moving its bullets.
         return "changelog-has-next-version"
@@ -4024,32 +4020,11 @@ def _bump_tag(last: str | None, level: str, *, v_prefix: bool) -> str:
 
 
 def _changelog_wants_minor(root: Path) -> bool:
-    path = root / "CHANGELOG.md"
-    if not path.is_file():
-        return False
-    text = path.read_text(encoding="utf-8")
-    m = re.search(r"^## \[Unreleased\]\s*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
-    if not m:
-        return False
-    return bool(re.search(r"^### Added\s*$", m.group(1), re.M))
+    return changelog_layout.wants_minor(root)
 
 
 def _fold_changelog(root: Path, version: str) -> bool:
-    path = root / "CHANGELOG.md"
-    if not path.is_file():
-        return False
-    text = path.read_text(encoding="utf-8")
-    bare = version.lstrip("v")
-    from datetime import date
-    today = date.today().isoformat()
-    if re.search(rf"^## \[{re.escape(bare)}\]", text, re.M):
-        return False
-    repl = f"## [Unreleased]\n\n## [{bare}] - {today}"
-    new, n = re.subn(r"^## \[Unreleased\]\s*$", repl, text, count=1, flags=re.M)
-    if n != 1:
-        return False
-    path.write_text(new, encoding="utf-8")
-    return True
+    return changelog_layout.fold(root, version)
 
 
 def _bump_pyproject(root: Path, version: str) -> bool:
@@ -4118,8 +4093,15 @@ def _release_report_data(params: ReleaseParams) -> dict[str, Any]:
         "pending": rows,
         "finished_off_base": finished_off,
         "membership": membership,
+        "changelog_upgrade": changelog_layout.upgrade_offer(root),
         "columns": ["branch", "target", "ahead", "plan_lane", "plan_slug"],
     }
+
+
+def _changelog_notes(root: Path, data: dict[str, Any], *, offer: bool) -> list[str]:
+    """What a release should say about the changelog layout; changes nothing."""
+    notes = [changelog_layout.tool_note(root), data["changelog_upgrade"] if offer else None]
+    return [note for note in notes if note]
 
 
 def _plan_diff_verdict(
@@ -4177,6 +4159,8 @@ def op_release_report(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Res
     res.data["review"] = verdict
     if params.skip_review:
         res.notes.append("plan-diff skipped (--skip-review)")
+    res.notes += _changelog_notes(
+        Path(params.root), data, offer=ctx.mode.interactive or params.dry_run)
     finished = data["finished_off_base"]
     if finished:
         res.exit_code = EXIT_NEEDS_OPERATOR
@@ -4245,20 +4229,34 @@ def _commit_release(root: Path, tag: str, res: Result) -> tuple[str | None, str]
     if (root / "CHANGELOG.md").is_symlink() and _unreleased_has_bullets(root):
         return ("CHANGELOG.md is a symlink, which a release cannot fold or restore; "
                 "replace it with the file, or fold it by hand"), ""
-    before = {path: path.read_bytes() for path in files}
-    written: dict[Path, bytes] = {}
+    fragments = changelog_layout.fragments(root)
+    if fragments and root / "CHANGELOG.md" not in files:
+        return (f"{changelog_layout.FRAGMENT_DIR}/ has notes to release but there is no "
+                "tracked CHANGELOG.md to fold them into; commit one first"), ""
+    loose_notes = changelog_layout.untracked_fragments(root)
+    if loose_notes:
+        res.notes.append("untracked changelog fragment(s) not released: "
+                         + ", ".join(p.name for p in loose_notes))
+    files += fragments
+    before = {path: path.read_bytes() for path in files if path.is_file()}
+    written: dict[Path, bytes | None] = {}
     done = False
     stop_on_term = _raise_on_sigterm()
     try:
         if root / "CHANGELOG.md" in before:
-            if not _fold_changelog(root, tag) and _unreleased_has_bullets(root):
+            try:
+                folded = _fold_changelog(root, tag)
+            except changelog_layout.ChangelogError as exc:
+                return str(exc), ""
+            if not folded and _unreleased_has_bullets(root):
                 return (f"CHANGELOG.md was not folded for {tag} (no `## [Unreleased]` "
                         f"heading, or a `## [{tag.lstrip('v')}]` section already exists); "
                         "move its bullets by hand or pick another --tag"), ""
         if root / "pyproject.toml" in before:
             _bump_pyproject(root, tag)
-        written = {path: path.read_bytes() for path in files}
-        changed = [path.name for path in files if written[path] != before[path]]
+        written = {path: _bytes_or_none(path) for path in before}
+        changed = [path.relative_to(root).as_posix()
+                   for path in before if written[path] != before[path]]
         if _has_python_tests(root):
             loose = _untracked_outside_plans(root)
             if loose:
@@ -4328,8 +4326,12 @@ def _untracked_outside_plans(root: Path) -> list[str]:
     return [p for p in out if p and not p.startswith(skip)]
 
 
+def _bytes_or_none(path: Path) -> bytes | None:
+    return path.read_bytes() if path.is_file() else None
+
+
 def _restore_release_files(
-    root: Path, before: dict[Path, bytes], written: dict[Path, bytes],
+    root: Path, before: dict[Path, bytes], written: dict[Path, bytes | None],
 ) -> list[str]:
     """Undo this release's edits only: skip files someone else has since changed.
 
@@ -4338,15 +4340,17 @@ def _restore_release_files(
     """
     left: list[str] = []
     for path, content in before.items():
-        now = path.read_bytes() if path.is_file() else None
+        now = _bytes_or_none(path)
+        name = path.relative_to(root).as_posix()
         if now == content:
             continue
         if path in written and now != written[path]:
-            left.append(path.name)
+            left.append(name)
             continue
-        if _git_c(root, "diff", "--quiet", "HEAD", "--", path.name).returncode == 0:
+        if _git_c(root, "diff", "--quiet", "HEAD", "--", name).returncode == 0:
             continue  # already committed by someone else
-        _git_c(root, "reset", "-q", "--", path.name)
+        _git_c(root, "reset", "-q", "--", name)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
     return left
 
@@ -4364,6 +4368,7 @@ def op_release_ship(params: ReleaseParams, _answers: Answers, ctx: Ctx) -> Resul
         return res
     data = _release_report_data(params)
     res.data.update(data)
+    res.notes += _changelog_notes(Path(params.root), data, offer=ctx.mode.interactive)
     refusal = _protected_base_refusal(Path(params.root), data["base"])
     if refusal:
         res.exit_code = EXIT_ERROR

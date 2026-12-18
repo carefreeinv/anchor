@@ -1,0 +1,1 @@
+- Aider example configs set `auto-commits: false` and `dirty-commits: false`. If you already copied one to `.aider.conf.yml`, add both lines.

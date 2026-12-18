@@ -157,6 +157,7 @@ FLEET_FILES: list[str] = [
     "scripts/step_ledger.py",
     "scripts/work_report.py",
     "scripts/commit_prep.py",
+    "scripts/changelog_layout.py",
     "scripts/plan_select.py",
     "scripts/plan_parse.py",
     "scripts/plan_changes.py",

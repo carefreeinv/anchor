@@ -1,0 +1,1 @@
+- **`mqtt_load_publish` reports a missing broker or topic before a missing `paho-mqtt`.** Without a broker URL, the publisher said `needs paho-mqtt` on machines without the library and `no broker` on machines with it. It now checks `ANCHOR_MQTT_URL` and the topic first, so the same configuration gets the same answer everywhere; `paho-mqtt` is still required to actually publish.

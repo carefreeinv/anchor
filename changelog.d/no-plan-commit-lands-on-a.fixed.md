@@ -1,0 +1,1 @@
+- **No plan commit lands on a protected mainline.** With `main` or `master` checked out and protected, the lane move stays on disk, reported as `refused-protected-branch`; commit it on the integration branch.
