@@ -7,10 +7,11 @@ Two layouts are handled here:
 - **fragments** - one file per change in ``changelog.d/``, named
   ``<slug>.<type>.md`` (``<slug>.<type>.2.md`` for a second note of that type),
   so parallel branches never edit the same lines. A release folds them into a
-  dated ``CHANGELOG.md`` section and deletes them.
+  dated ``CHANGELOG.md`` section and deletes them. The README that ``--migrate``
+  writes there marks the directory as Anchor's.
 
-A project that already uses Towncrier, scriv or Changie keeps it: that tool owns
-its fragments, so nothing here folds, writes or migrates them.
+Any other ``changelog.d/``, and a project that uses Towncrier, scriv or Changie,
+belongs to someone else: nothing here folds, writes or migrates its files.
 
 Usage:
   python scripts/changelog_layout.py --root .             # report the layout
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -36,7 +38,11 @@ ANCHOR = "anchor"
 
 _FRAGMENT_RE = re.compile(rf"^(?P<slug>.+?)\.(?P<type>{'|'.join(TYPES)})(?:\.\d+)?\.md$")
 _UNRELEASED_RE = re.compile(r"^## \[Unreleased\][ \t]*\r?$", re.M)
-_SECTION_RE = re.compile(r"^## ", re.M)
+# A release heading. Some projects write `## Added` under Unreleased, so not any `## `.
+_RELEASE_RE = re.compile(r"^## (?:\[|v?\d)", re.M)
+_HEADING_RE = re.compile(r"^## ", re.M)
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_SLUG_MAX = 80  # keeps a fragment's filename within filesystem limits
 _GROUP_RE = re.compile(r"^### +(.+?)\s*$")
 _BULLET_RE = re.compile(r"^[-*] ")
 _MARKER = "<!-- anchor: changelog fragments -->"
@@ -86,6 +92,36 @@ def _write(path: Path, text: str) -> None:
     path.write_bytes(text.encode("utf-8"))
 
 
+def _fenced(lines: list[str]) -> list[bool]:
+    """Which lines belong to a code fence, its delimiters included.
+
+    A fence with no closing line before the next release heading is ordinary
+    text, so a stray delimiter cannot hide released sections.
+    """
+    flags = [False] * len(lines)
+    i = 0
+    while i < len(lines):
+        m = _FENCE_RE.match(lines[i])
+        if m:
+            close = re.compile(rf"^\s*{re.escape(m.group(1)[0])}{{{len(m.group(1))},}}\s*$")
+            for j in range(i + 1, len(lines)):
+                if close.match(lines[j]):
+                    flags[i:j + 1] = [True] * (j + 1 - i)
+                    i = j
+                    break
+                if _RELEASE_RE.match(lines[j]):
+                    break
+        i += 1
+    return flags
+
+
+def _mask(text: str) -> str:
+    """``text`` with fenced lines blanked out to the same length, for searching."""
+    lines = text.split("\n")
+    return "\n".join("x" * len(line) if fenced else line
+                     for line, fenced in zip(lines, _fenced(lines)))
+
+
 def _fragment_files(root: Path) -> list[Path]:
     folder = root / FRAGMENT_DIR
     if not folder.is_dir():
@@ -103,7 +139,10 @@ def _configured_tool(root: Path) -> str | None:
     if (root / FRAGMENT_DIR / "scriv.ini").is_file():
         return "scriv"
     for name in ("pyproject.toml", "setup.cfg", "tox.ini"):
-        m = re.search(r"^\[(?:tool[.:])?(towncrier|scriv)\]", _read(root / name), re.M)
+        path = root / name
+        # Only ASCII table names matter here, so any encoding will do.
+        text = path.read_bytes().decode("utf-8", "replace") if path.is_file() else ""
+        m = re.search(r"^\[(?:tool[.:])?(towncrier|scriv)\]", text, re.M)
         if m:
             return m.group(1)
     return None
@@ -114,11 +153,11 @@ def detect(root: Path) -> Layout:
     tool = _configured_tool(root)
     if tool:
         return Layout(FRAGMENTS, tool)
-    files = _fragment_files(root)
-    if (_MARKER in _read(root / FRAGMENT_DIR / "README.md")
-            or any(_FRAGMENT_RE.match(p.name) for p in files)):
+    folder = root / FRAGMENT_DIR
+    readme = folder / "README.md"
+    if readme.is_file() and _MARKER.encode() in readme.read_bytes():
         return Layout(FRAGMENTS, ANCHOR)
-    if files:
+    if folder.is_dir() and any(folder.iterdir()):
         return Layout(FRAGMENTS, None)  # someone else's scheme: leave it alone
     return Layout(SINGLE) if (root / CHANGELOG).is_file() else Layout(NONE)
 
@@ -158,12 +197,22 @@ def bad_fragments(root: Path) -> list[str]:
     ]
 
 
-def _split(text: str) -> tuple[str, str, str] | None:
+def ignored(root: Path) -> bool:
+    """True when git ignores new fragments (``*.d`` is a common pattern)."""
+    return subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "--no-index",
+         f"{FRAGMENT_DIR}/README.md", f"{FRAGMENT_DIR}/note.changed.md"],
+        capture_output=True, check=False,
+    ).returncode == 0
+
+
+def _split(text: str, end_at: re.Pattern[str] = _RELEASE_RE) -> tuple[str, str, str] | None:
     """``(through the Unreleased heading, its body, the rest)``, or None without one."""
-    m = _UNRELEASED_RE.search(text)
+    masked = _mask(text)
+    m = _UNRELEASED_RE.search(masked)
     if not m:
         return None
-    following = _SECTION_RE.search(text, m.end())
+    following = end_at.search(masked, m.end())
     end = following.start() if following else len(text)
     return text[:m.end()], text[m.end():end], text[end:]
 
@@ -173,7 +222,7 @@ def has_unreleased(root: Path) -> bool:
     if fragments(root):
         return True
     parts = _split(_read(root / CHANGELOG))
-    return bool(parts and re.search(r"^[-*] ", parts[1], re.M))
+    return bool(parts and re.search(r"^[-*] ", _mask(parts[1]), re.M))
 
 
 def wants_minor(root: Path) -> bool:
@@ -182,7 +231,7 @@ def wants_minor(root: Path) -> bool:
         if m and m.group("type") == "added":
             return True
     parts = _split(_read(root / CHANGELOG))
-    return bool(parts and re.search(r"^### Added\s*$", parts[1], re.M))
+    return bool(parts and re.search(r"^### Added\s*$", _mask(parts[1]), re.M))
 
 
 def _bullet(text: str) -> str:
@@ -197,9 +246,10 @@ def _bullet(text: str) -> str:
 def _merge(body: str, notes: dict[str, list[str]]) -> str:
     """``body`` with each type's notes added under its heading."""
     groups: list[tuple[str, list[str]]] = [("", [])]
-    for line in body.strip("\n").split("\n"):
+    body_lines = body.strip("\n").split("\n")
+    for line, fenced in zip(body_lines, _fenced(body_lines)):
         m = _GROUP_RE.match(line)
-        if m:
+        if m and not fenced:
             groups.append((m.group(1), []))
         else:
             groups[-1][1].append(line)
@@ -248,7 +298,8 @@ def fold(root: Path, version: str) -> bool:
             f"a name like <slug>.<type>.md, with type one of {', '.join(TYPES)}"
         )
     files = fragments(root)
-    parts = _split(text)
+    # Fragments join the Unreleased groups, so stop before any other `## ` heading.
+    parts = _split(text, _HEADING_RE if files else _RELEASE_RE)
     if parts is None and not files:
         return False
     eol = "\r\n" if "\r\n" in text else "\n"
@@ -258,7 +309,7 @@ def fold(root: Path, version: str) -> bool:
         _write(path, f"{before.rstrip()}{eol}{eol}{heading}{body}{after}")
         return True
     if parts is None:
-        first = _SECTION_RE.search(text)
+        first = _HEADING_RE.search(_mask(text))
         at = first.start() if first else len(text)
         before, body, after = f"{text[:at].rstrip()}{eol}{eol}## [Unreleased]", "", text[at:]
     else:
@@ -276,7 +327,12 @@ def fold(root: Path, version: str) -> bool:
 
 
 def slugify(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return re.sub(r"[^a-z0-9]+", "-", text.lower())[:_SLUG_MAX].strip("-")
+
+
+def has_fragment(root: Path, text: str) -> bool:
+    """True when a fragment already says exactly this."""
+    return any(p.is_file() and _read(p).strip() == text.strip() for p in _fragment_files(root))
 
 
 def add_fragment(root: Path, slug: str, kind: str, text: str) -> Path:
@@ -305,7 +361,12 @@ def _take_bullets(body: str) -> tuple[list[tuple[str, str]], str]:
     kind: str | None = "changed"
     heading: str | None = None
     current: list[str] | None = None
-    for line in body.split("\n"):
+    lines = body.split("\n")
+    fences = _fenced(lines)
+    for i, line in enumerate(lines):
+        if fences[i] and i and fences[i - 1]:  # inside a fence: stay with its first line
+            (kept if current is None else current).append(line)
+            continue
         group = _GROUP_RE.match(line)
         if group:
             name = group.group(1).lower()
@@ -337,39 +398,58 @@ def _note_slug(note: str) -> str:
     return "-".join(slugify(text).split("-")[:6])
 
 
-def can_migrate(root: Path) -> bool:
+def _migration_blocker(root: Path) -> str | None:
+    """Why this project cannot be migrated, or None when it can."""
     path = root / CHANGELOG
-    return (detect(root).kind == SINGLE and not path.is_symlink()
-            and _split(_read(path)) is not None)
+    if detect(root).kind != SINGLE:
+        return f"it needs a {CHANGELOG} and no fragment layout"
+    if path.is_symlink() or (root / FRAGMENT_DIR).is_symlink():
+        return f"{CHANGELOG} or {FRAGMENT_DIR} is a symlink"
+    parts = _split(_read(path))
+    if parts is None:
+        return f"{CHANGELOG} has no `## [Unreleased]` heading"
+    if _HEADING_RE.search(_mask(parts[1])):
+        return "`## [Unreleased]` holds other `## ` headings; make its groups `### ` first"
+    if ignored(root):
+        return (f"git ignores {FRAGMENT_DIR}/, so its notes would never be committed; "
+                f"add `!{FRAGMENT_DIR}/` to .gitignore first")
+    return None
 
 
 def migrate(root: Path) -> list[Path]:
     """Move each ``## [Unreleased]`` bullet to its own fragment.
 
-    Text from the next ``## `` heading on is left byte for byte. Never commits.
+    Text from the next release heading on is left byte for byte. Never commits.
+    Any failure removes what was written, so it can be run again.
     """
-    if not can_migrate(root):
-        raise ChangelogError(
-            f"nothing to migrate: needs a {CHANGELOG} (not a symlink) with an "
-            "`## [Unreleased]` heading and no fragment layout"
-        )
+    blocker = _migration_blocker(root)
+    if blocker:
+        raise ChangelogError(f"cannot migrate: {blocker}")
     path = root / CHANGELOG
     text = _read(path)
     before, body, after = _split(text)
     eol = "\r\n" if "\r\n" in text else "\n"
     notes, left = _take_bullets(body.replace("\r\n", "\n"))
-    folder = root / FRAGMENT_DIR
-    folder.mkdir(exist_ok=True)
-    (folder / "README.md").write_text(README, encoding="utf-8")
-    written = [add_fragment(root, _note_slug(note), kind, note) for kind, note in notes]
     middle = "\n" + (f"\n{left}\n" if left else "") + ("\n" if after else "")
-    _write(path, before.rstrip() + middle.replace("\n", eol) + after)
+    folder = root / FRAGMENT_DIR
+    done = False
+    try:
+        folder.mkdir(exist_ok=True)
+        (folder / "README.md").write_text(README, encoding="utf-8")
+        written = [add_fragment(root, _note_slug(note), kind, note) for kind, note in notes]
+        _write(path, before.rstrip() + middle.replace("\n", eol) + after)
+        done = True
+    finally:
+        if not done:
+            # The folder was absent or empty before, so all of it is ours to remove.
+            shutil.rmtree(folder, ignore_errors=True)
+            _write(path, text)
     return written
 
 
 def upgrade_offer(root: Path) -> str | None:
     """The offer ``/release`` makes to a single-file project, or None."""
-    if not can_migrate(root):
+    if _migration_blocker(root):
         return None
     return (
         f"{CHANGELOG} keeps unreleased notes in one block, so parallel branches conflict. "
@@ -379,10 +459,14 @@ def upgrade_offer(root: Path) -> str | None:
 
 
 def tool_note(root: Path) -> str | None:
-    """What to run first when another tool owns the fragments."""
-    tool = detect(root).tool
-    if tool not in TOOL_COMMANDS:
+    """What the operator should know when the fragments are not Anchor's."""
+    layout = detect(root)
+    tool = layout.tool
+    if layout.kind != FRAGMENTS or layout.ours:
         return None
+    if tool is None:
+        return (f"{FRAGMENT_DIR}/ has no Anchor README.md, so a release does not fold its files; "
+                "build its notes into the changelog before tagging")
     return (f"{tool} owns this project's changelog and Anchor does not fold it; "
             f"before tagging run: {TOOL_COMMANDS[tool]}")
 
@@ -396,7 +480,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.migrate:
         try:
             written = migrate(args.root)
-        except ChangelogError as exc:
+        except (ChangelogError, OSError, UnicodeError) as exc:
             print(exc, file=sys.stderr)
             return 1
         print(f"{len(written)} note(s) moved to {FRAGMENT_DIR}/; review and commit")

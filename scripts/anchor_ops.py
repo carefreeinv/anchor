@@ -3786,6 +3786,8 @@ def watch_release_idle_reason(root: Path) -> str | None:
         return "unreleased-empty"
     if changelog_layout.bad_fragments(root):
         return "changelog-bad-fragment"
+    if not (root / "CHANGELOG.md").is_file():
+        return "changelog-missing"  # fragments with nothing to fold them into
     if _changelog_has_section(root, _next_release_tag(root)):
         # Folding would fail, so the release would tag without moving its bullets.
         return "changelog-has-next-version"

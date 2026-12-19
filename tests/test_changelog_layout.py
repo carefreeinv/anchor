@@ -43,7 +43,8 @@ def _release(repo: Path, *args: str):
     ({}, (cl.NONE, None)),
     ({"CHANGELOG.md": "x"}, (cl.SINGLE, None)),
     ({"CHANGELOG.md": "x", "changelog.d/README.md": cl.README}, (cl.FRAGMENTS, "anchor")),
-    ({"changelog.d/a.fixed.md": "x"}, (cl.FRAGMENTS, "anchor")),
+    ({"changelog.d/a.fixed.md": "x"}, (cl.FRAGMENTS, None)),
+    ({"changelog.d/README.md": "ours"}, (cl.FRAGMENTS, None)),
     ({"CHANGELOG.md": "x", "changelog.d/12.feature.md": "x"}, (cl.FRAGMENTS, None)),
     ({"towncrier.toml": "", "changelog.d/a.fixed.md": "x"}, (cl.FRAGMENTS, "towncrier")),
     ({"pyproject.toml": "[tool.towncrier]\n"}, (cl.FRAGMENTS, "towncrier")),
@@ -84,6 +85,7 @@ def test_fold_groups_fragments_with_bullets_left_under_unreleased(tmp_path):
 
 def test_fold_without_an_unreleased_heading_or_any_release(tmp_path):
     (tmp_path / "CHANGELOG.md").write_text("# Changelog\n", encoding="utf-8")
+    _fragment(tmp_path, "README.md", cl.README)
     _fragment(tmp_path, "a.fixed.md")
     assert cl.fold(tmp_path, "0.1.0")
     text = (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8")
@@ -93,6 +95,7 @@ def test_fold_without_an_unreleased_heading_or_any_release(tmp_path):
 
 def test_fold_refuses_an_existing_version_and_keeps_the_fragments(tmp_path):
     (tmp_path / "CHANGELOG.md").write_text("## [Unreleased]\n\n## [0.1.0] - x\n", encoding="utf-8")
+    _fragment(tmp_path, "README.md", cl.README)
     note = _fragment(tmp_path, "a.fixed.md")
     assert not cl.fold(tmp_path, "v0.1.0")
     assert note.is_file()
@@ -255,3 +258,129 @@ def test_nudge_follows_the_layout(git_repo):
 
     (git_repo / "towncrier.toml").write_text("", encoding="utf-8")
     assert commit_prep.nudge_changelog(git_repo, ["b.py"]) is None
+
+
+# --- ignored directories, fences, other schemes and failures -------------------
+
+
+def test_an_ignored_directory_never_takes_notes(git_repo):
+    (git_repo / ".gitignore").write_text("*.d\n", encoding="utf-8")
+    text = "## [Unreleased]\n\n- a\n"
+    (git_repo / "CHANGELOG.md").write_text(text, encoding="utf-8")
+
+    assert cl.upgrade_offer(git_repo) is None
+    with pytest.raises(cl.ChangelogError, match="git ignores"):
+        cl.migrate(git_repo)
+    assert (git_repo / "CHANGELOG.md").read_text(encoding="utf-8") == text
+    assert not (git_repo / "changelog.d").exists()
+
+    _fragment(git_repo, "README.md", cl.README)
+    assert "no changelog note written" in commit_prep.nudge_changelog(git_repo, ["a.py"])
+    assert [p.name for p in (git_repo / "changelog.d").iterdir()] == ["README.md"]
+
+    (git_repo / ".gitignore").write_text("*.d\n!changelog.d/\n", encoding="utf-8")
+    assert not cl.ignored(git_repo)  # the fix the message suggests
+
+
+FENCED = "- B\n```sh\n## comment\n\n### Added\n- not a note\n```"
+
+
+def test_migrate_keeps_a_fence_whole(tmp_path):
+    path = tmp_path / "CHANGELOG.md"
+    path.write_text(f"## [Unreleased]\n\n### Fixed\n\n{FENCED}\n- C\n\n## [0.1.0] - x\n",
+                    encoding="utf-8")
+    written = cl.migrate(tmp_path)
+    assert [p.read_text(encoding="utf-8") for p in written] == [f"{FENCED}\n", "- C\n"]
+    assert path.read_text(encoding="utf-8") == "## [Unreleased]\n\n## [0.1.0] - x\n"
+
+
+def test_fold_keeps_a_fence_whole(tmp_path):
+    path = tmp_path / "CHANGELOG.md"
+    path.write_text(f"## [Unreleased]\n\n### Changed\n\n{FENCED}\n", encoding="utf-8")
+    _fragment(tmp_path, "README.md", cl.README)
+    _fragment(tmp_path, "a.added.md", "- a\n")
+    assert cl.fold(tmp_path, "0.1.0")
+    assert path.read_text(encoding="utf-8").endswith(
+        f"### Added\n\n- a\n\n### Changed\n\n{FENCED}\n")
+
+
+def test_an_unclosed_fence_does_not_hide_released_sections(tmp_path):
+    path = tmp_path / "CHANGELOG.md"
+    released = "## [0.1.0] - x\n\n```\nold\n```\n"
+    path.write_text(f"## [Unreleased]\n\n- a\n```\n\n{released}", encoding="utf-8")
+    cl.migrate(tmp_path)
+    assert path.read_text(encoding="utf-8").endswith(released)
+
+
+@pytest.mark.parametrize("names", [["12.feature.md", "13.removed.md"], ["13.removed.md"]])
+def test_a_release_leaves_another_scheme_alone(git_repo, names):
+    _watch_release_repo(git_repo)
+    for name in names:
+        _fragment(git_repo, name)
+    _commit(git_repo)
+    code, doc = _release(git_repo)
+    assert code == 0 and "v0.2.0" in _tags(git_repo)
+    assert all((git_repo / "changelog.d" / name).is_file() for name in names)
+    assert "no Anchor README.md" in " ".join(doc["notes"])
+
+
+def test_watch_still_releases_two_hash_groups_under_unreleased(git_repo):
+    _watch_release_repo(git_repo)
+    (git_repo / "CHANGELOG.md").write_text("## [Unreleased]\n\n## Added\n\n- a\n",
+                                           encoding="utf-8")
+    _commit(git_repo)
+    _watch_release(git_repo)
+    assert "v0.1.1" in _tags(git_repo)
+
+
+def test_migrate_refuses_other_headings_and_stops_at_an_unbracketed_release(tmp_path):
+    path = tmp_path / "CHANGELOG.md"
+    path.write_text("## [Unreleased]\n\n## Added\n\n- a\n", encoding="utf-8")
+    with pytest.raises(cl.ChangelogError, match="other `## ` headings"):
+        cl.migrate(tmp_path)
+    path.write_text("## [Unreleased]\n\n- a\n\n## 0.1.0\n\n- older\n", encoding="utf-8")
+    assert len(cl.migrate(tmp_path)) == 1
+    assert path.read_text(encoding="utf-8").endswith("## 0.1.0\n\n- older\n")
+
+
+def test_a_non_utf8_config_does_not_stop_detection(tmp_path):
+    (tmp_path / "setup.cfg").write_bytes("[metadata]\nauthor = Jos\u00e9\n".encode("latin-1"))
+    assert cl.detect(tmp_path).kind == cl.NONE
+
+
+def test_a_failed_migration_undoes_itself(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "CHANGELOG.md"
+    text = "## [Unreleased]\n\n- a\n- " + "b" * 300 + "\n"
+    path.write_text(text, encoding="utf-8")
+    real = cl.add_fragment
+
+    def fail_second(root, slug, kind, note):
+        if slug != "a":
+            raise OSError("disk full")
+        return real(root, slug, kind, note)
+
+    monkeypatch.setattr(cl, "add_fragment", fail_second)
+    assert cl.main(["--root", str(tmp_path), "--migrate"]) == 1
+    assert "disk full" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == text and not (tmp_path / "changelog.d").exists()
+
+    monkeypatch.undo()
+    assert len(cl.migrate(tmp_path)) == 2  # the long word fits a filename
+
+
+def test_watch_idles_on_fragments_without_a_changelog(git_repo):
+    _fragment_repo(git_repo)
+    _fragment(git_repo, "a.fixed.md")
+    _git(git_repo, "rm", "-q", "CHANGELOG.md")
+    _commit(git_repo)
+    assert _watch_release(git_repo)[1]["result"]["release"]["skipped"] == "changelog-missing"
+
+
+def test_nudge_without_a_changelog_on_resume_and_below_the_repo_root(git_repo):
+    pkg = git_repo / "pkg"
+    pkg.mkdir()
+    _fragment(pkg, "README.md", cl.README)
+    assert "written" in commit_prep.nudge_changelog(pkg, ["pkg/a.py"])
+    assert commit_prep.nudge_changelog(pkg, ["pkg/a.py"]) is None  # same note, after a resume
+    dirty = ["pkg/b.py", "pkg/changelog.d/mine.fixed.md"]
+    assert commit_prep.nudge_changelog(pkg, dirty) is None

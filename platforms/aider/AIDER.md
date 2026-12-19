@@ -49,7 +49,7 @@ your shell/file tools:
 5. **Before committing anything outside `.plans/`:** run the project's test
    command (check `README`/`Makefile`/CI config for what "tests" means here)
    and fix failures. Add a one-line `CHANGELOG.md` entry under `[Unreleased]`
-   only for a user-visible change — skip it for internal-only edits. Skip the
+   (or, if `changelog.d/README.md` exists, a new file there named as it says) only for a user-visible change — skip it for internal-only edits. Skip the
    blog-post judgment call entirely; that needs a bigger model or a human.
 6. **Commit on `feature/<slug>`**, (auto-commit is off: commit with `/commit`) not on `main`/`dev`. If the repo has no such
    branch yet, create it from the integration branch (`dev`, else `develop`,

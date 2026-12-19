@@ -106,7 +106,7 @@ Reads and checks a plan's optional **change map**: one fenced `yaml` block under
 
 ## changelog_layout.py
 
-Finds where a project keeps unreleased notes: `CHANGELOG.md` alone, `changelog.d/` fragments (`<slug>.<type>.md`), or another tool's files (Towncrier, scriv, Changie), which it leaves alone. With no flag it reports the layout, and exits `1` if a fragment could not be folded. `--migrate` moves each `## [Unreleased]` bullet into its own fragment and commits nothing. `anchor release`, `anchor watch --release` and `commit_prep.py` use the same module. See [Changelog layouts](/skills/release#changelog-layouts).
+Finds where a project keeps unreleased notes: `CHANGELOG.md` alone, `changelog.d/` fragments (`<slug>.<type>.md`), or another tool's files (Towncrier, scriv, Changie, or a `changelog.d/` without Anchor's README), which it leaves alone. With no flag it reports the layout, and exits `1` if a fragment could not be folded. `--migrate` moves each `## [Unreleased]` bullet into its own fragment and commits nothing. `anchor release`, `anchor watch --release` and `commit_prep.py` use the same module. See [Changelog layouts](/skills/release#changelog-layouts).
 
 ## anchor_ops.py
 

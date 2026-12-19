@@ -160,7 +160,8 @@ judgment. Work the three gates in order; don't move on while an earlier gate is 
    builds unless they actually have a docs app and docs changed.
 2. **Release notes.** Ask for `git status` + `git diff` (or a summary). Dictate
    lines for existing `CHANGELOG.md` / Unreleased (or a new `CHANGELOG.md` if
-   none). User-visible **shipped** changes only — never `.plans/` backlog.
+   none). If the project has `changelog.d/README.md`, dictate a new file there,
+   named as it says, instead. User-visible **shipped** changes only — never `.plans/` backlog.
 3. **Blog post — only when warranted.** If the change is a real user-facing
    capability, draft `docs/blog/YYYY-MM-DD-<slug>.md` as plain Markdown (title +
    short body). If `docs/blog/` does not exist, tell them to **create it** and

@@ -45,7 +45,7 @@ resolve base (dev → develop → main/master)
   → unmerged-work report (scripts/pending_merges.py), classified by plan lane
   → stop-and-confirm (hard, if anything sits in completed/ or review-needed/)
   → plan-diff review of what is already on the base → PASS / PASS WITH NOTES / HOLD
-  → confirm version (or /tag --suggest) 
+  → confirm version (or /tag --suggest)
   → offer the changelog.d/ upgrade (single-file CHANGELOG only) → CHANGELOG dated section
   → /commit-prep if dirty → /tag → push base + tag
   → verify (git describe, excluded/unmerged work list, release URL)
@@ -90,7 +90,10 @@ python scripts/changelog_layout.py --root . --migrate
 ```
 
 It moves each unreleased bullet into its own file, leaves released sections byte for
-byte as they were, and does not commit. A release stops, changing nothing, on a
+byte as they were, and does not commit. It refuses when git ignores `changelog.d/`
+(a `*.d` pattern does), because the notes would never be committed. The
+`changelog.d/README.md` it writes marks the directory as Anchor's: keep it. A
+`changelog.d/` without it belongs to another tool and is never folded. A release stops, changing nothing, on a
 fragment that is empty or misnamed.
 
 ## Safety

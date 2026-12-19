@@ -98,19 +98,25 @@ def nudge_changelog(root: Path, dirty: list[str]) -> str | None:
         return None
     if layout.kind == changelog_layout.FRAGMENTS and not layout.ours:
         return None
-    if any(p == "CHANGELOG.md" or p.endswith("/CHANGELOG.md")
-           or p.startswith(changelog_layout.FRAGMENT_DIR + "/") for p in dirty):
+    # Dirty paths are relative to the repository, which may be above ``root``.
+    seen = ["/" + p.strip('"') for p in dirty]
+    if any(p.endswith("/CHANGELOG.md") or f"/{changelog_layout.FRAGMENT_DIR}/" in p
+           for p in seen):
         return None
     product = product_dirty(dirty)
     if not product:
         return None
-    text = cl.read_text(encoding="utf-8")
     files = ", ".join(product[:8])
     bullet = f"- **Unattended --run apply.** Touched: {files}.\n"
     if layout.ours:
+        if changelog_layout.ignored(root):
+            return f"git ignores {changelog_layout.FRAGMENT_DIR}/; no changelog note written"
+        if changelog_layout.has_fragment(root, bullet):
+            return None
         slug = current_branch(root).removeprefix("feature/")
         path = changelog_layout.add_fragment(root, slug, "changed", bullet)
         return f"{path.relative_to(root).as_posix()} written"
+    text = cl.read_text(encoding="utf-8")
     if bullet.strip() in text:
         return None
     marker = "### Changed"
