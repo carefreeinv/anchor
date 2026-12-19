@@ -1123,3 +1123,12 @@ def test_build_models_are_rated_by_id_and_unknown_ids_are_small_and_unrated():
     assert nbp.build_model_tier("nvidia/nemotron-3.5-super-vl-120b-a12b") == ("swarm", True)
     assert nbp.build_model_tier("nvidia/some-future-model") == ("swarm", False)
     assert nbp.build_model_tier(nbp.DEFAULT_BUILD_MODEL)[1] is True
+
+
+@patch("anchor_client.requests.post")
+def test_chat_connect_timeout_is_short_and_separate_from_the_read_timeout(mock_post):
+    import anchor_client as ac
+
+    mock_post.return_value.status_code = 200
+    ac._post_with_retry("http://x/v1/chat/completions", json={}, headers={}, timeout=600)
+    assert mock_post.call_args.kwargs["timeout"] == (ac.CONNECT_TIMEOUT_S, 600)

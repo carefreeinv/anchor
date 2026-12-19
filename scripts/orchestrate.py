@@ -406,16 +406,22 @@ def available_fit_tiers(fleet) -> tuple[str, ...]:
 
 
 def pick_escalation_endpoint(fleet, fit_tier: str):
-    """First endpoint at ``fit_tier``, or None if the fleet has none / can't be
-    introspected. Bypasses the executor role's tier-preference list on purpose —
+    """First *reachable* endpoint at ``fit_tier``, or None if the fleet has none /
+    can't be introspected. An endpoint that fails the fleet's health probe is
+    skipped, so escalation never sends a chat to a dead host. Bypasses the executor role's tier-preference list on purpose —
     escalation targets a specific rung, not "whatever the role prefers".
     """
     endpoints = getattr(fleet, "endpoints", None)
     if not endpoints:
         return None
+    healthy = getattr(fleet, "_is_healthy", None)
     for ep in endpoints:
-        if endpoint_fit_tier(ep) == fit_tier:
+        if endpoint_fit_tier(ep) != fit_tier:
+            continue
+        if healthy is None or healthy(ep):
             return ep
+        print(f"[fleet] escalation skips {ep.name} ({fit_tier}) — unreachable",
+              file=sys.stderr)
     return None
 
 

@@ -468,7 +468,8 @@ def _post_with_retry(url: str, *, json: dict, headers: dict, timeout: int,
     last_exc: Exception | None = None
     for attempt in range(MAX_RETRIES + 1):
         try:
-            resp = requests.post(url, json=json, headers=headers, timeout=timeout, **extra)
+            resp = requests.post(url, json=json, headers=headers,
+                                 timeout=(min(CONNECT_TIMEOUT_S, timeout), timeout), **extra)
         except requests.exceptions.ReadTimeout:
             if attempts is not None:
                 attempts.append("timeout")
@@ -971,6 +972,7 @@ class Endpoint:
 
 
 HEALTH_TIMEOUT_S = 3.0
+CONNECT_TIMEOUT_S = 10  # chat connect; the read timeout stays the endpoint's own
 DEFAULT_CHAT_TIMEOUT_S = 600
 
 

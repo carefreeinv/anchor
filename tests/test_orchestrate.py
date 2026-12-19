@@ -3017,3 +3017,34 @@ def test_split_tasks_ignores_steps_to_reproduce():
     )
     assert len(split_tasks(plan)) == 2
     assert all("run x" not in t for t in split_tasks(plan))
+
+
+class _TierEp:
+    def __init__(self, name, tier):
+        self.name = name
+        self.tier = tier
+        self.quirks = {}
+
+
+class _ProbedFleet:
+    def __init__(self, endpoints, down):
+        self.endpoints = endpoints
+        self.down = set(down)
+
+    def _is_healthy(self, ep):
+        return ep.name not in self.down
+
+
+def test_escalation_skips_an_unreachable_endpoint_at_the_tier():
+    from orchestrate import pick_escalation_endpoint
+
+    dead, live = _TierEp("h100-executor", "executor"), _TierEp("spare", "executor")
+    fleet = _ProbedFleet([dead, live], down={"h100-executor"})
+    assert pick_escalation_endpoint(fleet, "mid") is live
+
+
+def test_escalation_returns_none_when_every_endpoint_at_the_tier_is_down():
+    from orchestrate import pick_escalation_endpoint
+
+    fleet = _ProbedFleet([_TierEp("h100-executor", "executor")], down={"h100-executor"})
+    assert pick_escalation_endpoint(fleet, "mid") is None
