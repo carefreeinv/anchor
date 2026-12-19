@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic commit-prep for unattended ``--run`` (no harness).
 
-Runs project tests, optionally nudges CHANGELOG.md, prints green/red.
+Runs project tests, optionally nudges the changelog, prints green/red.
 Does **not** ``git commit``. Callers commit on ``feature/<slug>`` after green.
 """
 from __future__ import annotations
@@ -12,9 +12,13 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import changelog_layout
+
 PROTECTED_BRANCHES = frozenset({"main", "master", "dev", "develop"})
 # orchestrate.py exit: some tasks ok, others not. Keep the work, do not finish.
 PARTIAL_RUN_EXIT = 5
+# orchestrate.py exit: nothing failed, but some step's check could not be run.
+UNVERIFIED_RUN_EXIT = 6
 # Subject prefix of that commit; a resume must not read it as finished work.
 PARTIAL_COMMIT_PREFIX = "Partial run: "
 
@@ -83,18 +87,36 @@ def run_tests(root: Path) -> tuple[bool, str]:
 
 
 def nudge_changelog(root: Path, dirty: list[str]) -> str | None:
-    """Add a Changed bullet if CHANGELOG exists and was not already edited."""
+    """Add a Changed note if the project has a changelog and none was written yet.
+
+    A fragment project gets a file in ``changelog.d/``. One that uses another
+    fragment tool is left to that tool.
+    """
     cl = root / "CHANGELOG.md"
-    if not cl.is_file():
+    layout = changelog_layout.detect(root)
+    if layout.kind == changelog_layout.NONE:
         return None
-    if any(p == "CHANGELOG.md" or p.endswith("/CHANGELOG.md") for p in dirty):
+    if layout.kind == changelog_layout.FRAGMENTS and not layout.ours:
+        return None
+    # Dirty paths are relative to the repository, which may be above ``root``.
+    seen = ["/" + p.strip('"') for p in dirty]
+    if any(p.endswith("/CHANGELOG.md") or f"/{changelog_layout.FRAGMENT_DIR}/" in p
+           for p in seen):
         return None
     product = product_dirty(dirty)
     if not product:
         return None
-    text = cl.read_text(encoding="utf-8")
     files = ", ".join(product[:8])
     bullet = f"- **Unattended --run apply.** Touched: {files}.\n"
+    if layout.ours:
+        if changelog_layout.ignored(root):
+            return f"git ignores {changelog_layout.FRAGMENT_DIR}/; no changelog note written"
+        if changelog_layout.has_fragment(root, bullet):
+            return None
+        slug = current_branch(root).removeprefix("feature/")
+        path = changelog_layout.add_fragment(root, slug, "changed", bullet)
+        return f"{path.relative_to(root).as_posix()} written"
+    text = cl.read_text(encoding="utf-8")
     if bullet.strip() in text:
         return None
     marker = "### Changed"

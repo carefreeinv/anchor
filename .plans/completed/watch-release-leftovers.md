@@ -16,10 +16,10 @@
 - `tests/test_anchor_cli.py`
 
 ## Progress
-- [ ] Step 1: Changelog edge cases
-- [ ] Step 2: Failed or interrupted releases leave the tree clean
-- [ ] Step 3: Push reporting, review key and redaction gaps
-- [ ] Done when holds
+- [x] Step 1: Changelog edge cases — fold failure with `[Unreleased]` bullets stops `_commit_release`; `watch --release` idles on `changelog-has-next-version` and `changelog-symlink`; a symlinked CHANGELOG is refused, never folded
+- [x] Step 2: Failed or interrupted releases leave the tree clean — SIGTERM handler (`_raise_on_sigterm`) so `finally` restores; files changed during the release (e.g. by a test) are named in notes; untracked files the tests saw are named (**documented limit**: tests still run in the working tree); pytest exit 5 is treated as "no tests"
+- [x] Step 3: Push reporting, review key and redaction gaps — offline recover trusts a remote-tracking branch holding HEAD; `_unpushed_release` also matches the tag annotation `Release <tag>`; `_review_key` hashes the default registry + `overlay_paths`; `_redact` covers a `/` in userinfo and schemeless `user:token@host` (scp-style `git@host:org/repo` untouched). **Documented limits**: atomic-push requirement; offline, a branch pushed by hand without its tag counts as published until origin is reachable
+- [x] Done when holds — 15 tests in `tests/test_release_leftovers.py` (13 fail on the old code; the SIGTERM one kills the old pytest process; the hand-folded case is a regression guard); full gate green (2005 passed, ruff clean, docs in sync); commit `25718d0` on `feature/watch-release-leftovers`
 
 ## Goal
 `anchor watch` and `anchor release` handle the minor cases found in review on
@@ -50,3 +50,6 @@ Critic findings on `eb5e71b`, left open by operator approval:
 ## Done when
 - Each listed case is fixed with a test or documented as a limit.
 - `ruff check .` and `python3 -m pytest -q` pass.
+
+## Handoff
+handed to /review 2026-12-06

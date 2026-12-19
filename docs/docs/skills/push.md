@@ -28,6 +28,8 @@ on integration is [`/review`](/skills/review)'s.
   feature branch.
 - **Never pushes to `main`/`master`/`dev`/`develop` silently** — a risk line
   and explicit confirmation are required every time.
+- **Never pushes a protected branch** (`scripts/branch_protection.py`): it
+  offers to push the integration branch and names the pull request instead.
 - **Never creates a tag** — `--tags` only pushes tags that already exist
   locally (made with `/tag`).
 - **Never merges** — landing work on integration stays `/review`'s job.

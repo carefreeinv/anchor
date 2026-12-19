@@ -68,7 +68,7 @@ def test_parse_depends_none_trailing_period_and_no_bullet():
     deps = parse_depends_on(text)
     assert "none" not in {d.lower() for d in deps}
     assert "no" not in {d.lower() for d in deps}
-    assert "foo" in deps
+    assert deps == []  # a `none.` header is authoritative over the detail list
     assert parse_depends_on("- **Depends on:** no-empty-work-to-review-needed\n") == [
         "no-empty-work-to-review-needed"
     ]
@@ -127,3 +127,29 @@ def test_inventory_summaries_for_coordinator(tmp_path):
     assert "a" in slugs and "b" in slugs
     b = next(r for r in rows if r["slug"] == "b")
     assert "a" in b["depends_on"]
+
+
+def test_header_none_overrides_detail_bullets():
+    """A `none` header is authoritative; detail bullets that disclaim a hard
+    dependency must not become blockers."""
+    text = (
+        "- **Depends on:** none\n\n"
+        "## Depends on (detail)\n"
+        "`none` — nothing must land first. Coordination only:\n"
+        "- `local-only-install-path` — do not entangle now\n"
+        "- `open-models-language-stack-review` — deliberately not a hard dependency\n"
+    )
+    assert parse_depends_on(text) == []
+
+
+def test_detail_prose_bullet_is_not_a_slug():
+    text = (
+        "## Depends on (detail)\n"
+        "- Coordination only, see below\n"
+        "- `real-blocker` — needs it\n"
+    )
+    assert parse_depends_on(text) == ["real-blocker"]
+
+
+def test_detail_section_alone_still_parses_without_header():
+    assert parse_depends_on("## Depends on (detail)\n- `baz` — needs API\n") == ["baz"]

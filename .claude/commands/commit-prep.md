@@ -58,6 +58,12 @@ and reports gate results. It does **not** `git commit`, push, or merge.
      If the project generates its changelog from Conventional Commits or PR labels,
      the entry belongs in the commit message — say so instead of hand-editing a
      generated file.
+   - **`changelog.d/` with Anchor's README** (its first line is
+     `<!-- anchor: changelog fragments -->`): write a new file there and do not edit `CHANGELOG.md`. `<slug>` is the plan or
+     branch name; `<type>` is `added`, `changed`, `deprecated`, `removed`, `fixed` or
+     `security`; a second note of that type is `<slug>.<type>.2.md`. The release folds
+     the files. In any other `changelog.d/`, or with
+     Towncrier, scriv or Changie, follow the naming already there.
    - For a Keep a Changelog layout, add lines under `## [Unreleased]` (or the file's
      equivalent pending section) in `### Added` / `### Changed` / `### Fixed` when
      those subsections exist; otherwise plain bullets under Unreleased.
@@ -137,6 +143,10 @@ quota lands partway through, follow capacity routing (`.anchor/capacity-routing.
 or `anchor/capacity-routing.md` in the Anchor repo): checkpoint what's green so far,
 then reroute or wait — and **never** finish a gate by weakening it. A partially
 prepped tree reported honestly is fine; gates are red until they actually pass.
+
+## Green is not permission to commit
+
+**Never commit unasked.** Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, leave changes **uncommitted** unless the user asks for a commit. A green `/commit-prep`, passing tests or a finished request is **not** permission. In free-form (vibe-coding) sessions let the user experiment: no commits, and no offer to commit after each change.
 
 ## Finish
 

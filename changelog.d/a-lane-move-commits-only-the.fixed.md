@@ -1,0 +1,1 @@
+- **A lane move commits only the plan that moved.** `anchor work`, `anchor review` and `anchor draft --promote` committed everything under `.plans/`, so other uncommitted plans went in under the moved plan's message (on their own when the moved plan was a `.local.md`). The skills and platform briefs that said `git add .plans/` now name the plan's files.

@@ -3,7 +3,7 @@ sidebar_position: 3
 sidebar_label: Doctrine
 ---
 
-<!-- synced-from: anchor/ANCHOR.md @ d385c2787e2d86e205cb40d75f047361fd1cbfa9 -->
+<!-- synced-from: anchor/ANCHOR.md @ 0aa9fb2ea49f7061766e440668999bb7c8936e8c -->
 
 # The Doctrine
 
@@ -68,6 +68,10 @@ flowchart TB
 
 Five files in `.anchor/templates/` (source: `anchor/templates/`) are the doctrine's working surface: `plan.md` (planner output; Value / Preferred models when using `./.plans` — lane/lifecycle from **path**, not in-file Status/Lane), `task-spec.md` (the unit of dispatched work; its `## Budget` section is what mythos-core rule 13's pre-flight check reads), `handoff.md` (what an executor emits instead of truncating when it approaches that budget — done / remaining sub-specs / decisions / files touched / open concerns, parsed by `scripts/handoff.py` into the next window's spec), `review.md` (critic pass), `verification.md` (tooling-filled done-ness table). The `mythos-core.md` system prompt binds any model to the six behaviors and the required output footer.
 
+## Commits are the user's call
+
+**Never commit unasked.** Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, leave changes **uncommitted** unless the user asks for a commit. A green `/commit-prep`, passing tests or a finished request is **not** permission. In free-form (vibe-coding) sessions let the user experiment: no commits, and no offer to commit after each change.
+
 ## Tracked plans (`./.plans`)
 
 ### Hard rule: docs describe current state, not plans
@@ -97,7 +101,7 @@ flowchart LR
   park -->|"return"| ready
 ```
 
-Ready lanes are `bugs/` then `features/` (within a lane by `Priority` P1→P2→P3, default P2, then Value, then oldest first); agents move claimed work to `in-progress/` (only the claimer may continue — others ignore); may park half-baked or stuck work in `ambiguous/` or `blocked/`. **Two finish workflows.** *Human-assisted:* Done when holds **and** real plan-related work is evidenced (empty claims stay in `in-progress/`) → `review-needed/` for [**`/review`**](/skills/review) (AI critic + survey — Approve merges `feature/<slug>` → `dev` then → `completed/`, Needs Work → `bugs|features/`) — **or**, when the operator answers `/work`'s culmination question with *merge to `dev` now* and the branch clears the scoped-merge gate, straight to `completed/` with a `## Handoff` note. Human-assisted sessions never auto-open a PR. *Autonomous / cloud:* critic loop until **ACCEPT**, then `in-progress/` → `completed/` **on `feature/<slug>`**, push, open a PR targeting integration. REVISE never archives and never opens a PR. Autonomous runs never merge. `main` is reached only through `/review`'s promotion survey (see [How work reaches `dev`](/tooling/how-work-reaches-dev)); never execute `drafts/`, `ambiguous/`, `blocked/`, or `review-needed/`. Do not put `Lane:` or `Status:` inside plan files. **Promotion** from drafts: [**`/draft --promote <slug>`**](/skills/draft) (user-authorized; agent infers bugs vs features from the plan) or a human move — never from `/work` or fleet pullers. Prefer [**`/draft`**](/skills/draft) to create/list/load drafts, [**`/work`**](/skills/work) to execute ready plans, and [**`/review`**](/skills/review) for `review-needed/` sign-off. Headless: `scripts/work_once.py --once --tier mid --agent-id …`. Multi-tier pollers: [Fleet workers](/tooling/fleet-workers). Preferred orchestrator: `anchor <dir> --set-orchestrator …` (if unset, frontier/near-frontier may act as temporary coordinator; lesser models escalate).
+Ready lanes are `bugs/` then `features/` (within a lane by `Priority` P1 … P100, lower number first, default P2, then Value, then oldest first); agents move claimed work to `in-progress/` (only the claimer may continue — others ignore); may park half-baked or stuck work in `ambiguous/` or `blocked/`. **Two finish workflows.** *Human-assisted:* Done when holds **and** real plan-related work is evidenced (empty claims stay in `in-progress/`) → `review-needed/` for [**`/review`**](/skills/review) (AI critic + survey — Approve merges `feature/<slug>` → `dev` then → `completed/`, Needs Work → `bugs|features/`) — **or**, when the operator answers `/work`'s culmination question with *merge to `dev` now* and the branch clears the scoped-merge gate, straight to `completed/` with a `## Handoff` note. Human-assisted sessions never auto-open a PR. *Autonomous / cloud:* critic loop until **ACCEPT**, then `in-progress/` → `completed/` **on `feature/<slug>`**, push, open a PR targeting integration. REVISE never archives and never opens a PR. Autonomous runs never merge. `main` is reached only through `/review`'s promotion survey (see [How work reaches `dev`](/tooling/how-work-reaches-dev)); never execute `drafts/`, `ambiguous/`, `blocked/`, or `review-needed/`. Do not put `Lane:` or `Status:` inside plan files. **Promotion** from drafts: [**`/draft --promote <slug>`**](/skills/draft) (user-authorized; agent infers bugs vs features from the plan) or a human move — never from `/work` or fleet pullers. Prefer [**`/draft`**](/skills/draft) to create/list/load drafts, [**`/work`**](/skills/work) to execute ready plans, and [**`/review`**](/skills/review) for `review-needed/` sign-off. Headless: `scripts/work_once.py --once --tier mid --agent-id …`. Multi-tier pollers: [Fleet workers](/tooling/fleet-workers). Preferred orchestrator: `anchor <dir> --set-orchestrator …` (if unset, frontier/near-frontier may act as temporary coordinator; lesser models escalate).
 
 ## Right-size before you start
 

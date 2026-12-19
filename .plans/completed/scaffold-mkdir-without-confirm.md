@@ -35,8 +35,13 @@ A scaffold run that is not confirmed (non-tty without `--yes`, or `--dry-run`) c
 - `scripts/check_plans.py --help` treats `--help` as the project root (`no .plans/ directory under <cwd>/--help`). Same class of problem, separate script. Fold it in only if Step 2's help handling is shared
 
 ## Progress
-- [ ] Step 1
-- [ ] Step 2
-- [ ] Step 3
-- [ ] Step 4
-- [ ] Done when holds
+- [x] Step 1: `scaffold_main` creates a missing target directory only after `confirm_scaffold_write` (with the files); `--dry-run` prints `would create <dir>`. The separate TTY "Create it?" prompt is gone — the one write confirmation covers it
+- [x] Step 2: `anchor help` / `-h` / `--help` print the verb parser help plus a scaffold line (exit 0); `anchor --version` / `version` / `-V` print `anchor <version>` from `pyproject.toml` (fallback: newest CHANGELOG release)
+- [x] Step 3: a bare word that is not an existing path and is within edit distance 2 of a verb (or `init`/`help`/`version`) exits 2 with `did you mean anchor <verb>?`; `./plan` still scaffolds
+- [x] Step 4: tests in `tests/test_anchor.py` (10 fail against the old code), CHANGELOG, `anchor/cli.md` + `docs/docs/tooling/plan-verbs.md`
+- [x] Done when holds — full gate green (2002 passed, ruff clean, docs in sync), smoke-tested `bin/anchor` non-tty; commit `0f07436` on `feature/scaffold-mkdir-without-confirm`
+
+`## Deferred` (unchanged): `check_plans.py --help` — the help handling here is not shared with that script, so it stays separate.
+
+## Handoff
+handed to /review 2026-12-06

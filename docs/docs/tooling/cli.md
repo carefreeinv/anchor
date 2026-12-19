@@ -158,8 +158,23 @@ anchor --upgrade                       # preview plan, confirm, apply
 anchor --upgrade --yes                 # non-interactive: safe applies only
 anchor --upgrade --yes --force         # also overwrite locally modified managed files
 anchor --upgrade --dry-run             # print plan only
+anchor --upgrade --add-platform claude # also add a platform (comma-separated keys, as --platform)
+anchor --upgrade --fleet               # also turn on fleet tooling (.anchor/scripts/, .anchor/mcp/)
 anchor --update …                      # alias for --upgrade
 ```
+
+On a terminal, `anchor --upgrade` first shows the project's platforms and whether
+fleet tooling is on, and asks `Add a platform or fleet tooling? [y/N]`. Yes lists
+the platforms the project does not have yet (for `local`, only the models it does
+not have) and, when fleet tooling is off, asks whether to add it. The choices join
+the upgrade plan under `Settings:` (`ADD platform claude`, `ENABLE fleet tooling`)
+with the files they bring, and are recorded in the manifest only when the plan is
+applied. The question is skipped with `--yes`, `--dry-run`, `--add-platform` or
+`--fleet`, and without a terminal; an empty answer adds nothing and Ctrl-C exits
+130 with nothing written. It is asked even when the scaffold is current, so a
+project can add a platform at any time. A file the new platform would add that
+already exists and is not managed (your own `CLAUDE.md`, say) is listed as `SKIP`
+and kept. Platforms are only added here; nothing is removed.
 
 | State | Meaning | `--upgrade --yes` |
 |-------|---------|-------------------|

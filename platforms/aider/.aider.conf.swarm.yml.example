@@ -46,3 +46,8 @@ stream: false
 # platforms/aider/.aider.model.settings.yml.example. Whether `/no_think` works on
 # llama.cpp / vLLM was not measured here; see
 # platforms/local-models/qwen3.md "Thinking toggle".
+
+# Never commit unasked: Aider's default commits after every edit (and commits your
+# uncommitted work before editing). Commit yourself with /commit.
+auto-commits: false
+dirty-commits: false

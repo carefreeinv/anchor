@@ -29,6 +29,25 @@ import requests
 BUILD_BASE_URL = "https://integrate.api.nvidia.com/v1"
 # Verified live on integrate.api.nvidia.com (2026-10-28). Super 49B is HTTP 410.
 DEFAULT_BUILD_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
+# Registry tier per Build model id, from what each model has been seen to do here
+# (see anchor/model-fitness.md, "Nemotron on NVIDIA Build", 2026-12-06). Keyed by
+# id, not by family name: a model without an entry is rated by BUILD_UNRATED_TIER
+# and named as unrated, so a new release is re-rated on purpose.
+BUILD_MODEL_TIERS: dict[str, str] = {
+    # Cut-off or failing code on a ~500-line `mid` plan across six runs.
+    "nvidia/nemotron-3.5-lightning-30b-a3b": "swarm",
+    # Empty replies at 8192 tokens, a 600 s timeout at 32768; no judgeable answer.
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": "swarm",
+}
+BUILD_UNRATED_TIER = "swarm"
+
+
+def build_model_tier(model: str) -> tuple[str, bool]:
+    """(registry tier, rated?) for a Build model id."""
+    tier = BUILD_MODEL_TIERS.get(model)
+    return (tier, True) if tier else (BUILD_UNRATED_TIER, False)
+
+
 RETIRED_BUILD_MODELS = frozenset({
     "nvidia/llama-3.3-nemotron-super-49b-v1",
     "llama-3.3-nemotron-super-49b-v1",

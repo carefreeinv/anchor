@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ ab96eccc2f18c66c9d16a9568e1fc2fee016d7b3 -->
+<!-- synced-from: anchor/cli.md @ 3df1100fec59a27bcce31e5966eaa03de08c76d7 -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -38,7 +38,7 @@ anchor work --no-run                 # claim only
 anchor work --finish <slug>          # in-progress → review-needed/ (or let execute exit 0 park it)
 anchor review --list
 anchor review                        # critic on the top review-needed/ plan
-anchor review --promote              # empty queue: TTY promote FF-merges local main to dev (no push)
+anchor review --promote              # empty queue: TTY promote FF-merges dev into main (protected main: pushes dev, names the PR)
 anchor draft "fix leftover worktrees"
 anchor models list
 anchor fleet-watch --status
@@ -51,7 +51,7 @@ Each `work` / `review` / `draft` run prints one next command: `Run \`anchor …\
 
 When `work` / `review` cannot complete (failed `--run`, commit-prep red, empty-finish gate, or an uncaught exception), the CLI also files a private bug plan under `.plans/bugs/cli-fail-<verb>-<slug>.local.md` in that project. The file names the in-flight plan path, the command, the error, and a traceback when one exists. JSON includes `result.incident_plan`. Duplicate failures append an `## Incident` section. Empty queues, missing slugs, and holder mismatches do not file. Set `ANCHOR_NO_INCIDENT_PLANS=1` to disable.
 
-`--run` is the default for `anchor work` (interactive **and** headless). Exit 0 **commit-preps** (tests + optional CHANGELOG nudge) and, on green, makes one product commit on `feature/<slug>` before parking in `review-needed/` unless `--no-finish`. Prep red leaves the plan in `in-progress/` (no commit, non-zero exit). `--no-commit` keeps apply-only. A run finishes only when every task is `ok`. A partial run (`orchestrate.py` exit 5) is commit-prepped and committed on `feature/<slug>` as `Partial run: …`, then stays in `in-progress/` with a non-zero exit, and a resume executes the tasks again instead of skipping them as already present; red prep leaves those edits uncommitted in the worktree. A FORMAT/NOOP 0-ok pass or a missing executor (timeout / unreachable) **auto-resumes** the same claimed plan up to 5 `orchestrate.py` invocations; `failed-scope` / role / fit stop immediately. After a run in which every task ended on an explore-only reply (no patch), each later resume passes `orchestrate.py --no-tools-retry`, which tells the executor it has no tools and must answer with a patch or name the missing file. `--no-resume` or `ANCHOR_WORK_RESUME=0` restores a single attempt. `--run` refuses to check out a different `feature/<slug>` in a per-agent worktree that still has uncommitted or untracked files (it names the dirty paths and leaves them intact); commit or discard them, then re-run. Empty `review-needed/` with integration ahead of mainline: `anchor review` exits 2 and names `anchor review --promote`. `--root` if cwd has no `.plans/`. Overlay nicks in the primary checkout `var/endpoints.local.yaml` apply when orchestrate `--worktree` is a linked worktree (home overlay, then primary `var/`, then worktree `var/` last). Skills (`/work`, `/review`, `/draft`) prefer
+`--run` is the default for `anchor work` (interactive **and** headless). Exit 0 **commit-preps** (tests + optional CHANGELOG nudge) and, on green, makes one product commit on `feature/<slug>` before parking in `review-needed/` unless `--no-finish`. Prep red leaves the plan in `in-progress/` (no commit, non-zero exit). `--no-commit` keeps apply-only. `--run` works the plan **one step at a time**. A step may use up to 6 attempts (`orchestrate.py --step-attempts`, `ANCHOR_WORK_STEP_ATTEMPTS`): two on one executor endpoint, then the next healthy one, and each retry is told what went wrong last time (the step's failing check output, the apply error, or an explore-only reply, which also adds the no-tools note). A step that still fails stops the run, so later steps never build on it. A request error or read timeout drops that endpoint for the rest of the run instead of being retried on it. The whole run, resumes included, shares one time budget (`ANCHOR_WORK_TIME_BUDGET` minutes, default 60): no attempt starts after it and each call's timeout is cut to what is left. Each step's result is saved under the worktree's `var/work-runs/<slug>.json`; running `anchor work <slug>` again skips steps that already applied and whose check still passes, and the record is cleared when the plan is parked. A run finishes cleanly only when every step is `ok`. When steps are left unverified, failed or not run, the work is commit-prepped and committed on `feature/<slug>` as `Partial run: …`, a `## Run report` (each step's status, attempts, endpoints and last check output) is appended to the plan, and the plan is parked in `review-needed/` with exit 0 and `result.flagged`. If a step failed or never ran, the CLI also files `.plans/bugs/work-incomplete-<slug>.local.md` with the same report and any Python tracebacks from the run (a later run appends to it); no `cli-fail-*` incident is filed. If nothing could be committed (no work, or red prep), the plan stays in `in-progress/` with a non-zero exit and the bug is still filed. An endpoint that refuses the plan as a poor fit is skipped for the next one (the run exits 2 only if every endpoint refuses); `failed-scope` and role violations stop at once and keep the old incident behaviour. No endpoint ever gets a third attempt at the same step, including on a rerun at the same commit; the step record is ignored once the branch has moved to another commit (for example after a reset or your own fix), and cleared by `anchor work --finish`. When a run kept nothing and every endpoint has used its attempts at the failed step, the CLI says so and suggests `anchor work <slug> --fresh-steps`, which forgets the record and gives every step and endpoint fresh attempts. A failed critic call after the steps ran is recorded as `critic skipped` instead of ending the run. `anchor watch --land` never lands a plan that carries a Run report; a person signs it off with `anchor review`. A clean later run removes the old Run report. A run that ends without the step driver's report (for example no healthy executor at start) **auto-resumes** up to 5 `orchestrate.py` invocations within the same time budget. `--no-resume` or `ANCHOR_WORK_RESUME=0` restores a single attempt. `--run` refuses to check out a different `feature/<slug>` in a per-agent worktree that still has uncommitted or untracked files (it names the dirty paths and leaves them intact); commit or discard them, then re-run. Empty `review-needed/` with integration ahead of mainline: `anchor review` exits 2 and names `anchor review --promote`. `--root` if cwd has no `.plans/`. Overlay nicks in the primary checkout `var/endpoints.local.yaml` apply when orchestrate `--worktree` is a linked worktree (home overlay, then primary `var/`, then worktree `var/` last). Skills (`/work`, `/review`, `/draft`) prefer
 these verbs when `anchor` answered once this session.
 
 Implementation: verb logic lives in `scripts/anchor_ops.py` (a typed operations
@@ -63,9 +63,28 @@ Every other non-verb invocation is the scaffolder, including `anchor <dir>`
 (compat). A project directory that happens to be named `plans`, `work`,
 `review`, `draft`, or `init` is scaffolded as `./work` / `./init`. `anchor --help`
 is the scaffolder; verb help is `anchor work --help` (etc.). Empty `anchor`
-never writes: it names `anchor init`, or `anchor work` / `anchor plans` when
-`.plans/` already exists. A verb plus a
-scaffolder-only flag (`--platform`, `--fleet`, …) still exits 2 and prints
+inside a project prints one line — already set up for Anchor, with the next
+commands — and exits 0. When that project has an Anchor manifest and `--upgrade`
+would change something (files to update or restore, new scaffold files, layout
+moves), it adds a one-line summary — counting locally modified files the update
+keeps — and on a terminal asks `Update <project> to the current scaffold now? [y/N]`:
+yes runs the safe upgrade (`--upgrade --yes`, never `--force`); no, an empty
+reply or end-of-input writes nothing; Ctrl-C exits 130. Without a terminal it
+names the upgrade command and writes nothing, as it does when the project it
+finds is outside the current git checkout (a linked worktree that resolves to
+its primary checkout). `anchor init` in such a project
+offers the same update on a terminal before refusing, unless `--yes` or
+`--dry-run` is given; its refusal names the upgrade command. A project is a `.plans/` tree or an Anchor manifest in
+the current folder or the nearest parent that has one, never above the current
+git repository's root (when git cannot name that root, the search is not bounded
+by it). A marker in your home folder counts only when you run `anchor` there. A
+linked git worktree with an empty or missing `.plans/` reports its primary
+checkout when that checkout's `.plans/` holds plans (a primary with only an
+untracked manifest is not found from such a worktree). Outside any git repository a folder below an Anchor project is its own project, not a subfolder, whatever it holds: there bare `anchor` prints `inside the Anchor project at <parent>` and then offers `anchor init` as it does outside a project, and a flag-only scaffold such as `anchor --yes` is not refused there. Inside a git repository a folder is a subfolder of its project. `anchor work`, `plans` and `draft` still use the parent project. Outside a project on a
+terminal it asks `Initialize it now? [y/N]`: yes runs the `anchor init` flow; no,
+an empty reply, end-of-input or Ctrl-C (exit 130) writes nothing. Without a
+terminal it never prompts or writes: it names `anchor init` and exits 2. A verb
+plus a scaffolder-only flag (`--platform`, `--fleet`, …) still exits 2 and prints
 ``did you mean `anchor ./work …` to scaffold the directory?``.
 
 `--delegate` / `--endpoint` read an endpoints YAML (`--registry`, default
@@ -100,9 +119,19 @@ Model calls through `Endpoint.chat` (including `--delegate` and `--run`)
 append reasoning to the project `var/log/reasoning-YYYY-MM-DD.log`
 (gitignored with the rest of `var/`). Set `ANCHOR_LOG_DIR` to relocate,
 `ANCHOR_NO_REASONING_LOG=1` to disable, `ANCHOR_LOG_PROMPTS=1` to include
-prompt bodies (local debug only). Task transcripts remain
+prompt bodies (local debug only). Each call also appends one JSON line to
+`var/fleet-metrics/requests.jsonl` — endpoint, prompt characters and estimated
+tokens, reply budget, request limit, elapsed seconds, each HTTP attempt's
+status, outcome (`ok`, `empty`, `timeout`, `http-<code>`, `transport`, `error`,
+`failed-budget`) — relocate with
+`ANCHOR_REQUEST_LOG`, disable with `ANCHOR_NO_REQUEST_LOG=1`. A request whose
+estimated prompt plus reply exceeds the endpoint's `max_context` (32,768 tokens
+for a remote endpoint that declares none) gets a shorter reply budget, or is
+not sent when less than 1,024 tokens (or the endpoint's
+`min_completion_tokens`) would be left. Prompt size is estimated at 3
+characters per token. Task transcripts remain
 `var/task-transcripts/` — full executor replies, not the per-HTTP reasoning
-field. A refused reply changes no file. The built-in applier runs first, then
+field; each attempt's header carries that request's size, time and outcome. A refused reply changes no file. The built-in applier runs first, then
 `git apply` on a scratch copy, used only when each hunk's old lines occur
 exactly once. A reply whose edit cannot be applied is also kept, with the error,
 as
@@ -144,6 +173,7 @@ that answer, so the CLI has none that tries.
 | Part | Kind | Why |
 |------|------|-----|
 | `--list`: ready plans with your fit and deps | deterministic | `plan_select.inventory` |
+| `--next`: the plan a bare `anchor work` with the same flags would claim (same executor probe and picker; claims nothing), its `next.command` (repeating `--tier`, `--model`, `--effort`, `--endpoint`, `--registry`, `--agent-id`, `--no-fit-check`, and `--root` when it is not the current folder, so running it verbatim claims under the same lease identity), and `next.cannot_delegate` when no model can run it. With `--no-run` it neither probes nor derives a tier and names the `--no-run` claim. It takes no plan slug: a named plan is `anchor work <slug>` | deterministic | `work_once.bare_candidates` |
 | claim (bare pick or named slug) | deterministic | `work_once.pick_claim_one`: the same pick, skip and lease rules as `work_once.py` |
 | `--heartbeat`, `--finish` (→ `review-needed/`), `--return` | deterministic | `plan_lease`; only the lease holder may move its plan |
 | carry out the plan's Steps | **model** | bare `anchor work` (or named slug) hands the plan to `orchestrate.py`; `--no-run` claims only |
@@ -181,7 +211,7 @@ without merging it. The gate gets the head **shown to the operator**
 as `--expect-head`, so if the branch moved after they looked, the merge is
 refused. Scope is everything they were shown. `main`/`master` is never a
 target: `merge_feature` refuses mainline. A lane move is committed on the
-light path (`git commit -m "Plans: …" -- .plans/`) when `.plans/` is tracked.
+light path (`git commit -m "Plans: …" -- <the moved plan>`) when `.plans/` is tracked.
 Untracked trees (or `*.local.md`) note `lane move (untracked)` and commit
 nothing. A merge in progress, or staged paths outside `.plans/`, refuse
 without committing.
@@ -226,7 +256,7 @@ their authors wrote them. `--goal` only seeds the skeleton of a new draft.
 |------|------|-----|
 | `git fetch` + `merge --ff-only` of integration upstream | deterministic | skip (do not abort the tick) when not git, not mainline, tracked-dirty, no upstream, or non-ff; never `--force` |
 | work one ready plan | **model** | `work.claim` with `--run` unless `--no-run` |
-| critic one `review-needed/` plan | **model** | prefer the slug this tick parked; else existing pick order |
+| critic one `review-needed/` plan | **model** | prefer the slug this tick parked; else the highest-priority plan no other watcher has claimed, plans not yet reviewed at their current head first |
 | REVISE with actionable bullets | deterministic | Needs Work → `bugs/` (notes + light-path commit if tracked) |
 | ACCEPT without `--land` | deterministic | leave in `review-needed/` |
 | `--land` | standing auth | FF-merge ACCEPT only; never `--force-approve` |
@@ -234,6 +264,10 @@ their authors wrote them. `--goal` only seeds the skeleton of a new draft.
 | `--release` / `--push` | standing auth | `release.ship` gates unchanged; no tag when HEAD is already tagged or Unreleased has no top-level `-` / `*` bullet; an untagged `Release vX` commit is reported, and an unpushed one is pushed with `--push`; never `--force` push |
 
 Default argv is pull + work + critic. `--land` / `--promote` / `--release` / `--push` are opt-in and documented as standing authorization on that argv (a systemd unit with those flags *is* the human decision). `--once` is one tick. The loop heartbeats every `--interval` seconds (default **600**) and also wakes on inotify of ready lanes plus `review-needed/`. `anchor --watch …` rewrites to this verb before the scaffolder runs. MCP does not expose watch land/promote/release.
+
+**Protected branches.** `review --promote`, `watch --promote` and the release push never move or push a protected branch, and a plan lane move is not committed on a protected mainline: it stays on disk, reported as `refused-protected-branch`, to be committed on the integration branch. A branch is protected when `ANCHOR.yml` at the project root lists it under `branches.protected` (`branches:` / `  protected: [main]`), or when `origin` is on GitHub and its rules for that branch (read with `gh api`) block direct updates, force pushes, merge commits or require a pull request. `origin` counts as GitHub when its URL is on `github.com` or `www.github.com`, or, for an SSH alias (`git@gh-work:o/r` or `gh-work:o/r`) or a GitHub Enterprise host, when `gh repo view` in the project answers within 5 seconds with the same `owner/repo` as the origin URL (Enterprise rules are then read from that host). A local-path origin never runs `gh`. If `origin` is on GitHub but `gh` cannot answer (missing, signed out, offline, or only one of its two lookups, rulesets and classic protection, answered), `main` and `master` count as protected and the result says host rules were not checked; such a failed lookup is asked again next time, and only definite answers are remembered for the rest of the run. An empty-queue `anchor review`, which checks whether a squash-merged mainline is already promoted, waits at most 5 seconds per `gh` call. Only a `protected:` key directly under the top-level `branches:` counts; one nested deeper is ignored. `branches:` must be an indented mapping: an inline one (`branches: {…}`) is a configuration error, and a UTF-8 byte-order mark is accepted. A project with no GitHub `origin` and no `ANCHOR.yml` entry promotes exactly as before. On a protected mainline, `review --promote` asks `push` / `skip`; `push` pushes the integration branch (never forced, and never when the integration branch is itself protected: then nothing is pushed and the note says so) and prints `gh pr create --base <mainline> --head <integration>`. `watch --promote` pushes nothing and reports `skipped: protected` with that command. `anchor release` refuses a protected release base before writing anything (no version commit, tag or push) and names the integration branch to release from. Every base, given or defaulted, is read as the local branch it names (`HEAD`, `heads/main` and `refs/heads/main` all mean `main`), a protected checked-out branch is refused too, because the release commit lands there. `release --yes` refuses a base that names no local branch (a tag, a SHA, `origin/main`, a detached `HEAD`) before writing anything, because the release commit needs a branch; `release --push` alone pushes only the tag for such a base. Release pushes name each ref in full (`refs/heads/<base>`, `refs/tags/<tag>`), so a `remote.origin.push` mapping cannot send them to another branch. `watch --release` skips a protected base as `base-protected` (or `protection-config`, with the error, when `ANCHOR.yml` is malformed) and a detached `HEAD` as `base-not-a-branch`, and `release --dry-run` says a real run would refuse. A release tag already on `origin` counts as published when its base is protected, and the unpushed-release hint then names only `git push origin <tag>`. When the mainline is protected and its tree already equals integration's (a squash-merged pull request), there is nothing to promote. `python scripts/branch_protection.py <branch>` prints the answer and its source; nothing in Anchor changes the host's rules.
+
+**Several watchers on one repository.** `anchor watch` can run in several terminals on one repository. Each running watcher holds its own agent id: without `--agent-id` it takes the first free of `anchor-$USER`, `anchor-$USER-2`, `anchor-$USER-3`, …, shown as `agent=` on the start line, so it gets its own worktree (`var/worktrees/<agent-id>/`) and code lands on the plan's own `feature/<slug>` branch. An explicit `--agent-id` that a running watcher already holds is refused. The id is held by an OS file lock under `<git-common-dir>/anchor-locks/watchers/` (`.plans/.locks/` outside git) that the kernel frees when the process dies, so a crashed watcher's id is free again at once. Git changes (pull, lane commits, branch and worktree creation, land, promote, release) run under one per-repository lock, `<git-common-dir>/anchor-locks/repo.lock`, shared by every worktree and never held during a model call; a watcher waits up to `ANCHOR_REPO_LOCK_TIMEOUT` seconds (default 60) for it, then logs the step as `busy` and retries next tick. A lane commit git refuses (for example a foreign `index.lock`, which anchor never deletes) is a note, not an exit; that plan's next lane commit picks the move up. Before a critic runs, the watcher claims the plan (a local lease on its `review-needed/` path, renewed while the critic runs and freed afterwards) and applies the verdict only while it still holds that claim, so no plan is reviewed by two watchers at once. A second land, promote or release attempt re-checks under the lock and reports a skip. The work lease is renewed while a run is active. When a run fails before producing any work (no commit and a clean worktree), the plan returns to its ready lane, at most twice; otherwise it stays in `in-progress/` and the line names the recover command, `anchor work <slug> --agent-id <id>`. Every watcher logs, once, an `in-progress/` plan whose watcher is no longer running, with the same command.
 
 ## Two modes, one code path
 
@@ -243,7 +277,7 @@ Default argv is pull + work + critic. `--land` / `--promote` / `--release` / `--
 | Prompts | yes, through one prompter | **never**: the prompter raises instead of reading |
 | Output | text (or `--json`) | always JSON |
 | A step that needs an operator | asks it | exit **3**, naming the answer in `pending` |
-| A step that needs a model | `--run` starts orchestrate; `--delegate` runs critic/planner; `--no-run` / `--no-delegate` lists it in `pending` | same: `--run` and `--delegate` start a model; missing registry on `--run` is exit 2 |
+| A step that needs a model | `--run` starts orchestrate; `--delegate` runs critic/planner; `--no-run` / `--no-delegate` lists it in `pending` | same: `--run` and `--delegate` start a model; when `--run` finds no model (no registry, no reachable executor, unknown `--endpoint`) it exits **4** `cannot delegate: …` before claiming, with a `harness` step in `pending` |
 | Merge | only after Approve, through the gate | **never** unless `--approve` (or sibling flags); no decision flag is exit 3 |
 
 Any doubt about the environment resolves to non-interactive. That direction cannot
@@ -328,10 +362,10 @@ options:
 
 ```text
 usage: anchor work [-h] [--root ROOT] [--json] [--non-interactive] [--list]
-                   [--agent-id AGENT_ID] [--tier TIER] [--model MODEL]
-                   [--effort EFFORT] [--endpoint ENDPOINT]
+                   [--next] [--agent-id AGENT_ID] [--tier TIER]
+                   [--model MODEL] [--effort EFFORT] [--endpoint ENDPOINT]
                    [--registry REGISTRY] [--no-fit-check] [--run] [--no-run]
-                   [--no-finish] [--no-commit] [--no-resume]
+                   [--no-finish] [--no-commit] [--no-resume] [--fresh-steps]
                    [--heartbeat SLUG] [--finish SLUG] [--return SLUG]
                    [slug]
 
@@ -345,6 +379,9 @@ options:
   --non-interactive    never prompt; JSON output; stop with exit 3 where an
                        answer is needed
   --list               ready plans with your fit; claim nothing
+  --next               the plan a bare `anchor work` with these flags would
+                       claim, and the command; claims nothing (probes the
+                       fleet like a run)
   --agent-id AGENT_ID  lease identity (default: anchor-$USER)
   --tier TIER          your fit tier: small|mid|reasoner|frontier
   --model MODEL        your model name, for Preferred-models matching
@@ -364,6 +401,9 @@ options:
   --no-commit          with --run, skip commit-prep + feature-branch commit
   --no-resume          do not retry orchestrate after FORMAT/NOOP or remote
                        give-up (also ANCHOR_WORK_RESUME=0)
+  --fresh-steps        with --run, forget the steps an earlier run recorded at
+                       this commit and give every step and endpoint fresh
+                       attempts
   --heartbeat SLUG     extend your lease on SLUG
   --finish SLUG        your in-progress SLUG → review-needed/
   --return SLUG        release your in-progress SLUG back to its ready lane
@@ -617,7 +657,8 @@ options:
                         interactive terminal without --json)
   --endpoint ENDPOINT   registry endpoint for work/critic
   --registry REGISTRY   endpoints.yaml (default: scripts/endpoints.yaml)
-  --agent-id AGENT_ID   lease identity (default: anchor-$USER)
+  --agent-id AGENT_ID   lease identity (default: anchor-$USER, or
+                        anchor-$USER-N while another watcher runs as it)
   --land                FF-merge critic ACCEPT to local integration
   --promote             empty review-needed/ + ahead: FF integration →
                         mainline

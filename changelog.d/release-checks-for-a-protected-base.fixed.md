@@ -1,0 +1,1 @@
+- **`/release` checks for a protected base before it commits or tags,** and `/release`, `/review` and `/push` push each ref by full name, so a `remote.origin.push` mapping cannot redirect it.

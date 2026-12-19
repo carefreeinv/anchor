@@ -1,6 +1,6 @@
 # Model fitness — where each model excels, where it fails
 
-Reviewed **2026-08-12** (Grok 4.6 + effort-effective tier; dual-axis specialty profiles). Frontier entries move fast; treat vendor-reported numbers as
+Reviewed **2026-08-12** (Grok 4.6 + effort-effective tier; dual-axis specialty profiles); Nemotron on NVIDIA Build re-rated **2026-12-06** from observed runs. Frontier entries move fast; treat vendor-reported numbers as
 `(unverified)` until your own `benchmark.py` run says otherwise — that table, not this
 file, is your routing policy. This file exists for the *fit check* (below): a model
 handed a task should be able to look itself up, see the task lands in its weak column,
@@ -77,7 +77,7 @@ same power band, different product shape — re-route **laterally**:
 |-------------|------------|------------------------|
 | `coding-agent` | Multi-file software, tests, repo tools, PR-shaped work | Claude Code / Sonnet-class IDE agents, coding-tuned locals |
 | `terminal-agent` | Long CLI / shell / fleet script runs | Grok Build–class terminal agents |
-| `critic` | Review, race conditions, hard single-problem reasoning | R1 distills, Nemotron thinking-on, Opus-class deep dives |
+| `critic` | Review, race conditions, hard single-problem reasoning | R1 distills, Opus-class deep dives |
 | `planner` | Cross-plan Depends on, architecture, orchestration | Preferred orchestrator / frontier coordinator |
 | `general-chat` | Spec shaping, explanation, single-turn Q&A without repo agency | ChatGPT Instant / pure chat UIs |
 | `multimodal` | Screenshots, diagrams, image+code | Vision-capable endpoints |
@@ -143,7 +143,7 @@ attempting work above your tier or outside your profile.
 | Grok 4.6 (public 2026-08-12) | `terminal-agent`, `coding-agent` | **Heavier Grok:** long-running agents, multi-step codebase work, ambitious interactive/visual projects; vendor Sol-class composite `(unverified)`; **base catalog mid** + effort-effective tier (see below). Prefer when the task needs sustained multi-step agent work | Same effort map as 4.5; repo-scale DeepSWE-class results not yet locally confirmed for 4.6 — file-scoped decompose until observed; default effort high; **xhigh** 4.6-only; **use 4.5 instead for thin/cheap mid work** |
 | Grok 4.5 (public 2026-07-09) | `terminal-agent`, `coding-agent` | **Lighter / cheaper Grok** while still available: terminal/CLI-driven tasks, long tool-use, token-efficient scoped execution; **base catalog mid** + same effort map (`xhigh` coerced to `high` → reasoner). Prefer for mechanical mid, file-scoped execute, and cost-sensitive runs | Repo-scale measurably behind Fable-class (DeepSWE); tool-use flakiness `(unverified)`; may be phased out later — keep configs that name **both** `grok:4.5` and `grok:4.6` so a sunset is a one-line priority edit, not a rewrite |
 | Gemini (2.5-class) | `multimodal`, `general-chat` | Long-context ingestion, multimodal analysis, breadth | Same external-verification rules as everyone; keep task specs self-contained |
-| Nemotron Super/Ultra (NIM) | `critic`, `planner` (thinking-on); executor only thinking-off | Local planner/critic stand-in when frontier is metered; clean thinking toggle | Fabricates unfamiliar APIs under pressure; don't leave thinking on for bulk execution |
+| Nemotron 3.5 Lightning 30B / Super-VL 120B (NVIDIA Build) — **rated `small` executor, 2026-12-06** | `swarm-local` (small executor) | Free hosted fallback for small, file-scoped plans; clean thinking toggle | **Observed 2026-12-06** (operator finding; one `mid` plan, six or more `anchor work` runs, fewer than 5 ledger rows per model, so `fitness_report.py` withholds rates): no run produced a working ~500-line script; the same defect repeated after the library named the fix; Lightning's replies were cut off or failed their check; Super-VL gave empty replies at 8192 tokens and timed out at 32768. Not rated `critic` or `planner`: used for those roles only as the last-resort fallback when no other endpoint is healthy. Ratings are per model id (`nvidia_build_probe.BUILD_MODEL_TIERS`); an unlisted id is treated as `small` and reported as unrated. Override per row with `tier:` in `~/.config/anchor/endpoints.local.yaml`. Also fabricates unfamiliar APIs under pressure |
 
 ## Local models
 

@@ -37,6 +37,41 @@ Do not re-probe every turn. If this session already ran a verb successfully, tha
 last-known-good wins over re-implementing it in chat. `failed-noop` / empty
 Lightning on an endpoint means execute is **not** configured for that endpoint.
 
+**Delegate by default.** Once the probe succeeds, a work request runs through
+`anchor work` (`anchor work <slug>` when named): the CLI claims, executes, commits
+and parks. Do not implement the plan in this session, do not judge it first (out
+of date, too hard, poor fit — the CLI applies fit and dependency rules), and do not
+stop to ask between the probe and the run; the only questions allowed first are
+the change-map offer and the stale-plan check in §3, and every answer to the
+change-map offer still ends in `anchor work`.
+
+**Name the run before it starts.** For a named plan (`/work <slug>`) the command
+is `anchor work <slug>` with the flags the run uses: say it in one line and run it
+(`--next` previews only the bare pick and refuses a slug). For a bare `/work` the
+plan comes from the CLI, never from your own pick: run `anchor work --next --json` with the flags the run will use and read
+`result.next`. It is the plan a bare `anchor work` would claim right now, chosen
+by the same executor probe and picker as the claim (with no `--tier`, fit is
+judged at the tier of the best executor it can reach). Before running it, say in
+one line which plan it is and the exact command, `next.command` (for example
+`anchor work fix-login`), then run exactly that command. `next.slug` is `null`
+when nothing fits: report that and stop. `next.cannot_delegate` means a run would
+stop with exit 4; `next.command` is then the `--no-run` claim. Work the plan in
+this session **only** when:
+
+- `anchor work` exits **4** — `cannot delegate: <reason>; no plan was claimed`
+  (no registry, no endpoint, none reachable, unknown `--endpoint`). It answers
+  within seconds, before any claim. Give the reason in one line, claim with
+  `anchor work --no-run <slug>`, then follow §4–§6 here;
+- `anchor` is missing, or the verb fails at runtime (next paragraph);
+- the operator asks for it in this session ("do it here", "don't use the CLI"); or
+- the project is the Anchor checkout itself (`bin/anchor` and
+  `anchor/ANCHOR.md` at its root): Anchor is maintained in-session, and its CLI
+  executor must not read Anchor's own code.
+
+When `anchor work` returns, report its result (lane, a flagged `## Run report`,
+`pending`) and stop. Do not redo or extend the run's work in this session; a
+parked or flagged plan goes to `/review` like any other.
+
 **Runtime failure** of that verb (crash, traceback, unexpected exit 2, empty
 `--run`, hang the operator kills) is **not** idle/usage (empty queue, missing
 slug, holder mismatch — those stay as reported). On a runtime failure: (1) file
@@ -141,8 +176,8 @@ Bare `/work` picks from **ready lanes only** (`bugs/`, `features/`) — it never
 scans `in-progress/` to resume or reclaim. Resume is an explicit named target.
 
 1. All of `.plans/bugs/*.md` before any feature.
-2. Within each lane, order by header `Priority: P1 | P2 | P3` (default **P2** if
-   absent): P1 → P2 → P3; then `Value: high | medium | low` (default **medium**):
+2. Within each lane, order by header `Priority: P1` … `P100` (default **P2** if
+   absent), lower number first (P5 before P16); then `Value: high | medium | low` (default **medium**):
    high → medium → low; then oldest first (mtime), ties by filename.
 3. Among ready plans, keep only **model-fit** plans (next section) — unless
    `--no-fit-check` is set.
@@ -449,14 +484,13 @@ own in-progress plan. Your own `anchor` calls report "non-interactive"; that doe
 not make the session unattended.
 
 On a bare `/work`, first find the plan **without claiming it**, then pass its
-slug. A named claim skips the fit filter, so never choose by eye: use
+slug. A named claim skips the fit filter, so never choose by eye: take
+`result.next` from `anchor work --next --json`, the same picker the claim uses.
+Pass the flags the claim will use: none extra when `anchor work` will run the
+plan, and `--tier <yours>` (with `--model` / `--effort`) when this session will
+work it itself. Without `anchor`, use
 `python scripts/plan_select.py --next --tier <yours>` (add `--model`, `--effort`
-or `--no-fit-check` as this run uses them). Without that script, run
-`anchor work --list --json --tier <yours>` (with `--model` / `--effort` as this
-run uses them) and take the first plan whose lane is `bugs` or `features` (never
-`in-progress`), whose fit is `good` or `unknown` (any fit under
-`--no-fit-check`), whose dependencies are met and which is not assigned to a
-person.
+or `--no-fit-check` as this run uses them).
 
 Ask once, then stop for the answer:
 
@@ -496,6 +530,36 @@ another agent's claim).
 
 The map stays optional: the CLI uses it when present and works a plan without it
 as usual.
+
+### Stale-plan check (before claiming)
+
+Check the plan you are about to claim (the `result.next` plan, or the one named)
+for these signs, and only these; anything else is not a reason to stop:
+
+- its `feature/<slug>` branch is already on the integration branch: it has
+  commits of its own and none outside `dev` (`git rev-list dev..feature/<slug>`
+  prints nothing, and `git reflog show --format=%gs feature/<slug>` has a line
+  starting `commit` or `cherry-pick`). A branch that never got a commit of its
+  own is also "on `dev`", even after a fast-forward to it; that is not merged
+  work;
+- its change map fails `python scripts/plan_changes.py <plan> --root .` because a
+  file or symbol it names no longer exists;
+- a path in its Steps `Touches` column no longer exists and no step creates it.
+
+No sign: claim and run it without comment. A sign: say which one in one line and
+ask once:
+
+```text
+Plan '<slug>' looks stale: <the sign>. What now?
+  1. Work it anyway
+  2. Park it in ambiguous/ with that note
+  3. Leave it where it is
+```
+
+Only these moves are allowed here: none, or `bugs|features/` → `ambiguous/` with a
+`## Progress` note naming the sign. Never move it to `completed/`, and never edit its
+Goal or Steps. Like the change-map offer, skip this check when no person is in the
+session.
 
 ### 4. Mark in progress
 
@@ -601,6 +665,11 @@ Ask **once**, only when **all** hold: `/commit-prep` green · the feature-branch
 commit succeeded · the session is **interactive** · the project uses Git · the
 operator did **not** ask for the autonomous PR finish. Unattended / cloud runs
 skip this question and use the autonomous critic loop above.
+
+An `anchor work` run in which no step passed its check exits 2, commits nothing,
+saves its edits as `var/work-runs/<slug>.patch` in the worktree and leaves the
+plan in `in-progress/`. Report it as a failed run and offer the `pending`
+command; do not finish or park the plan by hand.
 
 ```text
 Plan '<slug>' is done and committed on feature/<slug>. What now?
@@ -708,9 +777,10 @@ autonomous PR after critic ACCEPT 2026-10-28
 `git mv` the plan from `in-progress/` to `.plans/review-needed/` (create if needed)
 and drop its lease — only after the evidence gate passes, not a final archive. **Then commit
 that move** via the light path — the `/commit-prep` exemption for plans-only commits
-(see the platform brief): state what moved and why, then `git add .plans/` and
-`git commit -m "…" -- .plans/`; no CHANGELOG, no blog, no test run. The pathspec matters —
-a bare `git commit` would sweep in anything else already staged. If this plan is
+(see the platform brief): state what moved and why, then `git add -- <new path>` and
+`git commit -m "…" -- <old path> <new path>`; no CHANGELOG, no blog, no test run. Name only
+this plan's files, never all of `.plans/`: that sweeps in other plans waiting there, and a
+bare `git commit` sweeps in anything else already staged. If this plan is
 untracked (`*.local.md`, or a project that ignores `.plans/`), say “lane move
 (untracked)” and commit nothing. Tell the human
 to run **`/review`**: Approve merges `feature/<slug>` → dev then → `completed/`;

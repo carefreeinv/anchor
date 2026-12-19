@@ -53,6 +53,12 @@ inventing structure the project never asked for.
    entry belongs in the commit message — say so rather than hand-editing a generated
    file. Keep a Changelog layout → bullets under `## [Unreleased]`, using
    `### Added` / `### Changed` / `### Fixed` when present.
+   **`changelog.d/` with Anchor's README** (its first line is
+   `<!-- anchor: changelog fragments -->`) → write a new file there, not in `CHANGELOG.md`: `<slug>` is the plan or branch
+   name, `<type>` is `added`, `changed`, `deprecated`, `removed`, `fixed` or
+   `security`, and a second note of that type is `<slug>.<type>.2.md`. The release
+   folds the files. Any other `changelog.d/`, Towncrier, scriv or Changie → the naming
+   already there.
 3. If no changelog and no other convention exists, create `CHANGELOG.md` with a
    minimal `[Unreleased]` section.
 4. Imperative mood; name the file/flag/command a user would touch. Skip internal-only
@@ -101,6 +107,10 @@ Test-fix loops burn capacity. On a session/weekly cap or quota, follow capacity
 routing (`.anchor/capacity-routing.md`): checkpoint what's green, then reroute to
 the next model in priority order **that clears the task's fitness floor**, or wait
 for reset. Never finish a gate by weakening it — gates stay red until they pass.
+
+## Green is not permission to commit
+
+**Never commit unasked.** Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, leave changes **uncommitted** unless the user asks for a commit. A green `/commit-prep`, passing tests or a finished request is **not** permission. In free-form (vibe-coding) sessions let the user experiment: no commits, and no offer to commit after each change.
 
 ## Finish
 

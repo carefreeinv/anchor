@@ -27,10 +27,13 @@ are never published unless ``ANCHOR_LEASE_PUBLISH_LOCAL=1``;
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
+import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -326,6 +329,9 @@ def claim_and_move(
     src = plan_store.get(plans_root, plan_rel)
     if src is None:
         raise ClaimError(f"plan file missing: {plan_rel}")
+    dupes = plan_store.duplicate_slugs(plans_root).get(src.slug.lower())
+    if dupes:
+        raise ClaimError(f"claim refused: {plan_store.duplicate_message(dupes)}")
 
     dest_rel = f"{IN_PROGRESS}/{src.name}"
     if plan_store.destination_taken(plans_root, plan_rel, IN_PROGRESS):
@@ -391,6 +397,7 @@ def renew(
     agent_id: str,
     *,
     ttl_seconds: int = DEFAULT_TTL_SECONDS,
+    shared: bool = True,
 ) -> Lease:
     """Heartbeat: extend a lease you own, pushing ``expires_at`` to now + TTL.
 
@@ -399,7 +406,8 @@ def renew(
     after a pause). Refuses when there is no lease file at all, or when the
     lease — active or expired — belongs to a **different** agent. Heartbeat
     never takes over abandoned work; that is exclusively
-    ``claim_and_move(..., recover=True)``.
+    ``claim_and_move(..., recover=True)``. ``shared=False`` leaves the shared
+    lease branch alone (a machine-local claim such as a review claim).
     """
     plan_rel = plan_rel.replace("\\", "/")
     existing = read_lease(plans_root, plan_rel)
@@ -418,8 +426,43 @@ def renew(
         origin_rel=existing.origin_rel,
     )
     _write_lease_force(lease_path(plans_root, plan_rel), lease)
-    _remote_renew(plans_root, plan_rel, agent_id, ttl_seconds)
+    if shared:
+        _remote_renew(plans_root, plan_rel, agent_id, ttl_seconds)
     return lease
+
+
+@contextlib.contextmanager
+def heartbeat(
+    plans_root: Path,
+    plan_rel: str,
+    agent_id: str,
+    *,
+    ttl_seconds: int = DEFAULT_TTL_SECONDS,
+    shared: bool = True,
+) -> Iterator[None]:
+    """Renew a lease you own every third of its TTL while the block runs.
+
+    For long work (a model run, a critic) whose lease must not expire mid-run.
+    Renewal stops at the end of the block, or for good the first time
+    :func:`renew` refuses (the lease was released or taken over).
+    """
+    stop = threading.Event()
+    every = max(1.0, int(ttl_seconds) / 3)
+
+    def beat() -> None:
+        while not stop.wait(every):
+            try:
+                renew(plans_root, plan_rel, agent_id, ttl_seconds=ttl_seconds, shared=shared)
+            except (ClaimError, OSError):
+                return
+
+    thread = threading.Thread(target=beat, name=f"lease-heartbeat:{plan_rel}", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
 
 
 def _remote_renew(plans_root: Path, plan_rel: str, agent_id: str, ttl: int) -> None:
@@ -465,16 +508,20 @@ def release(
     *,
     agent_id: str | None = None,
     force: bool = False,
+    shared: bool = True,
 ) -> bool:
     """Drop a lease locally and on the shared branch. True if a local file was removed.
 
     Does not move plan files. ``force`` applies to the local store only: the
     shared lease is released only when this host (and agent, if given) owns it,
     so a forced local release can never delete another machine's live lease. A
-    shared-branch failure never blocks or raises.
+    shared-branch failure never blocks or raises. ``shared=False`` drops only
+    the local lease (a machine-local claim never published to the branch).
     """
     plan_rel = plan_rel.replace("\\", "/")
     removed = _release_local(plans_root, plan_rel, agent_id=agent_id, force=force)
+    if not shared:
+        return removed
     _branch_call(
         plans_root, plan_rel,
         lambda root, slug: lease_branch.release(root, slug, agent_id),

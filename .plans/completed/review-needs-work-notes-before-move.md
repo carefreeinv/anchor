@@ -36,8 +36,11 @@ A Needs Work or Defer decision either moves the plan with its notes, or changes 
 - `pytest -q` passes
 
 ## Progress
-- [ ] Step 1
-- [ ] Step 2
-- [ ] Step 3
-- [ ] Step 4
-- [ ] Done when holds
+- [x] Step 1: `anchor_ops._annotate_and_move()` checks `plan_store.destination_taken` before writing; the error names both rels and says nothing was changed
+- [x] Step 2: a `PlanMoveError` after the append restores the plan's original bytes
+- [x] Step 3: tests for occupied `features/` (needs-work), occupied `blocked/` (defer) and a patched failing `move` — all three fail against the old code
+- [x] Step 4: CHANGELOG `[Unreleased] ### Fixed`
+- [x] Done when holds — full gate green (1993 passed, ruff clean, docs in sync), commit `b9a24f5` on `feature/review-needs-work-notes-before-move`
+
+## Handoff
+handed to /review 2026-12-06

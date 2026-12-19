@@ -1,0 +1,1 @@
+- Agent instructions: never commit unasked. Outside plan work and plans-only lane moves, changes stay uncommitted until you ask.

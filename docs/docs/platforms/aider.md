@@ -3,7 +3,7 @@ sidebar_position: 6
 sidebar_label: Aider
 ---
 
-<!-- synced-from: platforms/aider/AIDER.md @ 9d01b2748887e83272feac6bb37cdb4dedfbaf20 -->
+<!-- synced-from: platforms/aider/AIDER.md @ e6011ba43a726dd3f677327147fd852fc9db2a7a -->
 
 # Aider
 
@@ -11,6 +11,12 @@ Aider sessions are usually a small local model (Qwen3 4B/8B class) run through
 Ollama or llama.cpp — cheap and fast, but not the model that should be making
 architectural calls. Anchor treats Aider as a **drone harness**: it runs
 `/work` against plans a bigger session already made ready, and nothing else.
+
+## Commits are your call
+
+Agents never commit unasked. Outside plan execution (`/work`, `anchor work`) and the plans-only commits the skills make, changes stay **uncommitted** until you ask. A green `/commit-prep` is not permission, and free-form (vibe-coding) sessions get no commits and no commit offers.
+
+The example configs set `auto-commits: false` and `dirty-commits: false`, so commit with `/commit`. Add both lines to any `.aider.conf.yml` you copied earlier.
 
 ## Queen-bee plans, drone executes
 

@@ -376,7 +376,10 @@ Show the human, in one structured block:
 1. Plan identity (path, slug, Goal)
 2. **`## Handoff` note, when the plan body has one** — a `hold — <reason> — <date>`
    line means the operator parked this deliberately for testing, so lead with it:
-   the reason is usually the thing to check before approving
+   the reason is usually the thing to check before approving. A **`## Run report`**
+   means `anchor work` spent its retries and time with steps not done and parked the
+   plan flagged: lead with its failed, unverified and not-run steps and their check
+   output (a `work-incomplete-<slug>` bug carries the same report)
 3. Evidence (diff, Done when, PR/URLs, commits ahead of integration)
 4. AI verdict + top findings (or skip/fail reason)
 5. How to exercise the system (launch URLs/commands)
@@ -464,7 +467,7 @@ Needs Work with still-empty feedback → **refuse move**; stay in
    `review-needed/`; report conflict paths; **do not** move to `completed/`.
 7. **On success:** report new HEAD of integration; then lane move.
 8. **Push:** only if `--push` or human confirms after local success:
-   `git push origin <integration>`. Never force-push. Hook rejection → surface
+   `git push origin refs/heads/<integration>:refs/heads/<integration>`. Never force-push. Hook rejection → surface
    output; do not retry with `--no-verify`.
 
 Prefer a dedicated clean worktree for the merge if checkout is blocked by
@@ -484,11 +487,15 @@ CHANGELOG, no blog, no test run — a lane move cannot break a test. If `.plans/
 untracked in this project, say "lane move (untracked)" and commit nothing.
 
 ```bash
-git add .plans/
-git commit -m "Plans: <slug> → <lane> (/review <choice>)" -- .plans/
+git add -- .plans/<lane>/<slug>.md
+git commit -m "Plans: <slug> → <lane> (/review <choice>)" -- .plans/<from>/<slug>.md .plans/<lane>/<slug>.md
 ```
 
-The `-- .plans/` pathspec is load-bearing: a bare `git commit` commits **everything
+Name only the plan you moved (its real filenames, `.local.md` or date prefix
+included), never all of `.plans/`: that commits other plans waiting there. Leave
+out an old path git never tracked.
+
+The pathspec after `--` is load-bearing: a bare `git commit` commits **everything
 already in the index**, so an unrelated pre-staged file would land under the light
 path with no tests, no CHANGELOG and no blog decision. If `git diff --cached
 --name-only` lists anything outside `.plans/`, this is not a plans-only commit —
@@ -501,7 +508,7 @@ stop and run the full gate.
 fatal: cannot do a partial commit during a merge.
 ```
 
-The tempting repair — dropping `-- .plans/` so the command succeeds — is the worst
+The tempting repair — dropping the pathspec so the command succeeds — is the worst
 available outcome: it commits the **entire staged merge** under a `Plans:` message,
 ungated. Finish or abort the merge first (§11 step 5), then move the lane and commit
 it separately. `git rev-parse -q --verify MERGE_HEAD` succeeding means a merge is
@@ -560,6 +567,21 @@ If not ahead: report and stop (with `--promote`, say why).
 | **Skip** | Leave branches as-is |
 | **Defer** | Note only; no merge |
 
+### Protected mainline (check before Promote)
+
+Run `python scripts/branch_protection.py <mainline>` (`.anchor/scripts/` in a
+scaffolded project). It reads `branches.protected` in `ANCHOR.yml` and, for a
+GitHub `origin`, the branch's rules via `gh`; offline, `main`/`master` count as
+protected and it says host rules were not checked. **Protected** →
+
+- Survey option **Promote to main** becomes **Push integration and open a pull
+  request**. Never merge into, commit on, or push the mainline locally.
+- On that answer: confirm, then `git push origin refs/heads/<integration>:refs/heads/<integration>`; confirm again,
+  then `gh pr create --base <mainline> --head <integration>` (no `gh` → print
+  that command). The pull request merges on the host, squash when the host
+  requires linear history. Never change the host's protection rules.
+- Plans-only lane moves commit on the integration branch, not the mainline.
+
 ### Merge integration → mainline (Promote only)
 
 1. Clean tree required; else stop.
@@ -578,7 +600,7 @@ If not ahead: report and stop (with `--promote`, say why).
    #            `git status`, then keep or remove it deliberately.
    ```
 3. Conflict → abort; no push; report files.
-4. Success → report SHAs. Push `origin <mainline>` only with confirm / `--push`.
+4. Success → report SHAs. Push `origin refs/heads/<mainline>:refs/heads/<mainline>` only with confirm / `--push`.
 5. If histories have diverged badly: **stop and report** (“integrate main→dev
    first”) rather than inventing policy — do not force.
 

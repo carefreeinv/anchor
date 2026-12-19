@@ -1,0 +1,1 @@
+- **The `/work` stale-plan check no longer calls a branch merged when it only fast-forwarded to `dev`.**

@@ -17,8 +17,28 @@ def _git(cwd: Path, *args: str) -> None:
 
 @pytest.fixture(autouse=True)
 def _disable_reasoning_logs_by_default(monkeypatch):
-    """Keep unit tests from writing ``<cwd>/var/log`` unless they opt in."""
+    """Keep unit tests from writing ``<cwd>/var/log`` or the request log unless they opt in."""
     monkeypatch.setenv("ANCHOR_NO_REASONING_LOG", "1")
+    monkeypatch.setenv("ANCHOR_NO_REQUEST_LOG", "1")
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "real_executor_check: run anchor_cli.executor_blocker unstubbed",
+    )
+
+
+@pytest.fixture(autouse=True)
+def _executor_always_available(request, monkeypatch):
+    """`anchor work --run` probes the real fleet before claiming; tests stub the
+    run, so they get a stub "an executor is available" too. Tests of the probe
+    itself opt out with ``@pytest.mark.real_executor_check``."""
+    if request.node.get_closest_marker("real_executor_check"):
+        return
+    import anchor_cli
+
+    monkeypatch.setattr(anchor_cli, "executor_blocker",
+                        lambda **_kw: anchor_cli.ExecutorCheck())
 
 
 @pytest.fixture

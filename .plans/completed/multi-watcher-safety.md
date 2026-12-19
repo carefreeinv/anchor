@@ -20,14 +20,14 @@
 - `tests/test_anchor_cli.py`, `anchor/cli.md`, `docs/docs/tooling/plan-verbs.md`, `CHANGELOG.md`
 
 ## Progress
-- [ ] Step 1: Multi-watcher test harness
-- [ ] Step 2: One identity per running watcher
-- [ ] Step 3: Per-repo lock around shared git changes
-- [ ] Step 4: Review claims
-- [ ] Step 5: Every queued plan gets reviewed
-- [ ] Step 6: Lease renewal and stuck-plan handling
-- [ ] Step 7: Docs and CHANGELOG
-- [ ] Done when holds
+- [x] Step 1: Multi-watcher test harness
+- [x] Step 2: One identity per running watcher
+- [x] Step 3: Per-repo lock around shared git changes
+- [x] Step 4: Review claims
+- [x] Step 5: Every queued plan gets reviewed
+- [x] Step 6: Lease renewal and stuck-plan handling
+- [x] Step 7: Docs and CHANGELOG
+- [x] Done when holds
 
 ## Refresh 2026-12-01
 `watch-land-release-repeat-review` (the review record Step 5 reuses) is completed, so
@@ -105,3 +105,55 @@ may be gone): `scratchpad/multi/run.sh`.
 - A killed watcher leaves a lock the others can take and a plan with a logged
   recovery path.
 - `ruff check .`, `python3 -m pytest -q`, `python3 scripts/check_docs_sync.py` pass.
+
+## Work notes (2026-12-04, /work parallel batch — Opus executor, verified by orchestrator)
+
+`feature/multi-watcher-safety` @ `96adb9a` (8 files, +1152/−89).
+
+- Step 1: `tests/test_multi_watcher.py` (23 tests) — real watcher subprocesses with a fake model across tracked/untracked × setups, plus unit tests; 22/23 fail on pre-fix code.
+- Step 2: each watcher takes the first free id of `anchor-$USER`, `anchor-$USER-2`, … via a kernel-freed `FileLock` (`agent=` on the start line); duplicate explicit id refused.
+- Step 3: `worktree_for_agent.repo_lock()` — re-entrant per-repo lock at `<git-common-dir>/anchor-locks/repo.lock`, bounded wait (`ANCHOR_REPO_LOCK_TIMEOUT`, default 60s) → `RepoBusy`; wraps pull, lane commits, ensure worktree/integration, land, promote, release. Lane-commit failures are notes, not exits.
+- Step 4: review claim = local lease on the `review-needed/` path, renewed by `plan_lease.heartbeat`; verdict applied only while held.
+- Step 5: `pick_review_slug(skip=, later=)` skips foreign-claimed plans, sorts already-reviewed-at-head last.
+- Step 6: work-lease heartbeat during runs (`WorkClaimParams.lease_ttl`); failed no-work run returns to ready (max 2), else recover command logged.
+- Step 7: "Several watchers" paragraph in `anchor/cli.md` + `docs/docs/tooling/plan-verbs.md`; CHANGELOG.
+- Gates: pytest 1910 passed / 5 skipped; ruff clean; docs-sync 12 in sync. Real-subprocess test passed 3× consecutively.
+
+**Concerns for the reviewer:** human `anchor review` does not take the review claim (can still race a watcher); Windows (`msvcrt`) and network-FS locking untested; stranded-plan logging is same-machine only; return counts persist in `anchor-locks/watch-returns.json`; the released 0.5.0 CHANGELOG note ("multiple watchers unsupported") left as history. `cli-git-operation-policy` should reuse `repo_lock`.
+
+
+## Review notes (2026-12-04 — /review Approve, merge NOT landed)
+
+Critic verdict **ACCEPT** (no blockers); human survey **Approve + file draft**. The merge was
+aborted on a **red `/commit-prep`**, so the plan stays here unmerged.
+
+- `tests/test_multi_watcher.py::test_a_foreign_index_lock_ends_no_loop_and_strands_no_plan`
+  fails in the **full suite** (`python3 -m pytest -q`: 1 failed) both on the `dev`-merged tree and on
+  the unmerged branch @ `96adb9a` (a fresh detached checkout: 1 failed, 1909 passed — the executor's
+  "1910 passed" did not reproduce). It passes alone (3/3) and with `tests/test_multi_watcher.py`
+  alone; pairing it with `test_anchor_ops*`, `test_watch*`, `test_worktree*`, `test_plan_lease*`
+  does not reproduce it. Failing assertion (line ~321): `review-needed/p1.md` absent after
+  `watch --watch-cycles 1` with a foreign `index.lock`. Likely order-dependent shared state
+  (module-level lock/identity state, env, or cwd) set by an earlier test file — bisect the 37
+  files sorted before it.
+- Merging also needs `dev` merged in first: `CHANGELOG.md` conflicts (both sides add under
+  Unreleased/Fixed — keep all bullets).
+- Edge-case findings (non-blocking) are filed as draft `multi-watcher-followups`.
+
+Next: fix the order-dependent failure on this branch, merge `dev` in, re-run the full suite, then `/review multi-watcher-safety` again.
+
+## Work notes (2026-12-05 — order-dependent failure fixed)
+
+- Cause: `test_a_foreign_index_lock_ends_no_loop_and_strands_no_plan` reached the real endpoint
+  registry through `watch`'s critic. Alone, the hosted endpoint returned 401 (no key), so the plan
+  stayed in `review-needed/`. In the full suite an earlier test calls `anchor.main()`, which loads
+  `.env` into the process; the key is then set, a real model answers REVISE, and the plan moves
+  to `bugs/`. Not a product bug; the test was not hermetic.
+- Fix (`09d122f`): the test stubs `ops._critic` with the not-delegated notes. A plugin that makes
+  `anchor_cli.delegate` raise proves the test no longer reaches it.
+- `dev` merged into the branch (`4a9c3f9`): kept both CHANGELOG Fixed bullets, re-stamped the
+  plan-verbs mirror. Merged tree: ruff clean, docs-sync OK, `pytest tests` 1937 passed, 5 skipped.
+  `dev` fast-forwards to the branch.
+
+## Handoff
+handed to /review 2026-12-05

@@ -118,20 +118,52 @@ concern is recorded rather than discovered later.
 
 ### 4. Ship steps
 
-1. Confirm intent + version — or run [`/tag --suggest`](/skills/tag) and
+1. **Check the base before writing anything**
+   (`python scripts/branch_protection.py <base>`). **Protected** → do not release
+   there at all: no version commit, no tag, no push. Release from the integration
+   branch (`--base dev`) and land it on the protected branch through a pull
+   request. The release commit lands on the **checked-out** branch, so check that
+   one too: with `main` checked out at `dev`'s commit, check out `dev` first.
+   `anchor release` and `watch --release` refuse both cases themselves.
+2. Confirm intent + version — or run [`/tag --suggest`](/skills/tag) and
    accept its suggestion.
-2. Ensure the CHANGELOG has a **dated section** for that version (not only
+3. **Changelog layout.** `python scripts/changelog_layout.py --root .` reports it
+   and changes nothing.
+   - **`single`** (one `CHANGELOG.md` with `## [Unreleased]`): offer the upgrade,
+     **once per run**, and stop for the answer:
+
+     ```text
+     CHANGELOG.md keeps unreleased notes in one block, so parallel branches conflict.
+     Move them to one file per change in changelog.d/?
+       1. Yes — move them now, as part of this release
+       2. No — release with CHANGELOG.md as it is
+     ```
+
+     Only on a clear yes: run it again with `--migrate` (each unreleased bullet
+     becomes `changelog.d/<slug>.<type>.md`; released sections are untouched), show
+     the diff, then run `/commit-prep` and commit it on the release base before
+     step 4. Under `--dry-run`, or with no person in the session, only report the
+     offer. Without the script, do not offer.
+   - **`fragments (anchor)`**: no offer. The release folds the files.
+   - **`fragments (towncrier | scriv | changie)`** or **`(unrecognized)`**: no offer
+     and no second scheme. Build the version's notes with that project's own tool.
+4. Ensure the CHANGELOG has a **dated section** for that version (not only
    `[Unreleased]`); fold in notes from the completed plans whose work is on
-   the base.
-3. Run [`/commit-prep`](/skills/overview) if the tree is dirty; commit a
+   the base. `anchor release --yes` folds `[Unreleased]` and `changelog.d/` itself.
+   By hand, move every fragment under its `### Added` / `### Fixed` / … heading in
+   the dated section and delete the files in the same commit; keep
+   `changelog.d/README.md`.
+5. Run [`/commit-prep`](/skills/overview) if the tree is dirty; commit a
    version bump if one is needed.
-4. [`/tag`](/skills/tag) an annotated tag at the release commit, on the
+6. [`/tag`](/skills/tag) an annotated tag at the release commit, on the
    release base.
-5. Push the release base and the tag (`python scripts/pending_merges.py`
+7. Push the release base and the tag by full name
+   (`git push <remote> refs/heads/<base>:refs/heads/<base> refs/tags/<tag>`, so a
+   `remote.<name>.push` mapping cannot redirect them; `python scripts/pending_merges.py`
    again is a cheap sanity check that nothing else got left behind) — or
    `gh release create` when `gh` is available and the user wants a GitHub
    Release.
-6. Print verify steps: `git describe --tags`, the list of unmerged work this
+8. Print verify steps: `git describe --tags`, the list of unmerged work this
    release deliberately excludes, and the release URL if one was created.
 
 ### `--dry-run`

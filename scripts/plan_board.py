@@ -274,7 +274,7 @@ def scan_lane(plans_root: Path, lane: str) -> list[PlanRecord]:
                 lane=lane,
                 slug=ref.slug,
                 value=parse_value(text),
-                priority=parse_priority(text),
+                priority=parse_priority(text, source=ref.rel),
                 preferred=parse_preferred(text),
                 title=parse_title(text, ref.name),
                 depends_on=tuple(parse_depends_on(text)),

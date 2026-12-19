@@ -83,6 +83,9 @@ def check_plans(root: Path) -> list[str]:
                 if sec not in text:
                     problems.append(f"{rel}: executable-lane plan missing '{sec}'")
 
+    for message in plan_store.duplicate_notes(plans):
+        problems.append(f"duplicate slug: {message}")
+
     # no todo/ dual hierarchy
     if (plans / "todo").exists():
         problems.append(".plans/todo exists — migrate to bugs/ or features/; no todo/ lane")
