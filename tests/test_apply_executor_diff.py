@@ -120,7 +120,7 @@ def test_apply_file_header_then_python_fence(tmp_path: Path):
         "new = True\n"
         "```\n"
     )
-    apply_reply(reply, tmp_path)
+    apply_reply(reply, tmp_path, edit_format="whole")
     assert (tmp_path / "src" / "mod.py").read_text(encoding="utf-8") == "new = True\n"
 
 
@@ -161,7 +161,7 @@ def test_file_header_blank_line_then_fence(tmp_path: Path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "mod.py").write_text("old\n", encoding="utf-8")
     reply = "File: src/mod.py\n\n```python\nnew = True\n```\n"
-    apply_reply(reply, tmp_path)
+    apply_reply(reply, tmp_path, edit_format="whole")
     assert (tmp_path / "src" / "mod.py").read_text(encoding="utf-8") == "new = True\n"
 
 
@@ -249,7 +249,7 @@ def test_whole_file_equal_size_replace_kept(tmp_path: Path):
     dest = tmp_path / "src" / "mod.py"
     dest.parent.mkdir()
     dest.write_text("old = 1\n", encoding="utf-8")
-    apply_reply("```src/mod.py\nnew = 2\n```\n", tmp_path)
+    apply_reply("```src/mod.py\nnew = 2\n```\n", tmp_path, edit_format="whole")
     assert dest.read_text(encoding="utf-8") == "new = 2\n"
 
 
@@ -265,13 +265,46 @@ def test_whole_file_refuses_cli_md_shaped_shrink(tmp_path: Path):
         + "\n```\n"
     )
     with pytest.raises(ApplyError, match="catastrophic replace"):
-        apply_reply(stub, tmp_path)
+        apply_reply(stub, tmp_path, edit_format="whole")
     assert dest.read_text(encoding="utf-8") == original
 
 
 def test_whole_file_create_still_works(tmp_path: Path):
     apply_reply("```new/thing.py\nprint(1)\n```\n", tmp_path)
     assert (tmp_path / "new" / "thing.py").read_text(encoding="utf-8") == "print(1)\n"
+
+
+def test_diff_mode_refuses_whole_file_fence_over_existing_file(tmp_path: Path):
+    dest = tmp_path / "src" / "mod.py"
+    dest.parent.mkdir()
+    original = "old = 1\n"
+    dest.write_text(original, encoding="utf-8")
+    reply = "```src/mod.py\nnew = 2\n```\n"
+
+    with pytest.raises(ApplyError) as exc_info:
+        apply_reply(reply, tmp_path)
+
+    message = str(exc_info.value)
+    assert "unified diff" in message and "hunks" in message
+    assert "whole-file fence" in message and "existing" in message
+    assert dest.read_text(encoding="utf-8") == original
+
+
+def test_diff_mode_allows_whole_file_fence_for_new_file(tmp_path: Path):
+    apply_reply("```new/thing.py\nprint(1)\n```\n", tmp_path)
+    assert (tmp_path / "new" / "thing.py").read_text(encoding="utf-8") == "print(1)\n"
+
+
+def test_edit_format_prompt_variants():
+    from apply_executor_diff import EDIT_FORMAT_DIFF, EDIT_FORMAT_WHOLE, edit_format_text
+
+    assert EDIT_FORMAT is EDIT_FORMAT_DIFF
+    assert edit_format_text("diff") == EDIT_FORMAT_DIFF
+    assert edit_format_text(None) == EDIT_FORMAT_DIFF
+    assert edit_format_text("whole") == EDIT_FORMAT_WHOLE
+    assert "for an existing file is refused" in EDIT_FORMAT_DIFF
+    assert "for a new file" in EDIT_FORMAT_DIFF
+    assert "preferred if you cannot emit @@ hunks" in EDIT_FORMAT_WHOLE
 
 
 def test_whole_file_refuses_missing_first_heading(tmp_path: Path):
@@ -281,7 +314,7 @@ def test_whole_file_refuses_missing_first_heading(tmp_path: Path):
     replacement = "Intro\n\n" + ("paragraph\n" * 80)
     reply = "```docs.md\n" + replacement + "```\n"
     with pytest.raises(ApplyError, match="first heading"):
-        apply_reply(reply, tmp_path)
+        apply_reply(reply, tmp_path, edit_format="whole")
     assert dest.read_text(encoding="utf-8") == body
 
 
@@ -310,7 +343,7 @@ def test_path_only_body_does_not_overlap_real_fence(tmp_path: Path):
         "print(1)\n"
         "```\n"
     )
-    apply_reply(reply, tmp_path)
+    apply_reply(reply, tmp_path, edit_format="whole")
     assert (dest / "server.py").read_text(encoding="utf-8") == "print(1)\n"
 
 

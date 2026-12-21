@@ -6,6 +6,10 @@ Newest first.
 
 ## [Unreleased]
 
+### Changed
+
+- **Executors are asked for diff-only edits.** `orchestrate.py` now sends the default executor prompt for unified-diff hunks against the visible file text, using a whole-file fence only for a new file, so output tokens scale with the change instead of the file. In the default `diff` mode, a whole-file fence over an existing file is refused with no file written and the retry asks for hunks; a new endpoint quirk `edit_format: whole` opts an endpoint that cannot emit hunks back into accepting whole-file fences for existing files (still behind `catastrophic_replace_reason()`).
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

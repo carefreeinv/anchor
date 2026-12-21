@@ -28,6 +28,11 @@
 #   timeout: <seconds>               default HTTP timeout for chat POST when the
 #                                    caller omits timeout= (otherwise 600). Health
 #                                    GET /models stays HEALTH_TIMEOUT_S (3s).
+#   edit_format: diff|whole          executor reply edit format. Default `diff`
+#                                    asks for unified-diff hunks (whole-file
+#                                    fences only for new files); `whole` opts an
+#                                    endpoint that cannot emit hunks back into
+#                                    accepting whole-file fences for existing files.
 endpoints:
   - name: h100-executor
     tier: executor-heavy

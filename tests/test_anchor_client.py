@@ -12,6 +12,7 @@ from anchor_client import (
     Endpoint,
     Fleet,
     RegistryConflict,
+    endpoint_edit_format,
     load_prompt,
     overlay_paths,
     project_root_from,
@@ -695,6 +696,32 @@ def test_endpoint_explicit_local_flag_wins():
                     model="m", local=True).is_local
     assert not Endpoint(name="n", tier="executor", base_url="http://10.0.1.10:8000/v1",
                         model="m", local=False).is_local
+
+
+def test_edit_format_quirk_defaults_to_diff():
+    base = Endpoint(name="n", tier="executor", base_url="http://x/v1", model="m")
+    assert base.edit_format == "diff"
+    assert endpoint_edit_format(base) == "diff"
+    whole = Endpoint(name="n", tier="executor", base_url="http://x/v1", model="m",
+                     quirks={"edit_format": "whole"})
+    assert whole.edit_format == "whole"
+    assert endpoint_edit_format(whole) == "whole"
+    assert Endpoint(name="n", tier="executor", base_url="http://x/v1", model="m",
+                    quirks={"edit_format": "DIFF"}).edit_format == "diff"
+    assert Endpoint(name="n", tier="executor", base_url="http://x/v1", model="m",
+                    quirks={"edit_format": "bogus"}).edit_format == "diff"
+
+
+def test_endpoint_edit_format_reads_quirks_from_a_test_double():
+    class Fake:
+        quirks = {"edit_format": "whole"}
+
+    class Explicit:
+        edit_format = "whole"
+
+    assert endpoint_edit_format(Fake()) == "whole"
+    assert endpoint_edit_format(Explicit()) == "whole"
+    assert endpoint_edit_format(object()) == "diff"
 
 
 def test_overlay_paths_loads_primary_var_from_worktree(tmp_path, monkeypatch):

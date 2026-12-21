@@ -78,8 +78,10 @@ Anchor's pitch is cost efficiency, so the doctrine and the calls it makes should
 
 - **Executors that ask for context** instead of being handed whole files: the CLI answers
   plan-fact and file requests so a remote model gets what it needs without running anything.
-- **Diff-only edits**, so output tokens scale with the change and a model cannot clobber a
-  large file by re-emitting it.
+- **Diff-only edits** — shipped: executor prompts ask for unified-diff hunks by default, so
+  output tokens scale with the change instead of the file; a whole-file fence is accepted
+  only for a new file. An endpoint that cannot emit hunks opts out with `edit_format: whole`.
+  A fence over an existing file in `diff` mode is refused without writing.
 - **A planner that can ask for more information** before the plan body is kept, with a
   confirm step before any project files are sent.
 - **Leaner doctrine.** The always-loaded rules and the command files get trimmed to the

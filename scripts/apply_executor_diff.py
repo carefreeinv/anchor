@@ -17,7 +17,36 @@ from pathlib import Path
 
 from roles import EXECUTOR, can_write
 
-EDIT_FORMAT = (
+EDIT_FORMAT_DIFF = (
+    "EDIT FORMAT: after thinking, before the footer, include a unified diff "
+    "for every existing file you change; use a whole-file fence only for a "
+    "new file. Output tokens should scale with the change, not the file.\n"
+    "Unified diff:\n"
+    "--- a/path/to/file\n"
+    "+++ b/path/to/file\n"
+    "@@ -3,3 +3,4 @@\n"
+    " def greet(name):\n"
+    "-    return \"hi\"\n"
+    "+    greeting = f\"hi {name}\"\n"
+    "+    return greeting\n"
+    " \n"
+    "(Example only: copy every ' ' and '-' line character for character from the "
+    "FILES block, ~3 unchanged lines around each change; never invent context. "
+    "Keep each hunk small — a few unchanged lines of context.)\n"
+    "New file only (a whole-file fence for an existing file is refused):\n"
+    "```path/to/file.py\n"
+    "full new contents\n"
+    "```\n"
+    "or: File: path/to/file.py  then a ```python fence with the full body.\n"
+    "New files can also use --- /dev/null. "
+    "If a FILES block is present, those bodies are the current on-disk text — "
+    "emit a unified diff against them; do not ask to cat "
+    "or examine the files. A fenced bash/cat/ls block is not an edit and will "
+    "not be executed. "
+    "Still end with ## Result / ## How to verify / ## Deferred / concerns."
+)
+
+EDIT_FORMAT_WHOLE = (
     "EDIT FORMAT: after thinking, before the footer, include either a unified "
     "diff or a whole-file fence for every file you change.\n"
     "Unified diff:\n"
@@ -43,6 +72,15 @@ EDIT_FORMAT = (
     "not be executed. "
     "Still end with ## Result / ## How to verify / ## Deferred / concerns."
 )
+
+# Default executor prompt: diff-only edits (unified-diff hunks) for existing files.
+EDIT_FORMAT = EDIT_FORMAT_DIFF
+
+
+def edit_format_text(mode: str | None = "diff") -> str:
+    """Prompt text for an endpoint edit format: ``diff`` (default) or ``whole``."""
+    normalized = "whole" if str(mode or "").strip().lower() == "whole" else "diff"
+    return EDIT_FORMAT_WHOLE if normalized == "whole" else EDIT_FORMAT_DIFF
 
 
 class ApplyError(ValueError):
@@ -600,7 +638,9 @@ def _file_key(dest: Path) -> tuple[int, int] | Path:
     return st.st_dev, st.st_ino
 
 
-def _planned_content(patch: FilePatch, dest: Path) -> str | None:
+def _planned_content(
+    patch: FilePatch, dest: Path, *, edit_format: str = "diff"
+) -> str | None:
     """New contents for ``dest`` (``None`` deletes it). Writes nothing."""
     if dest.is_dir():
         raise ApplyError(f"{patch.path} is a directory")
@@ -608,6 +648,12 @@ def _planned_content(patch: FilePatch, dest: Path) -> str | None:
         if "\0" in patch.whole_body:
             raise ApplyError(f"binary body refused for {patch.path}")
         if dest.is_file():
+            if edit_format != "whole":
+                raise ApplyError(
+                    f"whole-file fence for existing {patch.path} is refused in "
+                    f"diff mode: send a unified diff (hunks) for existing files; "
+                    f"a whole-file fence is only for a new file"
+                )
             old = _read_text(dest, patch.path)
             reason = catastrophic_replace_reason(patch.path, old, patch.whole_body)
             if reason:
@@ -695,12 +741,16 @@ def apply_reply(
     worktree: Path,
     *,
     extra_deny: tuple[str, ...] = (),
+    edit_format: str = "diff",
 ) -> list[str]:
     """Write patches from ``text`` under ``worktree``. Returns relative paths.
 
-    Every file is checked and patched in memory before the first write, so a
-    reply refused with ``ApplyError`` leaves every file as it was.
+    ``edit_format`` is the endpoint's ``diff`` (default) or ``whole`` quirk. In
+    ``diff`` mode a whole-file fence over an existing file is refused; new files
+    may still use a fence. Every file is checked and patched in memory before the
+    first write, so a reply refused with ``ApplyError`` leaves every file as it was.
     """
+    mode = "whole" if str(edit_format or "").strip().lower() == "whole" else "diff"
     blocks, residual = _extract_file_blocks(text)
     patches = extract_patches(residual)
     if patches and blocks:
@@ -723,7 +773,7 @@ def apply_reply(
                     f"send one patch per file"
                 )
             seen[key] = p.path
-            content = _planned_content(p, dest)
+            content = _planned_content(p, dest, edit_format=mode)
             if content is not None:
                 content.encode("utf-8")
         except (OSError, RuntimeError, UnicodeError) as exc:  # RuntimeError: link loop

@@ -3,7 +3,7 @@ sidebar_position: 1.5
 sidebar_label: Plan workflow verbs
 ---
 
-<!-- synced-from: anchor/cli.md @ ab96eccc2f18c66c9d16a9568e1fc2fee016d7b3 -->
+<!-- synced-from: anchor/cli.md @ e86b56bb77e36a299efb991249263f525414d15c -->
 
 # The plan-workflow CLI: what `anchor` does itself, and what it hands back
 
@@ -91,8 +91,13 @@ executor try; remaining healthy executor-role endpoints are failover unless
 `--no-failover`. Planner/critic stay on the full fleet. Highest listed Preferred
 **tier** is a floor: swarm/`small` workers (and execute / `orchestrate.py`) refuse
 mid-or-higher plans unless `--no-fit-check` / `--insist`. Preferred `small` alone
-is tiny-ok. `orchestrate.py` applies unified diffs or whole-file fences
-from the executor reply into `--worktree` before scope/verify. `work_once.py
+is tiny-ok. `orchestrate.py` asks the executor for unified-diff hunks (diff-only edits)
+and applies the reply into `--worktree` before scope/verify. A whole-file fence
+is accepted only for a new file; in the default `diff` mode a whole-file fence
+over an existing file is refused without writing that file and the retry asks
+for hunks. An endpoint that cannot emit hunks opts out with the `edit_format:
+whole` quirk, which also accepts whole-file fences over existing files behind
+the catastrophic-shrink guard. `work_once.py
 --once --ensure-worktree` forwards `--worktree`; extra `-- --worktree <dir>`
 still works. Footer-only replies do not write files.
 
