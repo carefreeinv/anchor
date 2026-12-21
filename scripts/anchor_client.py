@@ -27,6 +27,9 @@ model-agnostic. Supported quirk keys (set per endpoint in endpoints.yaml):
   reasoning_effort: low|medium|high|xhigh
                                 Grok-family dial; sent as reasoning_effort on
                                 the OpenAI-compatible request body
+  edit_format: diff|whole       executor reply edit format; default ``diff`` asks
+                                for unified-diff hunks, ``whole`` also accepts a
+                                whole-file fence over an existing file
 
 Endpoints also carry an optional top-level ``local: true|false`` (not a quirk) —
 whether this endpoint runs on hardware the operator powers. It is what the site
@@ -525,6 +528,24 @@ def write_endpoint_nick(
     return merged.lookup(canon.name)
 
 
+def normalize_edit_format(value) -> str:
+    """Endpoint ``edit_format`` quirk value: ``diff`` (default) or ``whole``."""
+    return "whole" if str(value or "").strip().lower() == "whole" else "diff"
+
+
+def endpoint_edit_format(endpoint) -> str:
+    """Executor edit format for *endpoint*: its quirk, default ``diff``.
+
+    Reads an explicit ``edit_format`` attribute first (the Endpoint property or a
+    test double), then the endpoint's ``quirks`` mapping.
+    """
+    explicit = getattr(endpoint, "edit_format", None)
+    if isinstance(explicit, str):
+        return normalize_edit_format(explicit)
+    quirks = getattr(endpoint, "quirks", None) or {}
+    return normalize_edit_format(quirks.get("edit_format"))
+
+
 @dataclass
 class Endpoint:
     name: str
@@ -538,6 +559,11 @@ class Endpoint:
     aliases: list[str] = field(default_factory=list)
     machine: str | None = None
     effort: str | None = None
+
+    @property
+    def edit_format(self) -> str:
+        """Executor reply format quirk: ``diff`` (default) or ``whole``."""
+        return normalize_edit_format(self.quirks.get("edit_format"))
 
     @property
     def is_local(self) -> bool:

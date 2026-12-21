@@ -1382,7 +1382,7 @@ def test_execute_task_applies_fence_without_footer(git_repo):
     from orchestrate import execute_task
 
     marker = git_repo / "verify-ran.txt"
-    fleet = FakeFleet([FENCE_NO_FOOTER])
+    fleet = FakeFleet([FENCE_NO_FOOTER], quirks={"edit_format": "whole"})
     result = execute_task(
         "edit readme",
         "plan",
@@ -1460,7 +1460,7 @@ def test_execute_task_applies_fenced_file_then_verify(git_repo):
     from orchestrate import execute_task
 
     marker = git_repo / "verify-ran.txt"
-    fleet = FakeFleet([FENCE_OUTPUT])
+    fleet = FakeFleet([FENCE_OUTPUT], quirks={"edit_format": "whole"})
     result = execute_task(
         "edit readme",
         "plan",
@@ -1472,6 +1472,102 @@ def test_execute_task_applies_fenced_file_then_verify(git_repo):
     assert result["status"] == "ok"
     assert (git_repo / "README").read_text(encoding="utf-8") == "applied from fence\n"
     assert Path(marker).exists()
+
+
+def test_execute_task_asks_for_diff_only_edits_by_default(tmp_path):
+    from orchestrate import execute_task
+
+    (tmp_path / "README").write_text("hi\n", encoding="utf-8")
+    fleet = FakeFleet([GOOD_OUTPUT, GOOD_OUTPUT])
+    execute_task(
+        "say hello | README | none | mid",
+        "plan",
+        fleet,
+        verify_cmd=None,
+        hold_on_fail=False,
+        worktree=tmp_path,
+    )
+    user = fleet.ep.last_messages[1]["content"]
+    assert "unified diff" in user
+    assert "for an existing file is refused" in user
+    assert "Whole file (preferred if you cannot emit @@ hunks)" not in user
+
+
+def test_execute_task_edit_format_whole_quirk_uses_whole_prompt(tmp_path):
+    from orchestrate import execute_task
+
+    (tmp_path / "README").write_text("hi\n", encoding="utf-8")
+    fleet = FakeFleet([GOOD_OUTPUT, GOOD_OUTPUT], quirks={"edit_format": "whole"})
+    execute_task(
+        "say hello | README | none | mid",
+        "plan",
+        fleet,
+        verify_cmd=None,
+        hold_on_fail=False,
+        worktree=tmp_path,
+    )
+    user = fleet.ep.last_messages[1]["content"]
+    assert "Whole file (preferred if you cannot emit @@ hunks)" in user
+
+
+def test_execute_task_diff_mode_refuses_existing_fence_then_diff_applies(tmp_path):
+    from orchestrate import execute_task
+
+    dest = tmp_path / "mod.py"
+    dest.write_text("x = 1\n", encoding="utf-8")
+    footer = "## Result\nchanged\n## How to verify\ncat mod.py\n## Deferred / concerns\nNone.\n"
+    fence = "```mod.py\nx = 2\n```\n" + footer
+    diff = "--- a/mod.py\n+++ b/mod.py\n@@ -1 +1 @@\n-x = 1\n+x = 3\n" + footer
+
+    class Checking(FakeEndpoint):
+        def __init__(self):
+            super().__init__([fence, diff])
+            self.seen: list[str] = []
+            self.prompts: list[str] = []
+
+        def chat(self, messages, **kwargs):
+            self.seen.append(dest.read_text(encoding="utf-8"))
+            self.prompts.append(messages[-1]["content"])
+            return super().chat(messages, **kwargs)
+
+    fleet = FakeFleet([])
+    fleet.ep = Checking()
+    result = execute_task(
+        "edit mod.py | mod.py | none | mid",
+        "plan",
+        fleet,
+        verify_cmd=None,
+        hold_on_fail=False,
+        worktree=tmp_path,
+    )
+    assert result["status"] == "ok"
+    assert fleet.ep.seen == ["x = 1\n", "x = 1\n"]
+    assert dest.read_text(encoding="utf-8") == "x = 3\n"
+    assert "refused in diff mode" in fleet.ep.prompts[1]
+
+
+def test_execute_task_diff_mode_fence_refusal_records_apply_history(tmp_path):
+    from orchestrate import execute_task
+
+    dest = tmp_path / "mod.py"
+    dest.write_text("x = 1\n", encoding="utf-8")
+    footer = "## Result\nchanged\n## How to verify\ncat mod.py\n## Deferred / concerns\nNone.\n"
+    fence = "```mod.py\nx = 2\n```\n" + footer
+    fleet = FakeFleet([fence, fence])
+    result = execute_task(
+        "edit mod.py | mod.py | none | mid",
+        "plan",
+        fleet,
+        verify_cmd=None,
+        hold_on_fail=False,
+        worktree=tmp_path,
+    )
+    assert result["status"] == "escalate"
+    assert dest.read_text(encoding="utf-8") == "x = 1\n"
+    assert any(
+        h.startswith("APPLY:") and "unified diff" in h and "hunks" in h
+        for h in result["history"]
+    )
 
 
 def test_execute_task_injects_touches_file_body(tmp_path):

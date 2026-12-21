@@ -43,14 +43,15 @@ from anchor_client import (
     EmptyAssistantText,
     Endpoint,
     Fleet,
+    endpoint_edit_format,
     has_required_footer,
     load_prompt,
 )
 from apply_executor_diff import (
-    EDIT_FORMAT,
     ApplyError,
     NoApplyableHunks,
     apply_reply,
+    edit_format_text,
     is_explore_only_reply,
     reply_has_applyable,
     save_rejected_patch,
@@ -1342,10 +1343,11 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
 
         print(f"[exec {attempt}/{MAX_ATTEMPTS}] {ep.name}: {task[:70]}", file=sys.stderr)
         tree = worktree if worktree is not None else (scope.root if scope is not None else None)
+        edit_format = endpoint_edit_format(ep)
         before_fp = worktree_fingerprint(tree) if tree is not None else None
         prompt = f"PLAN (context only):\n{plan}\n\nYOUR SINGLE TASK:\n{task}"
         if tree is not None:
-            prompt += f"\n\n{EDIT_FORMAT}"
+            prompt += f"\n\n{edit_format_text(edit_format)}"
         if retry_note:
             prompt += f"\n\n{retry_note}"
         if history:
@@ -1520,16 +1522,19 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
                 )
                 continue
 
+        edit_hint = (
+            "include a unified diff or a whole-file fence for files you change"
+            if edit_format == "whole"
+            else "include a unified diff (hunks) for existing files, or a "
+            "whole-file fence only for a new file"
+        )
         if tree is not None:
             try:
-                apply_reply(out, Path(tree))
+                apply_reply(out, Path(tree), edit_format=edit_format)
             except NoApplyableHunks as exc:
                 if before_fp is not None and after_chat_fp == before_fp:
                     print(f"[apply] {ep.name}: {exc}", file=sys.stderr)
-                    history.append(
-                        f"NOOP: {exc}; include a unified diff or a whole-file fence "
-                        f"for files you change"
-                    )
+                    history.append(f"NOOP: {exc}; {edit_hint}")
                     continue
             except ApplyError as exc:
                 print(f"[apply] {ep.name}: {exc}", file=sys.stderr)
@@ -1548,8 +1553,8 @@ def execute_task(task: str, plan: str, fleet: Fleet, verify_cmd: str | None,
         if before_fp is not None and after_fp is not None and after_fp == before_fp:
             print(f"[noop] {ep.name}: worktree unchanged after chat", file=sys.stderr)
             history.append(
-                "NOOP: worktree is byte-identical to before this attempt; "
-                "include a unified diff or a whole-file fence, or fail — a "
+                f"NOOP: worktree is byte-identical to before this attempt; "
+                f"{edit_hint}, or fail — a "
                 "passing verify on an unchanged tree is not success"
             )
             continue
